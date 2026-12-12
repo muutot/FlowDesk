@@ -1,3 +1,7 @@
+## [Unreleased]
+
+- (icons) Retry foreground process-name resolution with limited information and a window-class fallback so more future app records resolve to executable names and can show app icons — [`WIP`](https://github.com/muutot/keymouse_monitor/commit/WIP)
+
 ## [3.5.2]
 
 - (todos) Child row reordering now uses pointer capture so the drag handle works inside the desktop WebView, and the redundant up/down/complete-all controls were removed — [`e3bf02f`](https://github.com/muutot/keymouse_monitor/commit/e3bf02f)

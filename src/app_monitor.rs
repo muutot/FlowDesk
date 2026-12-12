@@ -7,7 +7,7 @@ use parking_lot::RwLock;
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetMessageA, MSG, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
+    GetMessageA, EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT,
 };
 
 use crate::terror;
@@ -107,7 +107,10 @@ impl AppMonitor {
                     WINEVENT_OUTOFCONTEXT,
                 );
                 if hook.is_null() {
-                    terror!("app_monitor", "Failed to install foreground hook; attribution stays unknown");
+                    terror!(
+                        "app_monitor",
+                        "Failed to install foreground hook; attribution stays unknown"
+                    );
                     // A frozen seed would misattribute every later input event
                     // to whatever happened to be focused at startup; reset to
                     // the explicit "unknown" label instead of a stale name.
@@ -151,7 +154,7 @@ impl AppMonitor {
     fn query_foreground_app() -> String {
         use windows_sys::Win32::Foundation::{CloseHandle, HWND};
         use windows_sys::Win32::System::Threading::{
-            OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ, QueryFullProcessImageNameW,
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
         };
         use windows_sys::Win32::UI::WindowsAndMessaging::{
             GetForegroundWindow, GetWindowThreadProcessId,
@@ -168,8 +171,11 @@ impl AppMonitor {
                 return Self::unknown().to_string();
             }
             // Preferred: resolve the process image name via its PID.
-            let handle =
-                OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid);
+            // LIMITED_INFORMATION is enough for QueryFullProcessImageNameW and
+            // succeeds for elevated processes where the previous
+            // QUERY_INFORMATION | VM_READ access was denied, which was the
+            // main source of window-class labels such as `Tauri Window`.
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
             if !handle.is_null() {
                 let mut buf = [0u16; 1024];
                 let mut size: u32 = buf.len() as u32;
@@ -211,6 +217,37 @@ impl AppMonitor {
                 String::new()
             };
 
+            fn process_exe_name(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<String> {
+                use windows_sys::Win32::Foundation::CloseHandle;
+                use windows_sys::Win32::System::Threading::{
+                    OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+                };
+                use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+                let mut pid = 0;
+                unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+                if pid == 0 {
+                    return None;
+                }
+                let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+                if handle.is_null() {
+                    return None;
+                }
+                let mut buf = [0u16; 1024];
+                let mut size = buf.len() as u32;
+                let ok =
+                    unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) };
+                unsafe { CloseHandle(handle) };
+                if ok == 0 || size == 0 {
+                    return None;
+                }
+                let path = String::from_utf16_lossy(&buf[..size as usize]);
+                std::path::Path::new(&path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string)
+            }
+
             // Friendly labels for well-known shell / system windows.
             match class_name.as_str() {
                 "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" => return "taskbar".to_string(),
@@ -218,18 +255,33 @@ impl AppMonitor {
                 _ => {}
             }
 
+            // Common frameless WebView/Electron/Qt windows can own a process
+            // while OpenProcess in query_foreground_app() was denied. Retrying
+            // with LIMITED_INFORMATION here keeps the label an exe name, which
+            // is essential: only exe names can resolve to app icons.
+            if !matches!(
+                class_name.as_str(),
+                "ApplicationFrameWindow" | "Windows.UI.Core.CoreWindow" | "Windows.UI.Xaml.Window"
+            ) {
+                if let Some(exe) = process_exe_name(hwnd) {
+                    return exe;
+                }
+            }
+
             // UWP / modern-app hosts and anything else without a useful
             // class collapse to a fixed label instead of the window title
             // (privacy: titles can contain sensitive user content).
             if matches!(
                 class_name.as_str(),
-                "ApplicationFrameWindow"
-                    | "Windows.UI.Core.CoreWindow"
-                    | "Windows.UI.Xaml.Window"
+                "ApplicationFrameWindow" | "Windows.UI.Core.CoreWindow" | "Windows.UI.Xaml.Window"
             ) {
                 return "uwp".to_string();
             }
 
+            // No executable label: keep the constrained window class as a
+            // coarse bucket. A title is deliberately never read (it can hold
+            // private text), and inventing a specific exe from a generic class
+            // would misattribute usage.
             if class_name.is_empty() {
                 Self::unknown().to_string()
             } else {
@@ -237,7 +289,6 @@ impl AppMonitor {
             }
         }
     }
-
 
     #[cfg(not(windows))]
     fn query_foreground_app() -> String {
