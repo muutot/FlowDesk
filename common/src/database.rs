@@ -61,12 +61,25 @@ pub fn build_uri(cfg: &MongoConfig) -> String {
 }
 
 pub fn redact_credentials(uri: &str) -> String {
-    if let Some(at) = uri.find('@') {
-        let scheme_end = uri.find("://").map(|i| i + 3).unwrap_or(0);
-        format!("{}<credentials>@{}", &uri[..scheme_end], &uri[at + 1..])
-    } else {
-        uri.to_string()
-    }
+    // Only userinfo before the final '@' in the authority is a credential.
+    // Scanning the whole URI would corrupt query values containing '@' (e.g.
+    // appName=x@y) and could leave an unescaped password tail unredacted.
+    let Some(scheme_end) = uri.find("://").map(|i| i + 3) else {
+        return uri.to_string();
+    };
+    let authority_end = uri[scheme_end..]
+        .find(['/', '?'])
+        .map(|i| scheme_end + i)
+        .unwrap_or(uri.len());
+    let authority = &uri[scheme_end..authority_end];
+    let Some(at) = authority.rfind('@') else {
+        return uri.to_string();
+    };
+    format!(
+        "{}<credentials>@{}",
+        &uri[..scheme_end],
+        &uri[scheme_end + at + 1..]
+    )
 }
 
 fn url_encode(s: &str) -> String {
@@ -95,4 +108,20 @@ fn url_encode(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redaction_only_removes_authority_userinfo() {
+        let plain = "mongodb://localhost:27017/?appName=dev@local";
+        assert_eq!(redact_credentials(plain), plain);
+        let secret = "mongodb://user:p@ss@example.com:27017/db?appName=x@y";
+        let redacted = redact_credentials(secret);
+        assert!(redacted.starts_with("mongodb://<credentials>@example.com"), "{redacted}");
+        assert!(redacted.contains("appName=x@y"), "{redacted}");
+        assert!(!redacted.contains("p@ss"), "{redacted}");
+    }
 }

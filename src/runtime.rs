@@ -2,7 +2,7 @@
 use crate::{
     analytics::{self, ActivityStore},
     app_monitor::AppMonitor,
-    config::Config,
+    config::{Config, FallbackSyncMode},
     data::MonitorData,
     database::{Database, ImportMode},
     listener,
@@ -135,23 +135,24 @@ impl Runtime {
                 std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
             }
             crate::log::init_logger(&config.log);
-            // Fail closed on broken E2E crypto wiring before any backend can
-            // silently degrade a passphrase-protected backup to plaintext.
-            // `MongoBackend::new` derives the key and, on failure, logs a
-            // warning and stores plaintext — without this check the user would
-            // never know their "encrypted" backup was exposed.
-            let e2e_enabled = config
-                .database
-                .mongodb
-                .sync
-                .as_ref()
-                .and_then(|s| s.passphrase.as_deref())
-                .is_some_and(|p| !p.trim().is_empty());
-            if e2e_enabled {
-                flowdesk_common::crypto::self_test()
-                    .map_err(|e| format!("端到端加密自检失败，拒绝以明文写入备份：{e}"))?;
+            // Fail closed before any backend can silently degrade a
+            // passphrase-protected backup to plaintext. This also catches
+            // derived-key and device-identity failures without a panic.
+            if let Some(sync) = config.database.mongodb.sync.as_ref() {
+                if sync.passphrase.as_deref().is_some_and(|p| !p.trim().is_empty()) {
+                    flowdesk_common::crypto::self_test()
+                        .map_err(|e| format!("端到端加密自检失败，拒绝以明文写入备份：{e}"))?;
+                    flowdesk_common::crypto::derive_key_v2(sync.passphrase.as_deref().unwrap())
+                        .map_err(|e| format!("端到端加密密钥派生失败：{e}"))?;
+                    flowdesk_common::crypto::load_or_create_device_id(
+                        sync.device_id.as_deref(),
+                        Some(&dir),
+                    )
+                    .map_err(|e| format!("端到端设备标识不可用：{e}"))?;
+                }
             }
-            let db = Database::connect(&config.database);
+            let db = Database::connect(&config.database, Some(&dir))
+                .map_err(|e| format!("数据库配置无效: {}", e))?;
             let data = MonitorData::new(&db);
             let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
             let foreground_path = db_dir.join("foreground.sqlite");
@@ -966,8 +967,20 @@ fn load_config(dir: &Path, db_dir: &Path) -> Result<Config, String> {
         )
         .map_err(|e| e.to_string())?;
     }
-    serde_json::from_str(&std::fs::read_to_string(target).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("config.json 无效: {}", e))
+    let cfg: Config = serde_json::from_str(&std::fs::read_to_string(target).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("config.json 无效: {}", e))?;
+    // Every declared sync mode now drains on reconnect; reject unknown values
+    // so a typo cannot silently disable backup reconciliation.
+    let modes = [
+        cfg.database.sqlite.backup.as_ref().map(|b| &b.sync_mode),
+        cfg.database.mongodb.fallback.as_ref().map(|f| &f.sync_mode),
+    ];
+    for mode in modes.into_iter().flatten() {
+        if !matches!(mode, FallbackSyncMode::Immediate | FallbackSyncMode::Tick) {
+            return Err("config.json 无效: sync_mode 只支持 immediate 或 tick".into());
+        }
+    }
+    Ok(cfg)
 }
 #[cfg(test)]
 mod tests {

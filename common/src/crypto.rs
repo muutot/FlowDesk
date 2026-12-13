@@ -622,28 +622,32 @@ pub fn self_test() -> Result<(), String> {
     Ok(())
 }
 
-/// Resolve a stable per-device identifier. An explicit id always wins;
-/// otherwise a random id is generated once and persisted to `<exe_dir>/.device_id`
-/// so the same machine keeps the same id across restarts.
-pub fn load_or_create_device_id(explicit: Option<&str>) -> String {
+/// Explicit id wins; otherwise generate once and persist under `data_dir`.
+/// A failure is an error, never a fresh ephemeral id (which would split one
+/// machine into several E2E device namespaces).
+pub fn load_or_create_device_id(explicit: Option<&str>, data_dir: Option<&std::path::Path>) -> Result<String, String> {
     if let Some(id) = explicit {
         if !id.trim().is_empty() {
-            return id.trim().to_string();
+            return Ok(id.trim().to_string());
         }
     }
-    let path = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join(".device_id")))
+    let path = data_dir
+        .map(|d| d.join(".device_id"))
         .unwrap_or_else(|| std::path::PathBuf::from(".device_id"));
     if let Ok(existing) = std::fs::read_to_string(&path) {
         let id = existing.trim();
         if !id.is_empty() {
-            return id.to_string();
+            return Ok(id.to_string());
         }
     }
     let generated = format!("dev-{:08x}{:08x}", rand_u32(), rand_u32());
-    let _ = std::fs::write(&path, &generated);
-    generated
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("无法创建设备标识目录 {}: {}", parent.display(), e))?;
+    }
+    std::fs::write(&path, &generated)
+        .map_err(|e| format!("无法保存设备标识 {}: {}", path.display(), e))?;
+    Ok(generated)
 }
 
 #[cfg(windows)]
