@@ -137,40 +137,34 @@ fn now_secs() -> i64 {
 }
 
 impl MongoBackend {
-    pub fn new(cfg: &MongoConfig) -> Self {
+    /// `data_dir` is where the stable device id is persisted for E2E backups.
+    pub fn new(cfg: &MongoConfig, data_dir: Option<&std::path::Path>) -> Self {
         let uri = build_uri(cfg);
         tinfo!("mongodb", "URI: {}", redact_credentials(&uri));
 
-        // Resolve E2E sync settings (passphrase + stable device id).
-        let sync = cfg.sync.as_ref().and_then(|s| {
-            let passphrase = s.passphrase.as_ref().filter(|p| !p.trim().is_empty())?;
-            if !crypto::is_supported() {
-                twarn!(
-                    "mongodb",
-                    "sync.passphrase set but E2E encryption is unavailable on this platform; \
-                     storing plaintext (server-side encryption still applies)."
-                );
-                return None;
-            }
-            let device_id = crypto::load_or_create_device_id(s.device_id.as_deref());
-            let key = match crypto::derive_key_v2(passphrase) {
-                Ok(k) => k,
-                Err(e) => {
-                    twarn!(
-                        "mongodb",
-                        "E2E key derivation failed ({}); storing plaintext. Fix the platform crypto.",
-                        e
-                    );
-                    return None;
+        // Resolve E2E sync settings (passphrase + stable device id). Startup
+        // validates configured E2E before opening any backend, so failures here
+        // are unexpected invariants; panicking is still safer than proceeding
+        // with an unencrypted sync state.
+        let sync = match cfg.sync.as_ref() {
+            Some(s) if s.passphrase.as_ref().is_some_and(|p| !p.trim().is_empty()) => {
+                if !crypto::is_supported() {
+                    panic!("sync.passphrase configured but E2E encryption is unavailable");
                 }
-            };
-            tinfo!("mongodb", "E2E sync enabled (device_id={})", device_id);
-            Some(SyncState {
-                passphrase: passphrase.clone(),
-                device_id,
-                key,
-            })
-        });
+                let passphrase = s.passphrase.as_deref().unwrap();
+                let device_id = crypto::load_or_create_device_id(s.device_id.as_deref(), data_dir)
+                    .unwrap_or_else(|e| panic!("E2E device identity unavailable: {e}"));
+                let key = crypto::derive_key_v2(passphrase)
+                    .unwrap_or_else(|e| panic!("E2E key derivation failed: {e}"));
+                tinfo!("mongodb", "E2E sync enabled (device_id={})", device_id);
+                Some(SyncState {
+                    passphrase: passphrase.to_string(),
+                    device_id,
+                    key,
+                })
+            }
+            _ => None,
+        };
 
         let rt = Runtime::new().expect("Failed to create tokio runtime for MongoDB");
 
@@ -1813,7 +1807,7 @@ mod integration_tests {
             return;
         };
         let db_name = format!("input_it_plain_{}", std::process::id());
-        let mut backend = MongoBackend::new(&cfg(&db_name, None, None));
+        let mut backend = MongoBackend::new(&cfg(&db_name, None, None), None);
         let day1: HashMap<String, u64> =
             HashMap::from([("a".to_string(), 10), ("b".to_string(), 5)]);
         let day2: HashMap<String, u64> = HashMap::from([("a".to_string(), 3)]);
@@ -1889,7 +1883,7 @@ mod integration_tests {
             return;
         };
         let db_name = format!("input_it_secure_{}", std::process::id());
-        let backend_a = MongoBackend::new(&cfg(&db_name, Some("dev-a"), Some("test-passphrase")));
+        let backend_a = MongoBackend::new(&cfg(&db_name, Some("dev-a"), Some("test-passphrase")), None);
         // Secure mode silently falls back to plaintext when the platform
         // crypto is unavailable; multi-device per-date documents then do not
         // exist, so there is nothing to validate here. Skip loudly instead
@@ -1902,7 +1896,7 @@ mod integration_tests {
         }
         // A second device writes to the SAME collection: secure mode stores
         // one document per (device, date).
-        let backend_b = MongoBackend::new(&cfg(&db_name, Some("dev-b"), Some("test-passphrase")));
+        let backend_b = MongoBackend::new(&cfg(&db_name, Some("dev-b"), Some("test-passphrase")), None);
 
         backend_a
             .upsert_day_stats("2026-12-03", &HashMap::from([("a".to_string(), 7)]))
@@ -1960,7 +1954,7 @@ mod integration_tests {
         // (a:12, c:2). get_stats_for_day aggregates ACROSS devices by
         // design, so the day total is now a: 7+5+12 = 24, c: 2+2 = 4 -- the
         // delta over the pre-import total (12 / 2) proves the import landed.
-        let mut backend_c = MongoBackend::new(&cfg(&db_name, Some("dev-c"), Some("test-passphrase")));
+        let mut backend_c = MongoBackend::new(&cfg(&db_name, Some("dev-c"), Some("test-passphrase")), None);
         backend_c.import_from_json(&nested, ImportMode::Overwrite).unwrap();
         let reread = DatabaseBackend::get_stats_for_day(&backend_c, "2026-12-03").unwrap();
         assert_eq!(reread.get("a"), Some(&24));

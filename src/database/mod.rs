@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use tokio::sync::watch;
 
-use crate::config::{DatabaseConfig, FallbackConfig, FallbackSyncMode, MongoConfig, SqliteConfig};
+use crate::config::{DatabaseConfig, FallbackConfig, MongoConfig, SqliteConfig};
 use crate::{terror, tinfo, twarn};
 
 mod mongodb;
@@ -131,10 +131,11 @@ impl ImportMode {
 }
 
 impl BackendType {
-    pub fn from_str(s: &str) -> Self {
+    pub fn from_str(s: &str) -> Result<Self, String> {
         match s.to_lowercase().as_str() {
-            "mongodb" | "mongo" => BackendType::MongoDb,
-            _ => BackendType::Sqlite,
+            "mongodb" | "mongo" => Ok(BackendType::MongoDb),
+            "sqlite" => Ok(BackendType::Sqlite),
+            other => Err(format!("Invalid database backend '{}'", other)),
         }
     }
 }
@@ -269,22 +270,21 @@ pub trait DatabaseBackend: Send {
 pub struct Database {
     inner: Box<dyn DatabaseBackend>,
     fallback: Option<Box<dyn DatabaseBackend>>,
-    sync_mode: FallbackSyncMode,
     disconnected: bool,
     /// Dates modified while backup was offline; synced on reconnect.
     dirty_dates: HashSet<String>,
 }
 
 impl Database {
-    pub fn new_sqlite(cfg: &SqliteConfig, mongo_cfg: Option<&MongoConfig>) -> Self {
-        let (fallback, sync_mode) = cfg
+    pub fn new_sqlite(cfg: &SqliteConfig, mongo_cfg: Option<&MongoConfig>, data_dir: Option<&std::path::Path>) -> Self {
+        let fallback = cfg
             .backup
             .as_ref()
             .filter(|b| b.enable)
             .and_then(|b| match b.target.to_lowercase().as_str() {
                 "mongodb" => mongo_cfg.map(|mc| {
-                    let backend: Box<dyn DatabaseBackend> = Box::new(MongoBackend::new(mc));
-                    (Some(backend), b.sync_mode.clone())
+                    let backend: Box<dyn DatabaseBackend> = Box::new(MongoBackend::new(mc, data_dir));
+                    Some(backend)
                 }),
                 other => {
                     twarn!(
@@ -295,12 +295,11 @@ impl Database {
                     None
                 }
             })
-            .unwrap_or((None, FallbackSyncMode::Immediate));
+            .flatten();
 
         Database {
             inner: Box::new(SqliteBackend::new(cfg)),
             fallback,
-            sync_mode,
             disconnected: false,
             dirty_dates: HashSet::new(),
         }
@@ -309,39 +308,36 @@ impl Database {
     fn new_mongodb_with_fallback(
         mongo_cfg: &MongoConfig,
         fallback_cfg: Option<&FallbackConfig>,
+        data_dir: Option<&std::path::Path>,
     ) -> Self {
-        let backend = Box::new(MongoBackend::new(mongo_cfg));
-        let (fallback, sync_mode) = fallback_cfg
-            .filter(|f| f.enable)
-            .map(|f| {
-                let sqlite_cfg = SqliteConfig {
-                    path: f.path.clone(),
-                    table: f.table.clone(),
-                    backup: None,
-                };
-                let fb: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&sqlite_cfg));
-                (Some(fb), f.sync_mode.clone())
-            })
-            .unwrap_or((None, FallbackSyncMode::Immediate));
+        let backend = Box::new(MongoBackend::new(mongo_cfg, data_dir));
+        let fallback = fallback_cfg.filter(|f| f.enable).map(|f| {
+            let sqlite_cfg = SqliteConfig {
+                path: f.path.clone(),
+                table: f.table.clone(),
+                backup: None,
+            };
+            let fb: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&sqlite_cfg));
+            fb
+        });
 
         Database {
             inner: backend,
             fallback,
-            sync_mode,
             disconnected: false,
             dirty_dates: HashSet::new(),
         }
     }
 
-    pub fn connect(db_cfg: &DatabaseConfig) -> Self {
-        let mut db = match BackendType::from_str(&db_cfg.backend) {
-            BackendType::Sqlite => Self::new_sqlite(&db_cfg.sqlite, Some(&db_cfg.mongodb)),
+    pub fn connect(db_cfg: &DatabaseConfig, data_dir: Option<&std::path::Path>) -> Result<Self, String> {
+        let mut db = match BackendType::from_str(&db_cfg.backend)? {
+            BackendType::Sqlite => Self::new_sqlite(&db_cfg.sqlite, Some(&db_cfg.mongodb), data_dir),
             BackendType::MongoDb => {
-                Self::new_mongodb_with_fallback(&db_cfg.mongodb, db_cfg.mongodb.fallback.as_ref())
+                Self::new_mongodb_with_fallback(&db_cfg.mongodb, db_cfg.mongodb.fallback.as_ref(), data_dir)
             }
         };
         db.maybe_initial_sync(db_cfg);
-        db
+        Ok(db)
     }
 
     /// Full sync all primary data to backup on startup if `sync_on_start` is enabled.
@@ -360,6 +356,9 @@ impl Database {
             );
             return;
         }
+        let Some(fallback) = self.fallback.as_ref() else {
+            return;
+        };
         tinfo!(
             "database",
             "Initial sync: pushing all data to backup ({})...",
@@ -373,18 +372,27 @@ impl Database {
             }
         };
         let mut total = 0usize;
+        let mut failed = 0usize;
         for date in &dates {
-            if let Ok(data) = self.inner.get_stats_for_day(date) {
-                if !data.is_empty() {
-                    if let Some(ref fb) = self.fallback {
-                        if let Err(e) = fb.upsert_day_stats(date, &data) {
-                            twarn!("database", "Initial sync failed for {}: {}", date, e);
-                            return;
-                        }
-                        total += data.len();
-                    }
+            // `sync_date_to` copies the full per-day record (counts, peaks and
+            // app attribution). Skipping a partial read here would leave the
+            // new backup silently incomplete.
+            match Self::sync_date_to(self.inner.as_ref(), fallback.as_ref(), date) {
+                Ok(n) => total += n,
+                Err(e) => {
+                    failed += 1;
+                    twarn!("database", "Initial sync failed for {}: {}", date, e);
                 }
             }
+        }
+        if failed > 0 {
+            twarn!(
+                "database",
+                "Initial sync finished with {}/{} dates failed",
+                failed,
+                dates.len()
+            );
+            return;
         }
         tinfo!(
             "database",
@@ -401,6 +409,7 @@ impl Database {
                 table: "daily_stats".to_string(),
                 backup: None,
             },
+            None,
             None,
         )
     }
@@ -568,15 +577,11 @@ impl Database {
     fn on_reconnect(&mut self) {
         tinfo!("database", "Primary reconnected");
         self.disconnected = false;
-        if !matches!(self.sync_mode, FallbackSyncMode::Immediate) {
-            return;
-        }
         match self.inner.backend_type() {
             BackendType::Sqlite => {
-                // Take dirty dates so we can borrow the fallback mutably, but
-                // put unsynced dates back on ANY failure. Dropping them here
-                // would permanently lose data that only existed in the backup
-                // while the primary was offline.
+                // Both Immediate and Tick must reconcile dirty dates on
+                // reconnect. Tick previously returned here and silently
+                // dropped every date queued while the backup was offline.
                 let dirty = std::mem::take(&mut self.dirty_dates);
                 if dirty.is_empty() {
                     return;
@@ -830,6 +835,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn backend_type_rejects_unknown_values() {
+        assert_eq!(BackendType::from_str("SQLite"), Ok(BackendType::Sqlite));
+        assert_eq!(BackendType::from_str("mongo"), Ok(BackendType::MongoDb));
+        assert!(BackendType::from_str("MongoDb-legacy").is_err());
+    }
+
+    #[test]
     fn import_mode_rejects_unknown_values() {
         assert_eq!(ImportMode::from_str("overwrite"), Ok(ImportMode::Overwrite));
         assert_eq!(
@@ -882,6 +894,29 @@ mod tests {
     }
 
     #[test]
+    fn tick_sync_mode_flushes_dirty_dates_on_reconnect() {
+        let inner: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&SqliteConfig {
+            path: ":memory:".into(), table: "daily_stats".into(), backup: None,
+        }));
+        inner.upsert_day_stats("2024-01-01", &HashMap::from([("a".into(), 1)])).unwrap();
+        let backup: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&SqliteConfig {
+            path: ":memory:".into(), table: "daily_stats".into(), backup: None,
+        }));
+        let mut db = Database {
+            inner,
+            fallback: Some(backup),
+            disconnected: true,
+            dirty_dates: HashSet::from(["2024-01-01".into()]),
+        };
+        db.on_reconnect();
+        assert!(db.dirty_dates.is_empty());
+        assert_eq!(
+            db.fallback.as_ref().unwrap().get_stats_for_day("2024-01-01").unwrap().get("a"),
+            Some(&1)
+        );
+    }
+
+    #[test]
     fn reconnect_keeps_unsynced_dirty_dates() {
         // Primary has two dirty dates; the backup fails on the second one.
         let inner: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&SqliteConfig {
@@ -896,7 +931,6 @@ mod tests {
         let mut db = Database {
             inner,
             fallback: Some(failing),
-            sync_mode: FallbackSyncMode::Immediate,
             disconnected: true,
             dirty_dates: HashSet::from(["2024-01-01".into(), "2024-01-02".into()]),
         };

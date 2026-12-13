@@ -40,11 +40,15 @@ fn validate_identifier(name: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_count(v: i64) -> Option<u64> {
-    if v >= 0 {
-        Some(v as u64)
+fn validate_import_count(v: u64) -> Result<u64, String> {
+    if v > i64::MAX as u64 {
+        Err(format!(
+            "Import count {} exceeds the maximum supported value {}",
+            v,
+            i64::MAX
+        ))
     } else {
-        None
+        Ok(v)
     }
 }
 
@@ -1053,12 +1057,20 @@ impl DatabaseBackend for SqliteBackend {
         let value: serde_json::Value =
             serde_json::from_str(json_str).map_err(|e| format!("parse json: {e}"))?;
 
-        let records_map: HashMap<String, HashMap<String, u64>> = match value["records"] {
+        let records_value = &value["records"];
+        let records_map: HashMap<String, HashMap<String, u64>> = match records_value {
             serde_json::Value::Object(ref obj) => {
                 let mut map = HashMap::new();
                 for (date, data_value) in obj {
-                    let data: HashMap<String, u64> =
-                        serde_json::from_value(data_value.clone()).unwrap_or_default();
+                    let data: HashMap<String, u64> = serde_json::from_value(data_value.clone())
+                        .map_err(|e| format!("Invalid counts for '{}': {}", date, e))?;
+                    if data.values().any(|count| *count > i64::MAX as u64) {
+                        return Err(format!(
+                            "Invalid counts for '{}': values must not exceed {}",
+                            date,
+                            i64::MAX
+                        ));
+                    }
                     map.insert(date.clone(), data);
                 }
                 if map.is_empty() {
@@ -1072,7 +1084,10 @@ impl DatabaseBackend for SqliteBackend {
                 for item in arr {
                     let date = item["date"].as_str().map(String::from);
                     let key = item["key"].as_str().map(String::from);
-                    let count = item["count"].as_i64().and_then(validate_count).unwrap_or(0);
+                    let raw_count = item["count"].as_u64().ok_or_else(|| {
+                        format!("Invalid count for '{:?}': expected a non-negative integer", key)
+                    })?;
+                    let count = validate_import_count(raw_count)?;
                     if let (Some(date), Some(key)) = (date, key) {
                         map.entry(date).or_default().insert(key, count);
                     }
@@ -1153,7 +1168,11 @@ impl DatabaseBackend for SqliteBackend {
                 let data = if mode == ImportMode::Merge {
                     let mut merged = existing_map.get(date).cloned().unwrap_or_default();
                     for (k, v) in incoming {
-                        *merged.entry(k.clone()).or_insert(0) += v;
+                        let entry = merged.entry(k.clone()).or_insert(0);
+                        *entry = entry
+                            .checked_add(*v)
+                            .ok_or_else(|| format!("Import merge overflow for '{}' on '{}'", k, date))?;
+                        validate_import_count(*entry)?;
                     }
                     merged
                 } else {
@@ -1217,25 +1236,31 @@ impl DatabaseBackend for SqliteBackend {
     }
 
     fn clear_all(&self) -> Result<(), String> {
-        // Clear the main table AND its companions. Leaving stale summary/app
-        // rows behind makes a fallback-to-primary failover report fresh counts
-        // with old peaks and app attribution.
+        // Clear the main table AND its companions in one transaction. Leaving
+        // stale summary/app rows behind would make fallback-to-primary failover
+        // report fresh counts with old peaks and app attribution.
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("clear fallback transaction: {e}"))?;
+        let mut tables = Vec::new();
         for table in [self.table_name.clone(), self.summary_table(), self.app_stats_table()] {
             let exists: bool = {
-                let mut stmt = self
-                    .conn
+                let mut stmt = tx
                     .prepare_cached("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1")
                     .map_err(|e| format!("clear fallback schema check: {e}"))?;
                 stmt.query_row([&table], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
             };
             if exists {
-                let sql = format!("DELETE FROM {}", table);
-                self.conn
-                    .execute(&sql, [])
-                    .map_err(|e| format!("clear fallback {}: {e}", table))?;
+                tables.push(table);
             }
         }
-        Ok(())
+        for table in tables {
+            let sql = format!("DELETE FROM {}", table);
+            tx.execute(&sql, [])
+                .map_err(|e| format!("clear fallback {}: {e}", table))?;
+        }
+        tx.commit().map_err(|e| format!("clear fallback commit: {e}"))
     }
 }
 
@@ -1284,6 +1309,74 @@ mod tests {
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn import_rejects_counts_outside_supported_range() {
+        let mut backend = SqliteBackend::new(&test_cfg(":memory:"));
+        let nested = format!(
+            "{{\"records\":{{\"2024-01-01\":{{\"a\":{}}}}}}}",
+            i64::MAX as u64 + 1
+        );
+        assert!(backend
+            .import_from_json(&nested, ImportMode::Overwrite)
+            .is_err());
+        let flat = format!(
+            "{{\"records\":[{{\"date\":\"2024-01-01\",\"key\":\"a\",\"count\":{}}}]}}",
+            i64::MAX as u64 + 1
+        );
+        assert!(backend.import_from_json(&flat, ImportMode::Overwrite).is_err());
+        assert!(backend.get_stats_for_day("2024-01-01").unwrap().is_empty());
+    }
+
+    #[test]
+    fn import_merge_rejects_overflow_without_committing() {
+        let mut backend = SqliteBackend::new(&test_cfg(":memory:"));
+        backend
+            .import_from_json(
+                &format!(
+                    "{{\"records\":{{\"2024-01-01\":{{\"a\":{}}}}}}}",
+                    i64::MAX as u64 - 1
+                ),
+                ImportMode::Overwrite,
+            )
+            .unwrap();
+        let err = backend
+            .import_from_json(
+                "{\"records\":{\"2024-01-01\":{\"a\":2}}}",
+                ImportMode::Merge,
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("overflow") || err.contains("maximum supported"),
+            "{err}"
+        );
+        assert_eq!(
+            backend
+                .get_stats_for_day("2024-01-01")
+                .unwrap()
+                .get("a"),
+            Some(&(i64::MAX as u64 - 1))
+        );
+    }
+
+    #[test]
+    fn clear_all_removes_all_companion_tables() {
+        let backend = SqliteBackend::new(&test_cfg(":memory:"));
+        let mut data = HashMap::new();
+        data.insert("a".to_string(), 10);
+        backend.upsert_day_stats("2024-01-01", &data).unwrap();
+        backend.upsert_daily_summary("2024-01-01", 3, 4).unwrap();
+        let mut apps = HashMap::new();
+        apps.insert("app.exe".to_string(), (5, 6));
+        backend.upsert_daily_app_stats("2024-01-01", &apps).unwrap();
+        backend.clear_all().unwrap();
+        assert!(backend.get_stats_for_day("2024-01-01").unwrap().is_empty());
+        assert_eq!(backend.get_daily_summary("2024-01-01").unwrap(), None);
+        assert!(backend
+            .get_daily_app_stats_range("2024-01-01", "2024-01-01")
+            .unwrap()
+            .is_empty());
+    }
+
     #[test]
     fn wide_roundtrip() {
         let cfg = test_cfg(":memory:");
