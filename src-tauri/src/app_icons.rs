@@ -309,9 +309,38 @@ fn extract_icon_data_url(exe_path: &str) -> Option<String> {
             drop_bitmaps();
             return None;
         }
-        // Read the color bitmap as 32-bit top-down BGRA.
-        let hdc_screen = unsafe { GetDC(std::ptr::null_mut()) };
-        let hdc = unsafe { CreateCompatibleDC(hdc_screen) };
+        // Read the color bitmap as 32-bit top-down BGRA. Every early return
+        // below must release both DCs; a guard avoids leaking a screen DC when
+        // CreateCompatibleDC or GetDIBits fails.
+        struct DcGuard {
+            hdc: windows_sys::Win32::Graphics::Gdi::HDC,
+            screen: windows_sys::Win32::Graphics::Gdi::HDC,
+        }
+        impl Drop for DcGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    if !self.hdc.is_null() {
+                        DeleteDC(self.hdc);
+                    }
+                    if !self.screen.is_null() {
+                        ReleaseDC(std::ptr::null_mut(), self.screen);
+                    }
+                }
+            }
+        }
+        let screen = unsafe { GetDC(std::ptr::null_mut()) };
+        if screen.is_null() {
+            drop_bitmaps();
+            return None;
+        }
+        let dcs = DcGuard {
+            hdc: unsafe { CreateCompatibleDC(screen) },
+            screen,
+        };
+        if dcs.hdc.is_null() {
+            drop_bitmaps();
+            return None;
+        }
         let mut pixels = vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
         let mut bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -327,7 +356,7 @@ fn extract_icon_data_url(exe_path: &str) -> Option<String> {
         };
         let got = unsafe {
             GetDIBits(
-                hdc,
+                dcs.hdc,
                 info.hbmColor,
                 0,
                 ICON_SIZE as u32,
@@ -336,10 +365,7 @@ fn extract_icon_data_url(exe_path: &str) -> Option<String> {
                 DIB_RGB_COLORS,
             )
         };
-        unsafe {
-            DeleteDC(hdc);
-            ReleaseDC(std::ptr::null_mut(), hdc_screen);
-        }
+        drop(dcs);
         drop_bitmaps();
         if got == 0 {
             return None;

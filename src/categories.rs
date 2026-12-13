@@ -355,14 +355,21 @@ impl CategoryStore {
             .query_row(params![to], |r| r.get::<_, String>(0))
             .optional()
             .map_err(|e| e.to_string())?;
+        let source_category = stmt
+            .query_row(params![from], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(|e| e.to_string())?;
         drop(stmt);
+        // Prefer the target's existing classification; otherwise carry the
+        // source's assignment across the rename instead of dropping it.
+        let moved_category = target_category.or(source_category);
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute(
             "DELETE FROM app_category WHERE process_name=?1 COLLATE NOCASE",
             params![from],
         )
         .map_err(|e| e.to_string())?;
-        if let Some(category_id) = &target_category {
+        if let Some(category_id) = &moved_category {
             tx.execute(
                 "INSERT INTO app_category(process_name, category_id) VALUES(?1,?2)
                  ON CONFLICT(process_name) DO UPDATE SET category_id=excluded.category_id",
@@ -373,7 +380,7 @@ impl CategoryStore {
         tx.commit().map_err(|e| e.to_string())?;
         drop(conn);
         let mut index = self.index.write().unwrap();
-        if let Some(category_id) = &target_category {
+        if let Some(category_id) = &moved_category {
             index.insert(to.clone(), category_id.clone());
         }
         index.remove(&from);
@@ -509,6 +516,23 @@ mod tests {
         assert_eq!(s.category_of("New Tool.exe").as_deref(), Some("browse"));
         assert_eq!(s.list_assignments().unwrap().len(), 1);
         assert!(s.merge_app("New Tool.exe", "new tool.exe").is_err());
+    }
+
+    #[test]
+    fn merge_app_moves_source_category_when_target_has_none() {
+        let s = store();
+        s.assign_app("Old Tool.exe", "work").unwrap_or_else(|_| {
+            s.create_category(CategoryInput {
+                id: "work".into(),
+                name: "工作".into(),
+                color: "#a78bfa".into(),
+            })
+            .unwrap();
+            s.assign_app("Old Tool.exe", "work").unwrap();
+        });
+        s.merge_app("OLD TOOL.EXE", "New Tool.exe").unwrap();
+        assert_eq!(s.category_of("old tool.exe"), None);
+        assert_eq!(s.category_of("New Tool.exe").as_deref(), Some("work"));
     }
 
     #[test]
