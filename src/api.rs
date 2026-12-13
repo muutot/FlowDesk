@@ -603,6 +603,22 @@ async fn version_handler() -> Json<Value> {
     }))
 }
 
+fn count_delta(last: &HashMap<String, u64>, current: &HashMap<String, u64>) -> String {
+    // Counts are monotonic; emit only keys whose value changed.
+    let mut delta = serde_json::Map::new();
+    for (key, count) in current {
+        if last.get(key) != Some(count) {
+            delta.insert(key.clone(), serde_json::json!(count));
+        }
+    }
+    for key in last.keys() {
+        if !current.contains_key(key) {
+            delta.insert(key.clone(), serde_json::json!(0));
+        }
+    }
+    serde_json::to_string(&delta).unwrap()
+}
+
 async fn sse_handler(
     State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
@@ -614,18 +630,15 @@ async fn sse_handler(
         (data, rx, true, HashMap::<String, u64>::new(), guard),
         |(data, mut rx, first, mut last, guard)| async move {
             if !first {
-                // Debounce by quiet window, not by a fixed sleep per event:
-                // keep consuming change notifications until no new one arrives
-                // within the window, then emit exactly one merged update.
-                loop {
-                    match tokio::time::timeout(Duration::from_millis(50), rx.changed()).await {
-                        Ok(Ok(())) => {
-                            let _ = rx.borrow_and_update();
-                        }
-                        Ok(Err(_)) => return None,
-                        Err(_) => break,
-                    }
+                // Fixed coalescing window: after the first change, wait a
+                // bounded time and emit even if input keeps arriving. A quiet
+                // window would starve forever during continuous typing.
+                if rx.changed().await.is_err() {
+                    return None;
                 }
+                let _ = rx.borrow_and_update();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let _ = rx.borrow_and_update();
             }
             let json = {
                 let current = {
@@ -637,20 +650,9 @@ async fn sse_handler(
                     last = current.clone();
                     serde_json::to_string(&current).unwrap()
                 } else {
-                    // Counts are monotonic; emit only keys whose value changed.
-                    let mut delta = serde_json::Map::new();
-                    for (key, count) in &current {
-                        if last.get(key) != Some(count) {
-                            delta.insert(key.clone(), serde_json::json!(count));
-                        }
-                    }
-                    for key in last.keys() {
-                        if !current.contains_key(key) {
-                            delta.insert(key.clone(), serde_json::json!(0));
-                        }
-                    }
+                    let json = count_delta(&last, &current);
                     last = current;
-                    serde_json::to_string(&delta).unwrap()
+                    json
                 }
             };
             Some((
@@ -661,4 +663,50 @@ async fn sse_handler(
     );
 
     Sse::new(stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sse_delta_reports_changed_and_removed_keys() {
+        let last = HashMap::from([("a".to_string(), 1), ("b".to_string(), 2)]);
+        let current = HashMap::from([("a".to_string(), 4)]);
+        let delta: serde_json::Value = serde_json::from_str(&count_delta(&last, &current)).unwrap();
+        assert_eq!(delta["a"], 4);
+        assert_eq!(delta["b"], 0);
+    }
+
+    #[test]
+    fn fixed_window_coalescing_emits_during_continuous_changes() {
+        // Mirrors src-tauri/src/stats_events.rs::next_refresh. The HTTP stream
+        // uses the same wait-first-change-then-fixed-sleep shape so sustained
+        // input cannot postpone every event indefinitely.
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (tx, mut rx) = watch::channel(());
+                let producer = tokio::spawn(async move {
+                    for _ in 0..100 {
+                        tx.send_modify(|_| ());
+                        tokio::time::sleep(Duration::from_millis(2)).await;
+                    }
+                });
+                let refreshed = tokio::time::timeout(
+                    Duration::from_millis(150),
+                    async {
+                        rx.changed().await.unwrap();
+                        let _ = rx.borrow_and_update();
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    },
+                )
+                .await;
+                assert!(refreshed.is_ok());
+                assert!(!producer.is_finished());
+                producer.abort();
+            });
+    }
 }

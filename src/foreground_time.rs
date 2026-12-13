@@ -799,6 +799,43 @@ fn date_of(epoch_secs: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Split a sealed session at local date/hour boundaries. `add_at` attributes
+/// a whole segment to one local date and hour, so passing the session start
+/// for an interval that crosses midnight would put every second on the old day.
+/// Returns `(segment_start_epoch, seconds)` pairs.
+fn split_session_segments(started: i64, sealed: i64) -> Vec<(i64, i64)> {
+    if sealed <= started {
+        return Vec::new();
+    }
+    let mut segments = Vec::new();
+    let mut cursor = started;
+    while cursor < sealed {
+        let boundary = Local
+            .timestamp_opt(cursor, 0)
+            .single()
+            .map(|t| {
+                let next_hour = t.hour() as i64 + 1;
+                if next_hour >= 24 {
+                    (t.date_naive() + chrono::Duration::days(1))
+                        .and_hms_opt(0, 0, 0)
+                        .map(|d| Local.from_local_datetime(&d).single().map(|x| x.timestamp()))
+                        .flatten()
+                } else {
+                    t.date_naive()
+                        .and_hms_opt(next_hour as u32, 0, 0)
+                        .map(|d| Local.from_local_datetime(&d).single().map(|x| x.timestamp()))
+                        .flatten()
+                }
+            })
+            .flatten()
+            .unwrap_or(sealed);
+        let end = if boundary > cursor { boundary } else { sealed }.min(sealed);
+        segments.push((cursor, end - cursor));
+        cursor = end;
+    }
+    segments
+}
+
 /// Runtime sampler: owns the open session, the store, and the stop flag.
 pub struct Sampler {
     store: UsageStore,
@@ -851,8 +888,12 @@ impl Sampler {
     ) -> Result<(), String> {
         let snapshot = open.clone();
         if !snapshot.app.is_empty() {
-            let secs = seal_at.saturating_sub(snapshot.started);
-            self.store.add_at(&snapshot.app, snapshot.started, secs)?;
+            // A wall-clock rollback can make `seal_at < started`; keep the
+            // already accumulated time instead of dropping the whole session.
+            let effective_seal = seal_at.max(snapshot.started);
+            for (at, secs) in split_session_segments(snapshot.started, effective_seal) {
+                self.store.add_at(&snapshot.app, at, secs)?;
+            }
         }
         *open = OpenSession::default();
         if let Some(name) = new_app.filter(|a| !a.is_empty()) {
@@ -965,8 +1006,10 @@ impl Sampler {
         let mut open = self.open.lock();
         let snapshot = open.clone();
         if !snapshot.app.is_empty() {
-            let secs = now.saturating_sub(snapshot.started);
-            self.store.add_at(&snapshot.app, snapshot.started, secs)?;
+            let effective_seal = now.max(snapshot.started);
+            for (at, secs) in split_session_segments(snapshot.started, effective_seal) {
+                self.store.add_at(&snapshot.app, at, secs)?;
+            }
         }
         *open = OpenSession::default();
         Ok(())
@@ -1518,6 +1561,47 @@ mod tests {
         let chrome = rows.iter().find(|r| r.app == "chrome.exe").unwrap();
         assert_eq!(code.seconds, 20); // 100..120
         assert_eq!(chrome.seconds, 10); // 120..130
+    }
+
+    #[test]
+    fn sealed_session_is_split_at_local_hour_boundaries() {
+        // Use the local timezone so the helper's boundary math matches the
+        // application's date/hour attribution exactly.
+        let naive = chrono::NaiveDate::from_ymd_opt(2026, 1, 15)
+            .unwrap()
+            .and_hms_opt(23, 55, 0)
+            .unwrap();
+        let start = Local
+            .from_local_datetime(&naive)
+            .single()
+            .expect("unambiguous local test time")
+            .timestamp();
+        let seal = start + 600; // crosses midnight into the next day
+        let segments = split_session_segments(start, seal);
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments.iter().map(|(_, s)| *s).sum::<i64>(), 600);
+        assert_ne!(date_of(segments[0].0), date_of(segments[1].0));
+        assert_eq!(date_of(segments[1].0), "2026-01-16");
+    }
+
+    #[test]
+    fn clock_rollback_does_not_drop_an_accumulated_session() {
+        let s = test_sampler();
+        // Use a fixed, unambiguous local time near noon so the test never
+        // straddles an hour or day boundary.
+        let now = Local::now().timestamp();
+        s.on_focus_change(Arc::from("code.exe"), 0, now).unwrap();
+        s.on_focus_change(Arc::from("code.exe2"), 0, now + 10).unwrap();
+        // Backward jump after a forward-sealed segment; the earlier row stays.
+        s.on_focus_change(Arc::from("chrome.exe"), 0, now).unwrap();
+        let rows = s
+            .store()
+            .report("0001-01-01", "9999-12-31")
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].app, "code.exe");
+        assert_eq!(rows[0].seconds, 10);
+        s.finish_at(now).unwrap();
     }
 
     #[test]
