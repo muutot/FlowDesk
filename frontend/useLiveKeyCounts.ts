@@ -35,7 +35,12 @@ export function useLiveKeyCounts(
     const roots = [stage.current, legend.current].filter(
       (root): root is HTMLElement => root !== null,
     );
-    if (rootsRef.current !== roots) {
+    const previous = rootsRef.current;
+    const sameRoots =
+      previous !== null &&
+      previous.length === roots.length &&
+      previous.every((root, index) => root === roots[index]);
+    if (!sameRoots) {
       rootsRef.current = roots;
       display.current = createKeyCountDisplay(roots, formatCount);
     }

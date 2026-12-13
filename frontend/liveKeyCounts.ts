@@ -111,7 +111,7 @@ export function createKeyCountDisplay(
           // carries data-tip from render, and overwriting `title` would
           // resurrect the browser native bubble next to it.
           label.setAttribute("data-tip", `${name} · ${number(n)} 次`);
-          if (label.tagName === "BUTTON")
+          if (label.hasAttribute("aria-label"))
             label.setAttribute("aria-label", `${name} 键，${number(n)} 次`);
         }
       }

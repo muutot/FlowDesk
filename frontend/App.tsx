@@ -188,6 +188,8 @@ function stored(key: string): string | null {
   return localStorage.getItem("flowdesk-" + key) ?? localStorage.getItem("keymouse-" + key);
 }
 
+const EMPTY_ASSIGNMENTS: { app: string; category: string }[] = [];
+
 export default function App() {
   const panelMode =
     window.location.hash === "#panel" ||
@@ -1613,7 +1615,7 @@ export default function App() {
                     }
                   >
                     <CategorySettings
-                      assignments={foreground?.assignments ?? []}
+                      assignments={EMPTY_ASSIGNMENTS}
                       icons={appIcons}
                       onChange={refreshData}
                     />

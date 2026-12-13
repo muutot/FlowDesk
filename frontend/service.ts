@@ -309,6 +309,10 @@ export function ingestAppIcons(
       if (!isCancelled() && Object.keys(icons).length > 0)
         setIcons((cur) => ({ ...cur, ...icons }));
     })
+    .catch(() => {
+      // Keep placeholders so a later report can retry; never leave an
+      // unhandled rejection from a failed IPC call.
+    })
     .finally(() => {
       for (const app of missing) iconRequestsInFlight.delete(app);
     });
@@ -499,8 +503,7 @@ export async function resetPanelPlacement(): Promise<void> {
 /** Opt-in browser fixture for the todo page: ?todos-demo=1. Desktop is untouched. */
 const todosDemoNow = () =>
   !desktop &&
-  (initialDemo ||
-    new URLSearchParams(location.search).get("todos-demo") === "1" ||
+  (new URLSearchParams(location.search).get("todos-demo") === "1" ||
     (typeof window !== "undefined" && window.localStorage.getItem("todos-demo") === "1"));
 // Debug/inspection hook: set window.__TODO_FIXTURE__ before the app loads to
 // supply exact items for visual verification. Never read in desktop mode.

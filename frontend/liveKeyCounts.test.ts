@@ -102,6 +102,7 @@ describe("键位数字轻量实时显示", () => {
       dataset: { inputKey: "a", inputLabel: "A" },
       tagName: "BUTTON",
       title: "",
+      hasAttribute: vi.fn((name: string) => name === "aria-label"),
       setAttribute: vi.fn(),
     };
     const root = {

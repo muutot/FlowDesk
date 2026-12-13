@@ -87,20 +87,27 @@ export function useDashboardData(
   const fgFetchInflight = useRef(false);
   const lastFgFetchAt = useRef(0);
   const lastFgRangeKey = useRef("");
+  const lastFgRevision = useRef(-1);
   useEffect(() => {
     if (!demo && !service.desktop) {
       setForeground(null);
       return;
     }
     const rangeKey = fgRange.start + "|" + fgRange.end;
+    // revision increments also on explicit refresh (category changes, import,
+    // pause), so it must bypass the time-based throttle.
+    const explicit = lastFgRevision.current !== revision;
     if (
       fgFetchInflight.current ||
-      (lastFgRangeKey.current === rangeKey &&
+      (!explicit &&
+        lastFgRangeKey.current === rangeKey &&
         Date.now() - lastFgFetchAt.current < 30000)
     ) {
       return;
     }
     lastFgRangeKey.current = rangeKey;
+    lastFgRevision.current = revision;
+    if (fgFetchInflight.current) lastFgFetchAt.current = 0;
     fgFetchInflight.current = true;
     let cancelled = false;
     service
@@ -164,6 +171,7 @@ export function useDashboardData(
   useEffect(() => {
     if (!service.desktop) return;
     let disposed = false;
+    const offs: (() => void)[] = [];
     const reportRefresh = createStatsRefresh(() => {
       if (!disposed) setRevision((value) => value + 1);
     }, 0);
@@ -192,6 +200,7 @@ export function useDashboardData(
         // up (unmount or StrictMode's double invoke). Unsubscribe immediately
         // instead of leaking a listener that will never be removed.
         if (disposed) off();
+        else offs.push(off);
       });
     };
     register(
@@ -205,6 +214,7 @@ export function useDashboardData(
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       disposed = true;
+      offs.forEach((off) => off());
       reportRefresh.cancel();
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibility);
