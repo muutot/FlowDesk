@@ -25,6 +25,9 @@ jobs:
           $v = (Get-Content version -Raw).Trim()
           echo "version=$v" >> $env:GITHUB_OUTPUT
 
+      - name: Guard version and changelog consistency
+        run: node scripts/check-release-version.mjs
+
       - name: Generate release notes
         shell: pwsh
         run: |
@@ -33,10 +36,10 @@ jobs:
           # Match ## [<version>] ... (everything up to next ## [ or EOF)
           $pattern = "(?<=## \[$ver\]\n\n).*?(?=\n## \[|\z)"
           $match = [regex]::Match($content, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)
-          if ($match.Success) {
-            $match.Value | Out-File -FilePath release_notes.md -Encoding UTF8
+          if ($match.Success -and -not [string]::IsNullOrWhiteSpace($match.Value)) {
+            $match.Value.Trim() | Out-File -FilePath release_notes.md -Encoding UTF8
           } else {
-            "No changelog entry for v$ver" | Out-File -FilePath release_notes.md -Encoding UTF8
+            throw "No release notes found for v$ver"
           }
 
       - name: Setup Rust

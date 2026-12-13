@@ -1,6 +1,9 @@
 ## [Unreleased]
 
-- (icons) Retry foreground process-name resolution with limited information and a window-class fallback so more future app records resolve to executable names and can show app icons — [`WIP`](https://github.com/muutot/keymouse_monitor/commit/WIP)
+- (data) 启动全量同步现在复制完整的按日快照（计数/峰值/应用）、`tick` 模式在重连时不再丢失脏日期、SQLite 清空与导入边界改为原子/拒绝非法计数、MongoDB 配置加密失败时拒绝明文降级、应用合并保留来源分类、前台时长会话按本地小时切分并处理时钟回拨。
+- (ui) 显式刷新立即更新前台数据、实时计数 DOM 索引只在根节点变化时重建、读屏标签随实时计数更新、退出浏览器演示后待办不再停留在示例数据。
+- (release) CI 发布前校验所有版本文件与 CHANGELOG 一致，缺失发布说明直接失败。
+- (icons) Retry foreground process-name resolution with limited information and a window-class fallback so more future app records resolve to executable names and can show app icons — [`d507ddf`](https://github.com/muutot/keymouse_monitor/commit/d507ddf)
 
 ## [3.5.2]
 

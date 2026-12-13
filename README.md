@@ -210,7 +210,7 @@ Backs the local SQLite database up to MongoDB on every write.
 | `enable`        | bool   | `true`        | Enable MongoDB backup                                     |
 | `target`        | string | `"mongodb"`   | Backup backend (only `"mongodb"` supported)               |
 | `sync_on_start` | bool   | `false`       | Full sync of all SQLite data to backup at startup         |
-| `sync_mode`     | string | `"immediate"` | `"immediate"` (sync dirty dates on reconnect) or `"tick"` |
+| `sync_mode`     | string | `"immediate"` | `"immediate"` or `"tick"`; both flush dirty dates on reconnect |
 
 ### `database.mongodb.fallback` fields
 
@@ -221,17 +221,19 @@ Local SQLite fallback used when MongoDB (as primary) is unreachable.
 | `enable`    | bool   | `true`              | Enable SQLite fallback                          |
 | `path`      | string | `"fallback.sqlite"` | Fallback database file                          |
 | `table`     | string | `"daily_stats"`     | Fallback table name                             |
-| `sync_mode` | string | `"immediate"`       | Sync fallback data back to primary on reconnect |
+| `sync_mode` | string | `"immediate"`       | Sync fallback data back to primary on reconnect (`"tick"` is accepted for compatibility and behaves the same) |
 
 ### `database.mongodb.sync` fields (E2E encryption)
 
 When `passphrase` is set, data pushed to MongoDB is encrypted with
-AES-256-GCM; the server only ever stores ciphertext.
+AES-256-GCM; the server only ever stores ciphertext. If encryption is
+unavailable or the passphrase cannot derive a key, the backup backend refuses
+to start rather than falling back to plaintext.
 
 | Key          | Type              | Default | Description                                                               |
 | ------------ | ----------------- | ------- | ------------------------------------------------------------------------- |
 | `passphrase` | string (nullable) | `null`  | E2E encryption passphrase (empty = plaintext storage). Windows only.      |
-| `device_id`  | string (nullable) | auto    | Stable per-device id isolating each machine's data in a shared collection |
+| `device_id`  | string (nullable) | auto    | Stable per-device id stored in the app data directory (`.device_id`), isolating each machine's data in a shared collection |
 
 ### `log` fields
 
