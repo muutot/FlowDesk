@@ -254,15 +254,23 @@ fn pass(
 /// happens only for three reasons: the next due moment arrived, the list
 /// changed, or the settings changed. Nothing polls, and a disabled scheduler
 /// wakes for neither of the first two.
-pub async fn run<F>(
-    store: Arc<TodoStore>,
+pub async fn run<F>(store: Arc<TodoStore>, settings: watch::Receiver<ReminderSettings>, notify: F)
+where
+    F: Fn(Reminder),
+{
+    run_with_list(store.subscribe(), settings, || store.list(), notify).await;
+}
+
+async fn run_with_list<F, G>(
+    mut list: watch::Receiver<u64>,
     mut settings: watch::Receiver<ReminderSettings>,
+    read_items: G,
     notify: F,
 ) where
     F: Fn(Reminder),
+    G: Fn() -> Vec<TodoItem>,
 {
     let mut fired = FiredSet::default();
-    let mut list = store.subscribe();
     // Start as if enabled, so the first pass keeps the startup grace rule
     // instead of treating moments it finds already past as "spent while off".
     let mut was_enabled = true;
@@ -270,26 +278,36 @@ pub async fn run<F>(
     // stay silent. Only moments arriving from now on produce a reminder.
     loop {
         let current = *settings.borrow_and_update();
+        if !current.enabled {
+            // A disabled scheduler neither clones task notes/progress nor
+            // wakes for task edits. Re-enable reloads the latest list below.
+            was_enabled = false;
+            if settings.changed().await.is_err() {
+                return;
+            }
+            continue;
+        }
         let _ = list.borrow_and_update();
-        let items = store.list();
+        let items = read_items();
         let now = Local::now().timestamp();
         fired.prune(now);
         for reminder in pass(&items, current, now, &mut was_enabled, &mut fired) {
             notify(reminder);
         }
-        let sleep = if current.enabled {
-            match next_wake(&items, Local::now().timestamp(), current.lead_seconds(), &fired) {
-                Some(at) => {
-                    let delta = at - Local::now().timestamp();
-                    Duration::from_secs(delta.max(0) as u64).clamp(MIN_SLEEP, MAX_SLEEP)
-                }
-                // Nothing scheduled: sleep only until the list or the settings
-                // change. The long cap keeps this branch from ever being a busy
-                // loop even if a change notification is lost.
-                None => MAX_SLEEP,
+        let sleep = match next_wake(
+            &items,
+            Local::now().timestamp(),
+            current.lead_seconds(),
+            &fired,
+        ) {
+            Some(at) => {
+                let delta = at - Local::now().timestamp();
+                Duration::from_secs(delta.max(0) as u64).clamp(MIN_SLEEP, MAX_SLEEP)
             }
-        } else {
-            MAX_SLEEP
+            // Nothing scheduled: sleep only until the list or the settings
+            // change. The long cap keeps this branch from ever being a busy
+            // loop even if a change notification is lost.
+            None => MAX_SLEEP,
         };
         tokio::select! {
             _ = tokio::time::sleep(sleep) => {}
@@ -304,6 +322,51 @@ pub async fn run<F>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn disabled_scheduler_does_not_read_list_until_re_enabled() {
+        let (list_tx, list_rx) = watch::channel(0_u64);
+        let (settings_tx, settings_rx) = watch::channel(settings(false, 15));
+        let (reads_tx, mut reads) = tokio::sync::mpsc::unbounded_channel();
+        let task = tokio::spawn(run_with_list(
+            list_rx,
+            settings_rx,
+            move || {
+                let _ = reads_tx.send(());
+                Vec::new()
+            },
+            |_| {},
+        ));
+        for revision in 1..=5 {
+            list_tx.send_replace(revision);
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), reads.recv())
+                .await
+                .is_err()
+        );
+        settings_tx.send_replace(settings(true, 15));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), reads.recv())
+                .await
+                .unwrap(),
+            Some(())
+        );
+        settings_tx.send_replace(settings(false, 15));
+        tokio::task::yield_now().await;
+        list_tx.send_replace(6);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), reads.recv())
+                .await
+                .is_err()
+        );
+        drop(settings_tx);
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     fn item(id: &str, date: Option<&str>, time: Option<&str>) -> TodoItem {
         TodoItem {
