@@ -7,7 +7,7 @@ use crate::{
     database::{Database, ImportMode},
     listener, tinfo, twarn,
 };
-use chrono::{Duration, Local};
+use chrono::{Duration, Local, Utc};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -50,6 +50,15 @@ struct DayMetadata {
     apps: HashMap<String, (u64, u64)>,
 }
 
+#[derive(Default, Serialize)]
+struct ArchiveStatus {
+    last_utc_day: Option<i64>,
+    rows: usize,
+    compressed_bytes: usize,
+    uncompressed_bytes: usize,
+    error: Option<String>,
+}
+
 pub struct Runtime {
     operation: Mutex<()>,
     pub change_tx: watch::Sender<()>,
@@ -66,6 +75,7 @@ pub struct Runtime {
     pub data_dir: PathBuf,
     pub last_save_error: Mutex<Option<String>>,
     pub last_saved: Mutex<Option<String>>,
+    archive_status: Mutex<ArchiveStatus>,
     shutdown: watch::Sender<bool>,
     timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Last computed report. Keyed by (start, end, data revision), so the
@@ -201,6 +211,7 @@ impl Runtime {
             data_dir,
             last_save_error: Mutex::new(None),
             last_saved: Mutex::new(None),
+            archive_status: Mutex::new(ArchiveStatus::default()),
             shutdown,
             timer: Mutex::new(None),
             report_cache: Mutex::new(None),
@@ -240,6 +251,7 @@ impl Runtime {
             Ok(()) => {
                 *self.last_saved.lock() = Some(Local::now().to_rfc3339());
                 *self.last_save_error.lock() = None;
+                self.archive_after_save();
                 self.change_tx.send_modify(|_| ());
             }
             Err(e) => {
@@ -250,6 +262,35 @@ impl Runtime {
             }
         };
         result
+    }
+    /// One old UTC day per successful save, with no idle archive timer. Archive
+    /// failure must never replay an already committed activity delta.
+    fn archive_after_save(&self) {
+        if !self.config.activity_archive.enabled {
+            return;
+        }
+        let keep_days = self.config.activity_archive.keep_days.clamp(1, 36_500) as i64;
+        let cutoff = Utc::now().timestamp().div_euclid(86_400) - keep_days;
+        let result = self.activity.lock().archive_one_day(cutoff);
+        let mut status = self.archive_status.lock();
+        match result {
+            Ok(Some(day)) => {
+                *status = ArchiveStatus {
+                    last_utc_day: Some(day.utc_day),
+                    rows: day.rows,
+                    compressed_bytes: day.compressed_bytes,
+                    uncompressed_bytes: day.uncompressed_bytes,
+                    error: None,
+                };
+            }
+            Ok(None) => status.error = None,
+            Err(error) => {
+                if status.error.as_deref() != Some(&error) {
+                    twarn!("runtime", "历史活动压缩归档失败（本次统计已保存）: {error}");
+                }
+                status.error = Some(error);
+            }
+        }
     }
     pub async fn stop(self: &Arc<Self>) -> Result<(), String> {
         // Remember the previous state so a failed save can restore it: leaving
@@ -308,7 +349,8 @@ impl Runtime {
     /// stats refresh, for no consumer.
     pub fn status(&self) -> Value {
         let paused = self.data.read().paused;
-        json!({"paused":paused,"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs})
+        json!({"paused":paused,"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs,
+            "activity_archive": {"enabled":self.config.activity_archive.enabled,"keep_days":self.config.activity_archive.keep_days,"status":*self.archive_status.lock()}})
     }
     /// Foreground app usage time report, independent of the input journal.
     pub fn foreground_report(&self, start: &str, end: &str) -> Result<Value, String> {
@@ -1044,6 +1086,7 @@ mod tests {
             data_dir: PathBuf::new(),
             last_save_error: Mutex::new(None),
             last_saved: Mutex::new(None),
+            archive_status: Mutex::new(ArchiveStatus::default()),
             shutdown,
             timer: Mutex::new(None),
             report_cache: Mutex::new(None),
@@ -1071,6 +1114,70 @@ mod tests {
             crate::data::EventKind::Other,
             &std::sync::Arc::from("test.exe"),
         );
+    }
+    fn seed_old_activity(rt: &Runtime, app: &str) -> String {
+        let time = Utc::now() - Duration::days(200);
+        let minute = time.timestamp().div_euclid(60) * 60;
+        let date = time.format("%Y-%m-%d").to_string();
+        let bucket = analytics::Bucket {
+            minute,
+            date: date.clone(),
+            app: app.into(),
+            keys: 4,
+            active_mask: 3,
+            ..Default::default()
+        };
+        rt.activity
+            .lock()
+            .flush(&BTreeMap::from([((minute, app.into()), bucket)]))
+            .unwrap();
+        date
+    }
+    #[test]
+    fn optional_archive_runs_after_save_and_remains_in_streamed_backup() {
+        let mut rt = runtime();
+        rt.config.activity_archive.enabled = true;
+        rt.config.activity_archive.keep_days = 1;
+        let old = seed_old_activity(&rt, "old.exe");
+        seed(&rt);
+        rt.flush().unwrap();
+        assert_eq!(rt.archive_status.lock().rows, 1);
+        assert!(rt.archive_status.lock().error.is_none());
+        assert!(!rt.data.read().has_pending_changes());
+        let backup = rt.export_snapshot().unwrap();
+        let value: Value = serde_json::from_str(&backup).unwrap();
+        assert_eq!(
+            value["activity"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["app"] == "old.exe")
+                .unwrap()["keys"],
+            4
+        );
+        let restored = runtime();
+        restored.import(&backup, ImportMode::Overwrite).unwrap();
+        restored.import(&backup, ImportMode::Overwrite).unwrap();
+        let report = restored.report(&old, &old).unwrap();
+        assert_eq!(report["current"]["activity"]["apps"][0]["app"], "old.exe");
+        assert_eq!(report["current"]["activity"]["apps"][0]["keys"], 4);
+    }
+    #[test]
+    fn archive_failure_does_not_retry_a_successfully_committed_delta() {
+        let mut rt = runtime();
+        rt.config.activity_archive.enabled = true;
+        rt.config.activity_archive.keep_days = 1;
+        let old = seed_old_activity(&rt, &"x".repeat(4097));
+        seed(&rt);
+        rt.flush().unwrap();
+        assert!(rt.archive_status.lock().error.is_some());
+        assert!(rt.last_save_error.lock().is_none());
+        assert!(!rt.data.read().has_pending_changes());
+        rt.flush().unwrap();
+        assert_eq!(rt.activity.lock().range(&old, &old).unwrap()[0].keys, 4);
+        let today = rt.data.read().today.clone();
+        let report = rt.report(&today, &today).unwrap();
+        assert_eq!(report["current"]["activity"]["apps"][0]["keys"], 7);
     }
     #[test]
     fn live_count_baseline_matches_report_and_memory_snapshot_without_saving() {

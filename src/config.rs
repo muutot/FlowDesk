@@ -17,9 +17,27 @@ pub struct Config {
     pub save_interval_secs: u64,
     #[serde(default)]
     pub log: LogConfig,
+    #[serde(default)]
+    pub activity_archive: ActivityArchiveConfig,
     // Historical configs may still carry an `update_mode` key; it has had no
     // effect since saves became idempotent full-day replaces. Serde ignores
     // unknown fields by default, so no compat alias is needed here.
+}
+
+/// Optional lossless compression of complete old UTC days of minute detail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActivityArchiveConfig {
+    pub enabled: bool,
+    pub keep_days: u64,
+}
+impl Default for ActivityArchiveConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            keep_days: 180,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,6 +117,7 @@ impl Default for Config {
             listener: "rdev".to_string(),
             save_interval_secs: default_save_interval(),
             log: LogConfig::default(),
+            activity_archive: ActivityArchiveConfig::default(),
         }
     }
 }
@@ -109,6 +128,19 @@ impl Default for Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_is_opt_in_and_partial_configuration_preserves_defaults() {
+        let old = serde_json::to_value(Config::default()).unwrap();
+        let mut old = old.as_object().unwrap().clone();
+        old.remove("activity_archive");
+        let config: Config = serde_json::from_value(serde_json::Value::Object(old)).unwrap();
+        assert!(!config.activity_archive.enabled);
+        assert_eq!(config.activity_archive.keep_days, 180);
+        let selected: ActivityArchiveConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(selected.enabled);
+        assert_eq!(selected.keep_days, 180);
+    }
 
     #[test]
     fn old_log_configuration_receives_capacity_defaults() {
