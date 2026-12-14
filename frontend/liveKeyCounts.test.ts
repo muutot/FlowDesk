@@ -130,6 +130,10 @@ describe("键位数字轻量实时显示", () => {
     expect(hookSource).not.toMatch(
       /animateInput|prefers-reduced-motion|setTimeout|setInterval|useState/,
     );
+    expect(hookSource).toContain("formatRef.current = formatCount");
+    expect(hookSource).toMatch(
+      /createKeyCountDisplay\(roots, \(n\) =>\s*formatRef\.current\(n\),?\s*\)/,
+    );
     expect(hookSource).toContain("setEnabled(false)");
     expect(hookSource).toContain("document.hidden");
     expect(nativeSource).toContain("if !sub.wants_counts");

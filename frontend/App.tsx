@@ -1615,7 +1615,7 @@ export default function App() {
                     }
                   >
                     <CategorySettings
-                      assignments={EMPTY_ASSIGNMENTS}
+                      assignments={foreground?.assignments ?? EMPTY_ASSIGNMENTS}
                       icons={appIcons}
                       onChange={refreshData}
                     />

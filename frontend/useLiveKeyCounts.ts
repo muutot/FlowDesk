@@ -28,6 +28,8 @@ export function useLiveKeyCounts(
   // selection-only renders -- is wasted work. Reconcile still runs each
   // render, but reuses the index while the roots are the same elements.
   const rootsRef = useRef<readonly HTMLElement[] | null>(null);
+  const formatRef = useRef(formatCount);
+  formatRef.current = formatCount;
   // Reconcile even selection-only renders: React may restore report text,
   // but a delayed report must never overwrite a newer authoritative count.
   useLayoutEffect(() => {
@@ -42,7 +44,9 @@ export function useLiveKeyCounts(
       previous.every((root, index) => root === roots[index]);
     if (!sameRoots) {
       rootsRef.current = roots;
-      display.current = createKeyCountDisplay(roots, formatCount);
+      display.current = createKeyCountDisplay(roots, (n) =>
+        formatRef.current(n),
+      );
     }
     display.current?.patch(display.current.keys(), (key) =>
       store.current!.get(key),

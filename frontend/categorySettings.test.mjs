@@ -19,7 +19,9 @@ describe("应用分类面板", () => {
     expect(source).toContain('aria-selected={assignTab === "other"}');
     expect(source).toContain("No Kind <span className=\"cat-tab-count\">");
     expect(source).toContain('className="cat-tag cat-tag-muted">No Kind</span>');
-    expect(app).toContain("assignments={EMPTY_ASSIGNMENTS}");
+    expect(app).toContain(
+      "assignments={foreground?.assignments ?? EMPTY_ASSIGNMENTS}",
+    );
   });
 
   it("分类标签只有边框色、无背景色且高度更紧凑", () => {

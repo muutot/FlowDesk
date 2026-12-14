@@ -460,45 +460,75 @@ impl UsageStore {
         Ok(())
     }
 
-    /// Add seconds at a specific epoch: dual-write the daily(app) bucket and
-    /// the hourly(category) bucket. Called when a session is sealed.
-    fn add_at(&self, app: &str, epoch: i64, secs: i64) -> Result<(), String> {
+    /// Add one segment at a specific epoch: dual-write the daily(app) bucket
+    /// and the hourly(category) bucket inside one transaction.
+    fn add_segment_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        app: &str,
+        epoch: i64,
+        secs: i64,
+        category: &str,
+    ) -> Result<(), String> {
         if secs <= 0 {
             return Ok(());
         }
         let date = date_of(epoch);
-        let hour = Local.timestamp_opt(epoch, 0).single().map(|t| t.hour() as usize).unwrap_or(0);
-        // `daily_usage.category` is kept in sync for legacy readers, but the
-        // authoritative classification is derived from `process_name` at query
-        // time so a category reassignment reclassifies all history. Storing the
-        // app (not a frozen category) in `hourly_usage` gives the 24h chart the
-        // same behaviour as the other category views.
-        let category = self.category_of(app);
-        let category = category.as_str();
-        let mut conn = self.conn.lock();
-        // Both buckets describe the same sealed segment: wrap them in one
-        // transaction so a failure on the hourly write cannot leave the daily
-        // row committed alone (daily/hourly divergence would corrupt the
-        // 24h chart against the daily report).
-        let tx = conn
-            .transaction()
-            .map_err(|e| e.to_string())?;
+        let hour = Local
+            .timestamp_opt(epoch, 0)
+            .single()
+            .map(|t| t.hour() as i64)
+            .unwrap_or(0);
         tx.execute(
             "INSERT INTO daily_usage(local_date, process_name, seconds, category)
              VALUES(?1,?2,?3,?4)
              ON CONFLICT(local_date, process_name) DO UPDATE SET
                seconds = seconds + excluded.seconds",
             params![date, app, secs, category],
-        ).map_err(|e| e.to_string())?;
+        )
+        .map_err(|e| e.to_string())?;
         tx.execute(
             "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
              VALUES(?1,?2,?3,?4)
              ON CONFLICT(local_date, local_hour, process_name) DO UPDATE SET
                seconds = seconds + excluded.seconds",
-            params![date, hour as i64, app, secs],
-        ).map_err(|e| e.to_string())?;
-        tx.commit().map_err(|e| e.to_string())?;
-        Ok(())
+            params![date, hour, app, secs],
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    }
+
+    /// Add seconds at a specific epoch. Production sessions use
+    /// `add_segments_at` so all segments commit together; this single-segment
+    /// form remains for targeted tests.
+    #[cfg(test)]
+    fn add_at(&self, app: &str, epoch: i64, secs: i64) -> Result<(), String> {
+        if secs <= 0 {
+            return Ok(());
+        }
+        let category = self.category_of(app);
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        Self::add_segment_in_tx(&tx, app, epoch, secs, category.as_str())?;
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Commit every segment of a sealed session in one transaction. A partial
+    /// failure must not leave earlier segments committed while `open` stays at
+    /// the original start: the next tick would replay and double-count them.
+    fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> Result<(), String> {
+        if segments.iter().all(|(_, secs)| *secs <= 0) {
+            return Ok(());
+        }
+        let category = self.category_of(app);
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for (epoch, secs) in segments {
+            if *secs <= 0 {
+                continue;
+            }
+            Self::add_segment_in_tx(&tx, app, *epoch, *secs, category.as_str())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 
     /// Per-hour, per-category seconds for one date. Returns exactly 24 slots
@@ -802,7 +832,29 @@ fn date_of(epoch_secs: i64) -> String {
 /// Split a sealed session at local date/hour boundaries. `add_at` attributes
 /// a whole segment to one local date and hour, so passing the session start
 /// for an interval that crosses midnight would put every second on the old day.
-/// Returns `(segment_start_epoch, seconds)` pairs.
+/// Local hour boundaries are resolved with DST-safe result selection; ambiguous
+/// times use the earlier instant and skipped times use the offset before the
+/// gap. Returns `(segment_start_epoch, seconds)` pairs.
+fn local_hour_boundary(t: &chrono::DateTime<Local>) -> Option<i64> {
+    let naive = if t.hour() == 23 {
+        (t.date_naive() + chrono::Duration::days(1)).and_hms_opt(0, 0, 0)?
+    } else {
+        t.date_naive().and_hms_opt(t.hour() as u32 + 1, 0, 0)?
+    };
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(at) => Some(at.timestamp()),
+        chrono::LocalResult::Ambiguous(earlier, _) => Some(earlier.timestamp()),
+        chrono::LocalResult::None => {
+            // Spring-forward: `naive` is skipped. The pre-gap offset maps it
+            // to the real instant where the previous local hour ends.
+            t.offset()
+                .from_local_datetime(&naive)
+                .single()
+                .map(|at| at.timestamp())
+        }
+    }
+}
+
 fn split_session_segments(started: i64, sealed: i64) -> Vec<(i64, i64)> {
     if sealed <= started {
         return Vec::new();
@@ -813,23 +865,10 @@ fn split_session_segments(started: i64, sealed: i64) -> Vec<(i64, i64)> {
         let boundary = Local
             .timestamp_opt(cursor, 0)
             .single()
-            .map(|t| {
-                let next_hour = t.hour() as i64 + 1;
-                if next_hour >= 24 {
-                    (t.date_naive() + chrono::Duration::days(1))
-                        .and_hms_opt(0, 0, 0)
-                        .map(|d| Local.from_local_datetime(&d).single().map(|x| x.timestamp()))
-                        .flatten()
-                } else {
-                    t.date_naive()
-                        .and_hms_opt(next_hour as u32, 0, 0)
-                        .map(|d| Local.from_local_datetime(&d).single().map(|x| x.timestamp()))
-                        .flatten()
-                }
-            })
-            .flatten()
+            .and_then(|t| local_hour_boundary(&t))
+            .filter(|boundary| *boundary > cursor && *boundary <= sealed)
             .unwrap_or(sealed);
-        let end = if boundary > cursor { boundary } else { sealed }.min(sealed);
+        let end = boundary;
         segments.push((cursor, end - cursor));
         cursor = end;
     }
@@ -891,9 +930,8 @@ impl Sampler {
             // A wall-clock rollback can make `seal_at < started`; keep the
             // already accumulated time instead of dropping the whole session.
             let effective_seal = seal_at.max(snapshot.started);
-            for (at, secs) in split_session_segments(snapshot.started, effective_seal) {
-                self.store.add_at(&snapshot.app, at, secs)?;
-            }
+            let segments = split_session_segments(snapshot.started, effective_seal);
+            self.store.add_segments_at(&snapshot.app, &segments)?;
         }
         *open = OpenSession::default();
         if let Some(name) = new_app.filter(|a| !a.is_empty()) {
@@ -1007,9 +1045,8 @@ impl Sampler {
         let snapshot = open.clone();
         if !snapshot.app.is_empty() {
             let effective_seal = now.max(snapshot.started);
-            for (at, secs) in split_session_segments(snapshot.started, effective_seal) {
-                self.store.add_at(&snapshot.app, at, secs)?;
-            }
+            let segments = split_session_segments(snapshot.started, effective_seal);
+            self.store.add_segments_at(&snapshot.app, &segments)?;
         }
         *open = OpenSession::default();
         Ok(())
@@ -1295,6 +1332,33 @@ mod tests {
         let hour = store.report_by_hour("2026-02-22").unwrap_or_default();
         // Report returns 24 slots; verify it is callable and shaped right.
         assert!(hour.is_empty() || hour.len() == 24);
+    }
+
+    #[test]
+    fn add_segments_at_commits_all_segments_in_one_transaction() {
+        let store = test_store();
+        let naive = chrono::NaiveDate::from_ymd_opt(2026, 1, 15)
+            .unwrap()
+            .and_hms_opt(23, 55, 0)
+            .unwrap();
+        let start = Local
+            .from_local_datetime(&naive)
+            .single()
+            .expect("unambiguous local test time")
+            .timestamp();
+        let segments = split_session_segments(start, start + 600);
+        assert_eq!(segments.len(), 2);
+        store.add_segments_at("code.exe", &segments).unwrap();
+        let rows = store.report("0001-01-01", "9999-12-31").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].seconds, 600);
+        let hours = store
+            .report_by_hour("2026-01-15").unwrap()
+            .iter()
+            .chain(store.report_by_hour("2026-01-16").unwrap().iter())
+            .flat_map(|h| h.categories.iter().map(|c| c.seconds))
+            .sum::<u64>();
+        assert_eq!(hours, 600);
     }
 
     #[test]

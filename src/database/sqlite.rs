@@ -9,8 +9,8 @@ use crate::{config::SqliteConfig, tdebug, terror, tinfo, twarn};
 use flowdesk_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
-    update_export_progress, write_json_str, BackendType, DatabaseBackend, ExportProgress,
-    ImportMode,
+    checked_merge_counts, update_export_progress, validate_import_count, validate_import_date,
+    write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
 };
 
 fn validate_identifier(name: &str, label: &str) -> Result<(), String> {
@@ -37,24 +37,6 @@ fn validate_identifier(name: &str, label: &str) -> Result<(), String> {
             ));
         }
     }
-    Ok(())
-}
-
-fn validate_import_count(v: u64) -> Result<u64, String> {
-    if v > i64::MAX as u64 {
-        Err(format!(
-            "Import count {} exceeds the maximum supported value {}",
-            v,
-            i64::MAX
-        ))
-    } else {
-        Ok(v)
-    }
-}
-
-fn validate_date(date: &str) -> Result<(), String> {
-    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-        .map_err(|_| format!("Invalid date '{}': expected YYYY-MM-DD format", date))?;
     Ok(())
 }
 
@@ -1064,7 +1046,7 @@ impl DatabaseBackend for SqliteBackend {
                 for (date, data_value) in obj {
                     let data: HashMap<String, u64> = serde_json::from_value(data_value.clone())
                         .map_err(|e| format!("Invalid counts for '{}': {}", date, e))?;
-                    if data.values().any(|count| *count > i64::MAX as u64) {
+                    if data.values().any(|count| validate_import_count(*count).is_err()) {
                         return Err(format!(
                             "Invalid counts for '{}': values must not exceed {}",
                             date,
@@ -1106,7 +1088,7 @@ impl DatabaseBackend for SqliteBackend {
         };
 
         for date in records_map.keys() {
-            validate_date(date)?;
+            validate_import_date(date)?;
         }
 
         let total = records_map.len();
@@ -1167,13 +1149,7 @@ impl DatabaseBackend for SqliteBackend {
 
                 let data = if mode == ImportMode::Merge {
                     let mut merged = existing_map.get(date).cloned().unwrap_or_default();
-                    for (k, v) in incoming {
-                        let entry = merged.entry(k.clone()).or_insert(0);
-                        *entry = entry
-                            .checked_add(*v)
-                            .ok_or_else(|| format!("Import merge overflow for '{}' on '{}'", k, date))?;
-                        validate_import_count(*entry)?;
-                    }
+                    checked_merge_counts(&mut merged, incoming, date)?;
                     merged
                 } else {
                     incoming.clone()

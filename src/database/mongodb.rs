@@ -14,7 +14,8 @@ use flowdesk_common::database::{build_uri, redact_credentials};
 use flowdesk_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
-    update_export_progress, write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
+    checked_merge_counts, update_export_progress, validate_import_count, validate_import_date,
+    write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
 };
 
 /// Plaintext MongoDB storage uses a *wide* document per day:
@@ -992,8 +993,11 @@ impl DatabaseBackend for MongoBackend {
             serde_json::Value::Object(ref obj) => {
                 let mut map = HashMap::new();
                 for (date, data_value) in obj {
-                    let data: HashMap<String, u64> =
-                        serde_json::from_value(data_value.clone()).unwrap_or_default();
+                    let data: HashMap<String, u64> = serde_json::from_value(data_value.clone())
+                        .map_err(|e| format!("Invalid counts for '{}': {}", date, e))?;
+                    for count in data.values() {
+                        validate_import_count(*count)?;
+                    }
                     map.insert(date.clone(), data);
                 }
                 if map.is_empty() {
@@ -1007,10 +1011,10 @@ impl DatabaseBackend for MongoBackend {
                 for item in arr {
                     let date = item["date"].as_str().map(String::from);
                     let key = item["key"].as_str().map(String::from);
-                    let count = item["count"]
-                        .as_i64()
-                        .and_then(|v| if v >= 0 { Some(v as u64) } else { None })
-                        .unwrap_or(0);
+                    let raw_count = item["count"].as_u64().ok_or_else(|| {
+                        format!("Invalid count for '{:?}': expected a non-negative integer", key)
+                    })?;
+                    let count = validate_import_count(raw_count)?;
                     if let (Some(date), Some(key)) = (date, key) {
                         map.entry(date).or_default().insert(key, count);
                     }
@@ -1029,8 +1033,7 @@ impl DatabaseBackend for MongoBackend {
         };
 
         for date in records_map.keys() {
-            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                .map_err(|_| format!("Invalid date '{}': expected YYYY-MM-DD format", date))?;
+            validate_import_date(date)?;
         }
 
         let total = records_map.len();
@@ -1088,20 +1091,18 @@ impl DatabaseBackend for MongoBackend {
 
                 let docs: Vec<Document> = records_map
                     .iter()
-                    .map(|(date, incoming)| {
+                    .map(|(date, incoming)| -> Result<Document, String> {
                         let mut merged = existing_map.remove(date.as_str()).unwrap_or_default();
-                        for (k, v) in incoming {
-                            *merged.entry(k.clone()).or_insert(0) += v;
-                        }
+                        checked_merge_counts(&mut merged, incoming, date)?;
                         let mut stats = Document::new();
                         for (label, count) in merged.iter() {
                             if let Some(col) = label_to_column(label) {
                                 stats.insert(col.into_owned(), *count as i64);
                             }
                         }
-                        doc! { "_id": date, "stats": stats }
+                        Ok(doc! { "_id": date, "stats": stats })
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, _>>()?;
 
                 if !docs.is_empty() {
                     raw.insert_many(docs)
@@ -1618,8 +1619,11 @@ impl<'a> SecureOps<'a> {
             serde_json::Value::Object(ref obj) => {
                 let mut map = HashMap::new();
                 for (date, data_value) in obj {
-                    let data: HashMap<String, u64> =
-                        serde_json::from_value(data_value.clone()).unwrap_or_default();
+                    let data: HashMap<String, u64> = serde_json::from_value(data_value.clone())
+                        .map_err(|e| format!("Invalid counts for '{}': {}", date, e))?;
+                    for count in data.values() {
+                        validate_import_count(*count)?;
+                    }
                     map.insert(date.clone(), data);
                 }
                 map
@@ -1629,8 +1633,7 @@ impl<'a> SecureOps<'a> {
             }
         };
         for date in records_map.keys() {
-            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                .map_err(|_| format!("Invalid date '{}': expected YYYY-MM-DD format", date))?;
+            validate_import_date(date)?;
         }
         let device_id = self.sync.device_id.clone();
         let col = self.secure_collection();
@@ -1673,9 +1676,7 @@ impl<'a> SecureOps<'a> {
                             Some(d) => self.decrypt_blob(&d.blob)?,
                             None => HashMap::new(),
                         };
-                        for (k, v) in incoming {
-                            *m.entry(k.clone()).or_insert(0) += *v;
-                        }
+                        checked_merge_counts(&mut m, incoming, date)?;
                         m
                     } else {
                         incoming.clone()
@@ -1751,6 +1752,40 @@ impl<'a> SecureOps<'a> {
             Ok::<(), String>(())
         })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod import_validation_tests {
+    //! Offline validation tests: MongoBackend::new does not need a live server;
+    //! import_from_json validates JSON before touching the collection.
+    use super::*;
+    use crate::config::MongoConfig;
+
+    fn cfg() -> MongoConfig {
+        MongoConfig {
+            database: "input_validation_test".into(),
+            hosts: Some(vec!["127.0.0.1:1".into()]),
+            server_selection_timeout_ms: 50,
+            ..MongoConfig::default()
+        }
+    }
+
+    #[test]
+    fn plaintext_import_rejects_invalid_nested_and_flat_counts() {
+        let mut backend = MongoBackend::new(&cfg(), None);
+        for json in [
+            r#"{"records":{"2024-01-01":{"a":-1}}}"#,
+            r#"{"records":{"2024-01-01":{"a":9223372036854775808}}}"#,
+            r#"{"records":{"2024-1-1":{"a":1}}}"#,
+        ] {
+            assert!(backend.import_from_json(json, ImportMode::Overwrite).is_err(), "{json}");
+        }
+        let flat = format!(
+            r#"{{"records":[{{"date":"2024-01-01","key":"a","count":{}}}]}}"#,
+            i64::MAX as u64 + 1
+        );
+        assert!(backend.import_from_json(&flat, ImportMode::Overwrite).is_err());
     }
 }
 

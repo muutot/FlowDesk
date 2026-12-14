@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import * as service from "./service";
 import { createStatsRefresh } from "./statsRefresh";
+import { foregroundFetchDecision } from "./foregroundFetch";
 import { setDynamicCategories } from "./fgTheme";
 import type { ForegroundReport, Report, Status } from "./types";
 
@@ -15,8 +16,10 @@ import type { ForegroundReport, Report, Status } from "./types";
  *
  * Foreground data changes only on flush / import / category CRUD, so its
  * fetch is throttled to the data's own grain; the report stays live on
- * every revision. `refresh()` bumps both revisions so explicit actions
- * (import / export / pause) re-fetch every dataset.
+ * every revision. `refresh()` bumps the status/report revisions plus a
+ * separate foreground revision, so explicit actions (import / export /
+ * pause) re-fetch every dataset without ordinary stats updates bypassing
+ * the foreground throttle.
  */
 export function useDashboardData(
   range: { start: string; end: string },
@@ -33,6 +36,10 @@ export function useDashboardData(
   const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const [statusRevision, setStatusRevision] = useState(0);
+  // Only explicit user actions (refresh button, import/pause, category edits)
+  // bump this counter. Ordinary stats-changed/focus events must not defeat the
+  // foreground data's time-based throttle.
+  const [foregroundRevision, setForegroundRevision] = useState(0);
 
   useEffect(() => {
     let cancelled = false,
@@ -85,6 +92,7 @@ export function useDashboardData(
   // The foreground page has its own day/week/month/year picker, independent of
   // the global range bar (different state, different fetch parameters).
   const fgFetchInflight = useRef(false);
+  const fgRequestSeq = useRef(0);
   const lastFgFetchAt = useRef(0);
   const lastFgRangeKey = useRef("");
   const lastFgRevision = useRef(-1);
@@ -94,51 +102,65 @@ export function useDashboardData(
       return;
     }
     const rangeKey = fgRange.start + "|" + fgRange.end;
-    // revision increments also on explicit refresh (category changes, import,
-    // pause), so it must bypass the time-based throttle.
-    const explicit = lastFgRevision.current !== revision;
-    if (
-      fgFetchInflight.current ||
-      (!explicit &&
-        lastFgRangeKey.current === rangeKey &&
-        Date.now() - lastFgFetchAt.current < 30000)
-    ) {
-      return;
-    }
+    // An explicit request made while another fetch is in flight is dropped by
+    // the pure gate; the effect cleanup then cancels the stale response, and
+    // React starts the new effect with the new foreground revision. The
+    // request sequence guards against a late `.finally()` clearing the newer
+    // request's in-flight flag.
+    const decision = foregroundFetchDecision(
+      {
+        lastAt: lastFgFetchAt.current,
+        lastRangeKey: lastFgRangeKey.current,
+        lastRevision: lastFgRevision.current,
+      },
+      {
+        rangeKey,
+        revision: foregroundRevision,
+        now: Date.now(),
+      },
+    );
+    if (!decision.proceed) return;
     lastFgRangeKey.current = rangeKey;
-    lastFgRevision.current = revision;
-    if (fgFetchInflight.current) lastFgFetchAt.current = 0;
+    lastFgRevision.current = foregroundRevision;
     fgFetchInflight.current = true;
+    const seqRef = fgRequestSeq;
     let cancelled = false;
-    service
-      .getForegroundTime(fgRange.start, fgRange.end, demo)
-      .then((r) => {
-        if (cancelled) return;
-        setForeground(r);
-        setDynamicCategories(r.categories_meta);
-        // Real app icons resolve fresh while the process runs (self-healing
-        // on icon changes); closed apps fall back to the persistent icons/
-        // cache. Request them after the ranking arrives; results stay cached.
-        service.ingestAppIcons(
-          setAppIcons,
-          r.apps.map((a) => a.app),
-          () => cancelled,
-        );
-      })
-      .catch(() => {
-        if (!cancelled) setForeground(null);
-      })
-      .finally(() => {
-        fgFetchInflight.current = false;
-        lastFgFetchAt.current = Date.now();
-      });
-    return () => {
-      cancelled = true;
-      // A cancelled fetch must not block the next effect run (StrictMode
-      // remount / dependency change): it will start a fresh fetch.
-      fgFetchInflight.current = false;
+    const fetchForeground = () => {
+      if (cancelled) return;
+      const requestSeq = ++seqRef.current;
+      fgFetchInflight.current = true;
+      service
+        .getForegroundTime(fgRange.start, fgRange.end, demo)
+        .then((r) => {
+          if (cancelled || requestSeq !== seqRef.current) return;
+          setForeground(r);
+          setDynamicCategories(r.categories_meta);
+          // Real app icons resolve fresh while the process runs (self-healing
+          // on icon changes); closed apps fall back to the persistent icons/
+          // cache. Request them after the ranking arrives; results stay cached.
+          service.ingestAppIcons(
+            setAppIcons,
+            r.apps.map((a) => a.app),
+            () => cancelled,
+          );
+        })
+        .catch(() => {
+          if (!cancelled && requestSeq === seqRef.current) setForeground(null);
+        })
+        .finally(() => {
+          if (cancelled || requestSeq !== seqRef.current) return;
+          fgFetchInflight.current = false;
+          lastFgFetchAt.current = Date.now();
+        });
     };
-  }, [fgRange.start, fgRange.end, demo, revision]);
+    fetchForeground();
+    return () => {
+      // A cancelled fetch must not block the next effect run (StrictMode
+      // remount / dependency change). `requestSeq` below additionally keeps a
+      // late completion from clearing the newer request's in-flight flag.
+      cancelled = true;
+    };
+  }, [fgRange.start, fgRange.end, demo, foregroundRevision]);
 
   useEffect(() => {
     let cancelled = false,
@@ -227,6 +249,7 @@ export function useDashboardData(
   const refresh = () => {
     setRevision((r) => r + 1);
     setStatusRevision((r) => r + 1);
+    setForegroundRevision((r) => r + 1);
   };
 
   return { report, foreground, status, error, loading, refresh };

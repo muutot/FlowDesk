@@ -31,16 +31,9 @@ jobs:
       - name: Generate release notes
         shell: pwsh
         run: |
-          $ver = "${{ steps.version.outputs.version }}"
-          $content = Get-Content CHANGELOG.md -Raw
-          # Match ## [<version>] ... (everything up to next ## [ or EOF)
-          $pattern = "(?<=## \[$ver\]\n\n).*?(?=\n## \[|\z)"
-          $match = [regex]::Match($content, $pattern, [System.Text.RegularExpressions.RegexOptions]::Singleline)
-          if ($match.Success -and -not [string]::IsNullOrWhiteSpace($match.Value)) {
-            $match.Value.Trim() | Out-File -FilePath release_notes.md -Encoding UTF8
-          } else {
-            throw "No release notes found for v$ver"
-          }
+          $notes = node scripts/check-release-version.mjs --notes
+          if ($LASTEXITCODE -ne 0) { throw "Release notes guard failed" }
+          $notes | Out-File -FilePath release_notes.md -Encoding UTF8
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master (stable toolchain)

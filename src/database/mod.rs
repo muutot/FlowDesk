@@ -52,6 +52,44 @@ pub(crate) fn update_export_progress(
     pct
 }
 
+pub(crate) fn validate_import_count(v: u64) -> Result<u64, String> {
+    if v > i64::MAX as u64 {
+        Err(format!(
+            "Import count {} exceeds the maximum supported value {}",
+            v,
+            i64::MAX
+        ))
+    } else {
+        Ok(v)
+    }
+}
+
+pub(crate) fn validate_import_date(date: &str) -> Result<(), String> {
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .map(|_| ())
+        .map_err(|_| format!("Invalid date '{}': expected YYYY-MM-DD format", date))
+}
+
+/// Merge full-day counts with checked addition. Both SQLite and Mongo write
+/// u64 counts into i64-backed fields, so every result must stay in range.
+pub(crate) fn checked_merge_counts(
+    base: &mut HashMap<String, u64>,
+    incoming: &HashMap<String, u64>,
+    date: &str,
+) -> Result<(), String> {
+    for (key, value) in incoming {
+        let next = base
+            .get(key)
+            .copied()
+            .unwrap_or(0)
+            .checked_add(*value)
+            .ok_or_else(|| format!("Import merge overflow for '{}' on '{}'", key, date))?;
+        validate_import_count(next)?;
+        base.insert(key.clone(), next);
+    }
+    Ok(())
+}
+
 pub struct ExportProgress {
     pub total: AtomicU64,
     pub current: AtomicU64,
@@ -561,16 +599,12 @@ impl Database {
     /// are correct and a retried sync cannot double count.
     fn sync_date_to(src: &dyn DatabaseBackend, dst: &dyn DatabaseBackend, date: &str) -> Result<usize, String> {
         let data = src.get_stats_for_day(date)?;
-        if !data.is_empty() {
-            dst.upsert_day_stats(date, &data)?;
-        }
+        dst.upsert_day_stats(date, &data)?;
         if let Some(peaks) = src.get_daily_summary(date)? {
             dst.upsert_daily_summary(date, peaks.0, peaks.1)?;
         }
         let apps = src.get_daily_app_stats_range(date, date)?;
-        if !apps.is_empty() {
-            dst.upsert_daily_app_stats(date, &apps)?;
-        }
+        dst.upsert_daily_app_stats(date, &apps)?;
         Ok(data.len())
     }
 
@@ -858,6 +892,20 @@ mod tests {
     }
 
     #[test]
+    fn checked_merge_counts_rejects_overflow_and_out_of_range() {
+        let mut counts = HashMap::from([("a".to_string(), 1u64)]);
+        assert!(checked_merge_counts(&mut counts, &HashMap::from([("a".to_string(), 2)]), "2024-01-01").is_ok());
+        assert_eq!(counts.get("a"), Some(&3));
+        assert!(checked_merge_counts(
+            &mut counts,
+            &HashMap::from([("a".to_string(), i64::MAX as u64)]),
+            "2024-01-01",
+        )
+        .is_err());
+        assert_eq!(counts.get("a"), Some(&3));
+    }
+
+    #[test]
     fn import_without_fallback_still_succeeds() {
         let mut db = Database::new(":memory:");
         let json = r#"{"records":{"2024-01-01":{"a":5}}}"#;
@@ -887,6 +935,7 @@ mod tests {
         }
         fn merge_incremental_stats(&self, _d: &str, _data: &HashMap<String, u64>) -> Result<(), String> { Ok(()) }
         fn upsert_daily_summary(&self, _d: &str, _k: u64, _c: u64) -> Result<(), String> { Ok(()) }
+        fn upsert_daily_app_stats(&self, _d: &str, _s: &HashMap<String, (u64, u64)>) -> Result<(), String> { Ok(()) }
         fn export_to_json(&self, _f: &str, _s: Option<&str>, _e: Option<&str>, _p: &ExportProgress) -> Result<String, String> { Ok("{}".into()) }
         fn import_from_json(&mut self, _j: &str, _m: ImportMode) -> Result<(), String> { Ok(()) }
         fn try_ping(&self) -> Result<(), String> { Ok(()) }
