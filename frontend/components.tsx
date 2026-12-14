@@ -499,11 +499,21 @@ function TrendChartImpl({
       </div>
       <div className="chart-legend">
         <span>
-          <i className="gold-dot" />
+          <i
+            className="chart-swatch"
+            style={{ background: "var(--gold)" }}
+            aria-hidden="true"
+          />
           {daily ? "本时段" : "键盘输入"}
         </span>
         <span>
-          <i className={daily ? "gray-dot" : "mint-dot"} />
+          <i
+            className="chart-swatch"
+            style={{
+              background: daily ? "var(--accent-lavender)" : "var(--mint)",
+            }}
+            aria-hidden="true"
+          />
           {daily ? "上一时段" : "鼠标点击"}
         </span>
         <small className="chart-legend-note">

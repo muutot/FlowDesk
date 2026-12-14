@@ -255,7 +255,7 @@ main { max-width:1560px; margin:auto; padding: 25px 32px 28px; }
 .chart { position:relative; z-index:2; height:215px; width:100%; margin-top:2px; }
 .chart-legend { position:relative; z-index:2; display:flex; align-items:center; gap:16px; padding:10px 2px 0; border-top:1px solid rgba(255,255,255,.11); color:var(--muted); font-size: var(--font-caption); }
 .chart-legend span { display:flex; align-items:center; gap:6px; } .chart-legend small { margin-left:auto; color:var(--faint); font-size: var(--font-caption); }
-.gold-dot,.gray-dot,.mint-dot,.blue-dot { width:6px; height:6px; border-radius:50%; display:inline-block; } .gold-dot{background:var(--gold)} .gray-dot{background:var(--faint)} .mint-dot{background:var(--mint)} .blue-dot{background:var(--blue)}
+.chart-swatch { width:6px; height:6px; border-radius:50%; display:inline-block; }
 .insight-main { position:relative; z-index:2; display:flex; flex-direction:column; align-items:center; justify-content:center; min-height:175px; text-align:center; }
 .insight-main > svg { padding:13px; width:58px; height:58px; border-radius:50%; color:var(--gold); border:1px solid rgba(255,255,255,.18); background:rgba(255,255,255,.04)); box-shadow:0 13px 25px rgba(0,0,0,.16); }
 .insight-main h3 { margin-top:14px; font-weight:500; font-size:22px; letter-spacing:-.045em; } .insight-main p { margin-top:8px; color:var(--muted); font-size: var(--font-caption); line-height:1.6; }
@@ -1001,8 +1001,6 @@ input.effect-range:focus-visible { outline: 2px solid var(--range-fill); outline
 .theme-toggle button.selected {border-color: var(--selected-edge); background:var(--selected-bg); color:var(--selected-text); }
 .demo-banner > svg { color:var(--accent-peach); }
 .insight-main > svg, .insight-orbit { color:var(--accent-lavender); }
-.gold-dot { background:var(--accent-blue); }
-.mint-dot { background:var(--accent-mint); }
 .app-bar i { background:linear-gradient(90deg,var(--accent-blue),var(--accent-mint)); }
 :root[data-theme="dark"] .app-bar i { background:linear-gradient(90deg,var(--accent-blue),var(--accent-mint)); }
 .app-avatar { color:var(--accent-blue); background:linear-gradient(145deg,rgba(56,189,248,.16),rgba(255,255,255,.04)); }
@@ -3307,7 +3305,6 @@ main { position: relative; }
 :root[data-theme="dark"] .metric.blue::before,
 :root[data-theme="dark"] .metric.mint::before,
 :root[data-theme="dark"] .metric.silver::before { content: none; }
-.gray-dot { background: var(--accent-lavender) !important; }
 .app-bar i,
 :root[data-theme="dark"] .app-bar i,
 .session-duration-track i {
