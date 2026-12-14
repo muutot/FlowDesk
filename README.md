@@ -26,6 +26,8 @@ npm start
 - 动画只在热力图可见时订阅输入，使用有限时长的单键动画，不重绘整个 React 工作台；关闭、隐藏或最小化时停止。键盘计数仍按释放事件，不因长按重复动画而增加计数。
 - 键位数字独立于图表刷新：实体键释放后收到权威计数，经约 8ms 小批 IPC 直接更新对应数字、提示与无障碍标签，不等待整份报表，不在每次按键时重绘工作台。动画关闭或减少动态效果时数字仍更新。历史区间不混入今天的输入；报表基线与事件版本防止慢报表回退或重复计数。无可见键位界面时不保留实时数字订阅。
 - “几乎零”指尽量接近零的**空闲 CPU**，不是零内存或零采集成本：输入钩子、数据库、托盘和运行时必须保留；高回报率鼠标仍会产生系统输入消息。
+- 长时间范围报表逐条合并分钟明细并汇总，只保留当前分钟、应用/每日总数与最近 30 个会话；历史应用名称完整保留。JSON 备份逐条序列化活动明细，包含未保存记录和压缩归档。主 SQLite 的同次日统计、峰值和应用统计在一个事务中保存，相同快照不重复更新。
+- 前端与 Rust 图标内存缓存各限制为 256 项 / 2 MiB；全部窗口关闭时释放 Rust 内存缓存，在途请求不会重新填充。提醒关闭时不读取或克隆待办列表。
 
 ### 键盘为零 / 保存失败 / 托盘不见
 
@@ -200,6 +202,13 @@ cargo run -p flowdesk --bin flowdesk-service
 | `update_mode`        | string | `"diff"`                                   | DB save mode: `"diff"` (only changed keys) or `"full"` (snapshot)               |
 | `save_interval_secs` | number | `60`                                       | Periodic DB save interval                                                       |
 | `log`                | object | (see below)                                | Logging configuration                                                           |
+| `activity_archive`   | object | `{enabled: false, keep_days: 180}`          | Optional lossless compression of old minute activity                            |
+
+### 可选历史活动压缩归档
+
+在 exe 同级的 `config.json` 中增加 `"activity_archive": {"enabled": true, "keep_days": 180}` 可启用；默认关闭，旧配置无需修改。`keep_days` 实际限制为 1–36500 天。启用后每次成功保存最多压缩一个超过保留期的完整 UTC 日，gzip 数据保存在 `activity.sqlite` 中；压缩、写入归档与移除原始明细在同一事务中完成。原来的本地日期、应用和全部计数仍保留，报表与完整 JSON 备份会读取归档；导入或写入归档日期时，先在同一事务中还原该日，重复恢复不累加。再次关闭选项后已有归档仍可读取。
+
+归档失败会保留原记录，状态 API 的 `activity_archive.status.error` 提供诊断，不会把已经成功保存的计数重复写入。归档没有新增空闲定时器。SQLite 释放的页用于后续写入复用，已有数据库文件不会立即缩小；本功能不自动执行 VACUUM。启用后需使用支持归档的版本查询历史，恢复完整 JSON 备份可以重新展开明细。
 
 ### `database.sqlite.backup` fields
 
@@ -243,6 +252,11 @@ to start rather than falling back to plaintext.
 | `file`     | string | `"logs/monitor.log"` | Log file path (relative to exe)                            |
 | `rotation` | string | `"daily"`            | Log rotation: `"daily"`, `"hourly"`, `"never"`             |
 | `console`  | bool   | `true`               | Whether to also log to terminal when `--console` is passed |
+| `retention_days` | number | `30` | 保留本应用日志的最近天数 |
+| `max_file_bytes` | number | `10485760` | 每个日志文件的轮换容量，默认 10 MiB |
+| `max_total_bytes` | number | `52428800` | 本应用日志文件总容量，默认 50 MiB |
+
+日志在启动、实际写入及轮换时清理，只处理严格匹配本日志名称的普通文件。文件日志在 60 秒内合并相同 ERROR 的重复记录，首条立即保存，后续在到期、轮换或退出时记录抑制数量；不同错误完整保留，控制台照常输出。单条超大事件仍完整保存，或无法删除旧文件时，容量可能暂时超过限制。日志维护不新增轮询定时器。
 
 ### `listener` values
 

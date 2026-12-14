@@ -1,5 +1,11 @@
 ## [Unreleased]
 
+- (performance) 报表逐条合并与汇总分钟活动，修复历史应用名丢失；完整备份逐条序列化活动明细，加入归档读写基础。 — ([`56dd8ca`](https://github.com/muutot/keymouse_monitor/commit/56dd8ca757ebf01b88f75780d0ede21250770b56))
+- (storage) 日志默认限制为 30 天、单文件 10 MiB、总容量 50 MiB，重复 ERROR 合并为计数摘要，退出时刷新。 — ([`ef7d136`](https://github.com/muutot/keymouse_monitor/commit/ef7d136c2b6be944307b9d9842ff34f130a6adac))
+- (performance) SQLite 同次日快照合并事务并跳过未变化记录，保留绝对值覆盖和失败重试语义。 — ([`b060b3e`](https://github.com/muutot/keymouse_monitor/commit/b060b3e33a213c6b4a058194af83dabf082624d6))
+- (memory) 前端及 Rust 图标缓存各限制为 256 项 / 2 MiB，全部窗口关闭后释放内存层，拒绝过期请求回填。 — ([`d38d2e0`](https://github.com/muutot/keymouse_monitor/commit/d38d2e0ee34c4b4408e370395d594dfc63c1f13b))
+- (memory) 提醒关闭时不读取或克隆待办列表，也不因列表变化唤醒；重新启用时读取最新内容。 — ([`662c60f`](https://github.com/muutot/keymouse_monitor/commit/662c60fb3bd3e0bd41a19d210fb23cf299723845))
+- (storage) 新增默认关闭的无损历史活动压缩归档，默认保留 180 天原始明细，保留查询与备份恢复能力。 — ([`8638361`](https://github.com/muutot/keymouse_monitor/commit/8638361397cb2d63383c757f8c2bec02872337ed))
 - (ui) 鼠标热区紧凑标签改为「左前 / 左后」，与完整名称及右侧侧键命名一致。
 - (ui) 修复输入趋势图例与折线颜色不一致：图例色块现在直接复用对应折线的主题色变量，不再被旧的点色样式覆盖。
 - (todos) 修复 Markdown 导出测试在 UTC 的 CI 运行器上因硬编码 UTC+8 时间而失败的问题，发布构建不再被时区差异阻塞。
