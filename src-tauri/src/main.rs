@@ -729,6 +729,7 @@ fn destroy_ui(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if app.webview_windows().is_empty() {
         app.state::<DesktopState>().0.release_ui_memory();
+        app_icons::clear_memory_cache();
     }
     Ok(())
 }

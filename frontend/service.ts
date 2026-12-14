@@ -11,6 +11,7 @@ import type {
 import { demoReport, dateKey, reportCSV } from "./lib";
 import type { WeeklyListKind } from "./todos";
 import { formatTodosMarkdown, formatWeeklyList, selectWeeklyTodos } from "./todos";
+import { IconCache, MAX_ICON_CACHE_ENTRIES, mergeIconState } from "./iconCache";
 export const desktop = isTauri();
 export const initialDemo =
   !desktop && new URLSearchParams(location.search).get("demo") === "1";
@@ -279,42 +280,74 @@ const iconRequestsInFlight = new Set<string>();
 // Mirror of the React icon state so `missing` can be computed OUTSIDE a state
 // updater: side effects inside updaters are unsafe under Concurrent React
 // (a discarded updater would still fire its IPC request).
-const iconCache: Record<string, string> = {};
+const iconCache = new IconCache();
+let iconCacheGeneration = 0;
+let iconRequestOffset = 0;
+
+export function clearAppIconMemoryCache(): void {
+  iconCache.clear();
+  iconRequestsInFlight.clear();
+  iconCacheGeneration++;
+  iconRequestOffset = 0;
+}
 
 export function ingestAppIcons(
-  setIcons: (updater: (prev: Record<string, string>) => Record<string, string>) => void,
+  setIcons: (
+    updater: (prev: Record<string, string>) => Record<string, string>,
+  ) => void,
   names: string[],
   isCancelled: () => boolean,
 ) {
   // Falsy (`""` placeholder or absent) = still needs resolving; a real data
   // URL is truthy and is never re-requested.
-  const missing = names.filter(
-    (app) => !iconCache[app] && !iconRequestsInFlight.has(app),
-  );
-  if (missing.length === 0) return;
+  const missing: string[] = [];
+  const updates: Record<string, string> = {};
+  const available = MAX_ICON_CACHE_ENTRIES - iconRequestsInFlight.size;
+  const uniqueNames = [...new Set(names)];
+  const offset =
+    uniqueNames.length > MAX_ICON_CACHE_ENTRIES
+      ? iconRequestOffset % uniqueNames.length
+      : 0;
+  for (let i = 0; i < uniqueNames.length; i++) {
+    const app = uniqueNames[(offset + i) % uniqueNames.length];
+    if (!app) continue;
+    const cached = iconCache.get(app);
+    if (cached) updates[app] = cached;
+    else if (!iconRequestsInFlight.has(app) && missing.length < available)
+      missing.push(app);
+  }
+  if (uniqueNames.length > MAX_ICON_CACHE_ENTRIES && missing.length > 0)
+    iconRequestOffset = (offset + missing.length) % uniqueNames.length;
+  if (missing.length === 0 && Object.keys(updates).length === 0) return;
   for (const app of missing) {
     iconRequestsInFlight.add(app);
-    iconCache[app] = "";
+    updates[app] = "";
   }
   // Pure updater: marks placeholders only, no side effects.
-  setIcons((prev) => {
-    const next = { ...prev };
-    for (const app of missing) if (!next[app]) next[app] = "";
-    return next;
-  });
+  setIcons((prev) => mergeIconState(prev, updates, names));
+  if (missing.length === 0) return;
+  const generation = iconCacheGeneration;
   // One batched IPC for all newly unresolved apps.
   getAppIcons(missing)
     .then((icons) => {
-      Object.assign(iconCache, icons);
-      if (!isCancelled() && Object.keys(icons).length > 0)
-        setIcons((cur) => ({ ...cur, ...icons }));
+      if (generation !== iconCacheGeneration) return;
+      const resolved: Record<string, string> = {};
+      for (const app of missing) {
+        const url = icons[app] ?? icons[app.toLowerCase()];
+        if (!url) continue;
+        iconCache.set(app, url);
+        resolved[app] = url;
+      }
+      if (!isCancelled() && Object.keys(resolved).length > 0)
+        setIcons((cur) => mergeIconState(cur, resolved, names));
     })
     .catch(() => {
       // Keep placeholders so a later report can retry; never leave an
       // unhandled rejection from a failed IPC call.
     })
     .finally(() => {
-      for (const app of missing) iconRequestsInFlight.delete(app);
+      if (generation === iconCacheGeneration)
+        for (const app of missing) iconRequestsInFlight.delete(app);
     });
 }
 export async function pause(value: boolean, demo: boolean) {

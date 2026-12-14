@@ -33,14 +33,113 @@ const ICON_SIZE: i32 = 48;
 const MAX_CACHE_FILE_BYTES: usize = 512 * 1024;
 
 const DATA_URL_PREFIX: &str = "data:image/png;base64,";
+const MAX_MEMORY_ICONS: usize = 256;
+const MAX_MEMORY_ICON_BYTES: usize = 2 * 1024 * 1024;
+
+struct CachedIcon {
+    url: String,
+    touched: u64,
+}
+
+/// Count and byte limits also cover unexpectedly large executable names/icons.
+/// A small bounded map makes finding the least recently used entry inexpensive.
+struct MemoryIconCache {
+    entries: HashMap<String, CachedIcon>,
+    bytes: usize,
+    clock: u64,
+    generation: u64,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl Default for MemoryIconCache {
+    fn default() -> Self {
+        Self::with_limits(MAX_MEMORY_ICONS, MAX_MEMORY_ICON_BYTES)
+    }
+}
+
+impl MemoryIconCache {
+    fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            clock: 0,
+            generation: 0,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    fn get(&mut self, name: &str) -> Option<&String> {
+        let entry = self.entries.get_mut(name)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.touched = self.clock;
+        Some(&entry.url)
+    }
+
+    fn insert(&mut self, name: String, url: String) {
+        let bytes = name.len().saturating_add(url.len());
+        if self.max_entries == 0 || bytes > self.max_bytes {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&name) {
+            self.bytes -= name.len() + old.url.len();
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(
+            name,
+            CachedIcon {
+                url,
+                touched: self.clock,
+            },
+        );
+        self.bytes += bytes;
+        while self.entries.len() > self.max_entries || self.bytes > self.max_bytes {
+            let oldest = self
+                .entries
+                .iter()
+                .min_by_key(|(_, icon)| icon.touched)
+                .map(|(name, _)| name.clone());
+            let Some(oldest) = oldest else { break };
+            let old = self.entries.remove(&oldest).unwrap();
+            self.bytes -= oldest.len() + old.url.len();
+        }
+    }
+
+    fn insert_for_generation(&mut self, generation: u64, name: String, url: String) {
+        if self.generation == generation {
+            self.insert(name, url);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries = HashMap::new();
+        self.bytes = 0;
+        self.clock = 0;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    #[cfg(test)]
+    fn contains_key(&self, name: &str) -> bool {
+        self.entries.contains_key(name)
+    }
+}
 
 /// Process-memory layer: a hit means the icon was freshly extracted (or disk
 /// loaded) in this run, so later refreshes skip both process enumeration and
 /// disk reads for that exe.
-static ICON_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+static ICON_CACHE: OnceLock<Mutex<MemoryIconCache>> = OnceLock::new();
 
-fn cache() -> &'static Mutex<HashMap<String, String>> {
-    ICON_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn cache() -> &'static Mutex<MemoryIconCache> {
+    ICON_CACHE.get_or_init(|| Mutex::new(MemoryIconCache::default()))
+}
+
+/// Release the process-memory layer when the last WebView closes. The disk
+/// layer remains available on reopening; in-flight requests cannot refill it.
+pub fn clear_memory_cache() {
+    if let Some(cache) = ICON_CACHE.get() {
+        cache.lock().unwrap().clear();
+    }
 }
 
 /// Uniqueness for temp files during atomic cache writes; concurrent callers
@@ -56,18 +155,22 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 pub fn resolve_many(apps: &[String], cache_dir: Option<&Path>) -> HashMap<String, String> {
     let mut resolved = HashMap::new();
     let mut wanted: Vec<String> = Vec::new();
-    for app in apps {
-        if app.is_empty() {
-            continue;
-        }
-        let key = app.to_ascii_lowercase();
-        match cache().lock().unwrap().get(&key).cloned() {
-            Some(hit) => {
-                resolved.insert(key, hit);
+    let generation = {
+        let mut memory = cache().lock().unwrap();
+        for app in apps {
+            if app.is_empty() {
+                continue;
             }
-            None => wanted.push(key),
+            let key = app.to_ascii_lowercase();
+            match memory.get(&key).cloned() {
+                Some(hit) => {
+                    resolved.insert(key, hit);
+                }
+                None => wanted.push(key),
+            }
         }
-    }
+        memory.generation
+    };
     wanted.sort_unstable();
     wanted.dedup();
     if wanted.is_empty() {
@@ -83,7 +186,10 @@ pub fn resolve_many(apps: &[String], cache_dir: Option<&Path>) -> HashMap<String
             None => read_disk_cache(cache_dir, &key),
         };
         if let Some(url) = url {
-            cache().lock().unwrap().insert(key.clone(), url.clone());
+            cache()
+                .lock()
+                .unwrap()
+                .insert_for_generation(generation, key.clone(), url.clone());
             resolved.insert(key, url);
         }
     }
@@ -394,6 +500,36 @@ fn encode_png_data_url(rgba: &[u8], width: u32, height: u32) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_cache_evicts_least_recently_used_and_limits_bytes() {
+        let mut memory = MemoryIconCache::with_limits(2, 20);
+        memory.insert("a".into(), "12345".into());
+        memory.insert("b".into(), "12345".into());
+        assert_eq!(memory.get("a").map(String::as_str), Some("12345"));
+        memory.insert("c".into(), "12345".into());
+        assert!(memory.contains_key("a"));
+        assert!(!memory.contains_key("b"));
+        memory.insert("a".into(), "123456789012345".into());
+        assert_eq!(memory.entries.len(), 1, "byte limit evicts another icon");
+        assert_eq!(memory.bytes, 16);
+        memory.insert("oversize".into(), "x".repeat(30));
+        assert_eq!(memory.entries.len(), 1, "an oversized icon is not retained");
+    }
+
+    #[test]
+    fn memory_clear_releases_allocation_and_blocks_in_flight_refill() {
+        let mut memory = MemoryIconCache::default();
+        let before = memory.generation;
+        memory.insert("a".into(), "12345".into());
+        memory.clear();
+        memory.insert_for_generation(before, "stale".into(), "12345".into());
+        assert!(memory.entries.is_empty());
+        assert_eq!(memory.entries.capacity(), 0);
+        assert_eq!(memory.bytes, 0);
+        memory.insert_for_generation(memory.generation, "fresh".into(), "12345".into());
+        assert!(memory.contains_key("fresh"));
+    }
 
     #[test]
     fn cache_stem_blocks_path_traversal_and_windows_traps() {

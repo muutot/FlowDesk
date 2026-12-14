@@ -8,7 +8,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 import { invoke } from "@tauri-apps/api/core";
-import { ingestAppIcons } from "./service";
+import { clearAppIconMemoryCache, ingestAppIcons } from "./service";
+import { MAX_ICON_CACHE_ENTRIES } from "./iconCache";
 
 const inv = vi.mocked(invoke);
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -29,7 +30,10 @@ function harness() {
 }
 
 describe("ingestAppIcons 缓存重试", () => {
-  beforeEach(() => inv.mockReset());
+  beforeEach(() => {
+    inv.mockReset();
+    clearAppIconMemoryCache();
+  });
 
   it('未解析的 "" 占位下次刷新会重试，真图标不再重复请求', async () => {
     const h = harness();
@@ -71,5 +75,57 @@ describe("ingestAppIcons 缓存重试", () => {
     });
     expect(h.state["VSCode.exe"]).toBe("data:image/png;base64,REAL");
     expect(h.state["Zed.exe"]).toBe("data:image/png;base64,Z");
+  });
+
+  it("共享请求去重且在途名字数量有界，空缺项以后仍可重试", async () => {
+    const h = harness();
+    let finish: (icons: Record<string, string>) => void = () => {};
+    inv.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const names = Array.from(
+      { length: MAX_ICON_CACHE_ENTRIES + 1 },
+      (_, i) => `app${i}.exe`,
+    );
+    ingestAppIcons(h.setIcons, names, () => false);
+    ingestAppIcons(h.setIcons, names, () => false);
+    expect(inv).toHaveBeenCalledTimes(1);
+    expect(inv).toHaveBeenLastCalledWith("get_app_icons", {
+      apps: names.slice(0, MAX_ICON_CACHE_ENTRIES),
+    });
+    expect(Object.keys(h.state)).toHaveLength(MAX_ICON_CACHE_ENTRIES);
+    finish({});
+    await tick();
+    inv.mockResolvedValueOnce({
+      [names.at(-1)!]: "data:image/png;base64,LAST",
+    });
+    ingestAppIcons(h.setIcons, names, () => false);
+    await tick();
+    expect(h.state[names.at(-1)!]).toBe("data:image/png;base64,LAST");
+    expect(Object.keys(h.state)).toHaveLength(MAX_ICON_CACHE_ENTRIES);
+  });
+
+  it("clear 后旧请求不重新填充，大小写响应仍映射到调用方名称", async () => {
+    const h = harness();
+    let finish: (icons: Record<string, string>) => void = () => {};
+    inv.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    ingestAppIcons(h.setIcons, ["Mixed.EXE"], () => false);
+    clearAppIconMemoryCache();
+    finish({ "mixed.exe": "data:image/png;base64,OLD" });
+    await tick();
+    expect(h.state["Mixed.EXE"]).toBe("");
+    inv.mockResolvedValueOnce({ "mixed.exe": "data:image/png;base64,NEW" });
+    ingestAppIcons(h.setIcons, ["Mixed.EXE"], () => false);
+    await tick();
+    expect(h.state["Mixed.EXE"]).toBe("data:image/png;base64,NEW");
+    expect(inv).toHaveBeenCalledTimes(2);
   });
 });
