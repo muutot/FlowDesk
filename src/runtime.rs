@@ -5,8 +5,7 @@ use crate::{
     config::{Config, FallbackSyncMode},
     data::MonitorData,
     database::{Database, ImportMode},
-    listener,
-    tinfo, twarn,
+    listener, tinfo, twarn,
 };
 use chrono::{Duration, Local};
 use parking_lot::{Mutex, RwLock};
@@ -101,85 +100,84 @@ impl Runtime {
         let log_dir = dir.join("logs");
         let (config, db, data, activity, foreground_store_path) =
             tokio::task::spawn_blocking(move || {
-            std::fs::create_dir_all(&db_dir).map_err(|e| e.to_string())?;
-            std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
-            // Only the desktop layout (data dir == exe dir) inherits data from
-            // the old per-user app-data directory. Smoke tests and the
-            // compatibility service must never pull in the desktop database.
-            let desktop_layout = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.parent().map(Path::to_path_buf))
-                .as_deref()
-                == Some(dir.as_path());
-            if capture && desktop_layout {
-                migrate_legacy_databases(&db_dir);
-            }
-            let mut config = if capture {
-                load_config(&dir, &db_dir)?
-            } else {
-                Config::default()
-            };
-            resolve_path(&mut config.database.sqlite.path, &db_dir);
-            if let Some(f) = &mut config.database.mongodb.fallback {
-                resolve_path(&mut f.path, &db_dir);
-            }
-            // A relative log file is placed under the sibling `logs`
-            // directory; an absolute path from config keeps its location.
-            if Path::new(&config.log.file).is_relative() {
-                config.log.file = log_dir
-                    .join(&config.log.file)
-                    .to_string_lossy()
-                    .to_string();
-            }
-            if let Some(p) = Path::new(&config.log.file).parent() {
-                std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
-            }
-            crate::log::init_logger(&config.log);
-            // Fail closed before any backend can silently degrade a
-            // passphrase-protected backup to plaintext. This also catches
-            // derived-key and device-identity failures without a panic.
-            if let Some(sync) = config.database.mongodb.sync.as_ref() {
-                if sync.passphrase.as_deref().is_some_and(|p| !p.trim().is_empty()) {
-                    flowdesk_common::crypto::self_test()
-                        .map_err(|e| format!("端到端加密自检失败，拒绝以明文写入备份：{e}"))?;
-                    flowdesk_common::crypto::derive_key_v2(sync.passphrase.as_deref().unwrap())
-                        .map_err(|e| format!("端到端加密密钥派生失败：{e}"))?;
-                    flowdesk_common::crypto::load_or_create_device_id(
-                        sync.device_id.as_deref(),
-                        Some(&dir),
-                    )
-                    .map_err(|e| format!("端到端设备标识不可用：{e}"))?;
+                std::fs::create_dir_all(&db_dir).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+                // Only the desktop layout (data dir == exe dir) inherits data from
+                // the old per-user app-data directory. Smoke tests and the
+                // compatibility service must never pull in the desktop database.
+                let desktop_layout = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .as_deref()
+                    == Some(dir.as_path());
+                if capture && desktop_layout {
+                    migrate_legacy_databases(&db_dir);
                 }
-            }
-            let db = Database::connect(&config.database, Some(&dir))
-                .map_err(|e| format!("数据库配置无效: {}", e))?;
-            let data = MonitorData::new(&db);
-            let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
-            let foreground_path = db_dir.join("foreground.sqlite");
-            Ok::<_, String>((config, db, data, activity, foreground_path))
-        })
-        .await
-        .map_err(|e| {
-            if e.is_panic() {
-                let payload = e.into_panic();
-                let reason = payload
-                    .downcast_ref::<String>()
-                    .map(String::as_str)
-                    .or_else(|| payload.downcast_ref::<&str>().copied())
-                    .unwrap_or("未知存储初始化错误");
-                format!("初始化存储失败：{reason}")
-            } else {
-                e.to_string()
-            }
-        })??;
+                let mut config = if capture {
+                    load_config(&dir, &db_dir)?
+                } else {
+                    Config::default()
+                };
+                resolve_path(&mut config.database.sqlite.path, &db_dir);
+                if let Some(f) = &mut config.database.mongodb.fallback {
+                    resolve_path(&mut f.path, &db_dir);
+                }
+                // A relative log file is placed under the sibling `logs`
+                // directory; an absolute path from config keeps its location.
+                if Path::new(&config.log.file).is_relative() {
+                    config.log.file = log_dir.join(&config.log.file).to_string_lossy().to_string();
+                }
+                if let Some(p) = Path::new(&config.log.file).parent() {
+                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
+                }
+                crate::log::init_logger(&config.log);
+                // Fail closed before any backend can silently degrade a
+                // passphrase-protected backup to plaintext. This also catches
+                // derived-key and device-identity failures without a panic.
+                if let Some(sync) = config.database.mongodb.sync.as_ref() {
+                    if sync
+                        .passphrase
+                        .as_deref()
+                        .is_some_and(|p| !p.trim().is_empty())
+                    {
+                        flowdesk_common::crypto::self_test()
+                            .map_err(|e| format!("端到端加密自检失败，拒绝以明文写入备份：{e}"))?;
+                        flowdesk_common::crypto::derive_key_v2(sync.passphrase.as_deref().unwrap())
+                            .map_err(|e| format!("端到端加密密钥派生失败：{e}"))?;
+                        flowdesk_common::crypto::load_or_create_device_id(
+                            sync.device_id.as_deref(),
+                            Some(&dir),
+                        )
+                        .map_err(|e| format!("端到端设备标识不可用：{e}"))?;
+                    }
+                }
+                let db = Database::connect(&config.database, Some(&dir))
+                    .map_err(|e| format!("数据库配置无效: {}", e))?;
+                let data = MonitorData::new(&db);
+                let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
+                let foreground_path = db_dir.join("foreground.sqlite");
+                Ok::<_, String>((config, db, data, activity, foreground_path))
+            })
+            .await
+            .map_err(|e| {
+                if e.is_panic() {
+                    let payload = e.into_panic();
+                    let reason = payload
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| payload.downcast_ref::<&str>().copied())
+                        .unwrap_or("未知存储初始化错误");
+                    format!("初始化存储失败：{reason}")
+                } else {
+                    e.to_string()
+                }
+            })??;
         let app_monitor = Arc::new(AppMonitor::new());
         if capture {
             app_monitor.start();
         }
-        let foreground = crate::foreground_time::Sampler::new(
-            &foreground_store_path,
-            Arc::clone(&app_monitor),
-        )?;
+        let foreground =
+            crate::foreground_time::Sampler::new(&foreground_store_path, Arc::clone(&app_monitor))?;
         let fg_stop = if capture {
             Some(foreground.spawn())
         } else {
@@ -395,12 +393,25 @@ impl Runtime {
         Arc::clone(self.foreground.store().categories())
     }
     pub fn list_categories(&self) -> Result<Value, String> {
-        Ok(serde_json::to_value(self.category_store().list_categories()?).map_err(|e| e.to_string())?)
+        Ok(
+            serde_json::to_value(self.category_store().list_categories()?)
+                .map_err(|e| e.to_string())?,
+        )
     }
-    pub fn create_category(&self, input: crate::categories::CategoryInput) -> Result<Value, String> {
-        Ok(serde_json::to_value(self.category_store().create_category(input)?).map_err(|e| e.to_string())?)
+    pub fn create_category(
+        &self,
+        input: crate::categories::CategoryInput,
+    ) -> Result<Value, String> {
+        Ok(
+            serde_json::to_value(self.category_store().create_category(input)?)
+                .map_err(|e| e.to_string())?,
+        )
     }
-    pub fn update_category(&self, id: &str, patch: crate::categories::CategoryPatch) -> Result<(), String> {
+    pub fn update_category(
+        &self,
+        id: &str,
+        patch: crate::categories::CategoryPatch,
+    ) -> Result<(), String> {
         self.category_store().update_category(id, patch)
     }
     pub fn delete_category(&self, id: &str) -> Result<(), String> {
@@ -438,7 +449,10 @@ impl Runtime {
     }
 
     pub fn list_unclassified_apps(&self) -> Result<Value, String> {
-        Ok(serde_json::to_value(self.category_store().list_unclassified_apps(7)?).map_err(|e| e.to_string())?)
+        Ok(
+            serde_json::to_value(self.category_store().list_unclassified_apps(7)?)
+                .map_err(|e| e.to_string())?,
+        )
     }
     /// Release large report/session snapshots when all UIs have closed.
     pub fn release_ui_memory(&self) {
@@ -540,7 +554,12 @@ impl Runtime {
                 d.counts_in_range(start, end),
                 d.apps_in_range(start, end),
                 d.peaks_in_range(start, end),
-                d.activity.pending.clone(),
+                d.activity
+                    .pending
+                    .iter()
+                    .filter(|(_, row)| row.date.as_str() >= start && row.date.as_str() <= end)
+                    .map(|(key, row)| (key.clone(), row.clone()))
+                    .collect::<BTreeMap<_, _>>(),
                 d.revision(),
             )
         };
@@ -615,11 +634,7 @@ impl Runtime {
         }
         peaks.0 = peaks.0.max(live_peaks.0);
         peaks.1 = peaks.1.max(live_peaks.1);
-        let rows = analytics::merge_pending(activity.range(start, end)?, &pending, start, end);
-        let coverage = activity
-            .coverage_start()
-            .or_else(|| pending.values().map(|b| b.date.clone()).min());
-        let report = analytics::summarize(&rows, coverage);
+        let report = activity.report(start, end, &pending)?;
         let mut ranked:Vec<_>=apps.into_iter().map(|(app,(keys,clicks))|json!({"app":app,"keys":keys,"clicks":clicks,"total":keys+clicks})).collect();
         ranked.sort_by_key(|a| std::cmp::Reverse(a["total"].as_u64().unwrap_or(0)));
         let (a, b) = analytics::validate_range(start, end)?;
@@ -702,14 +717,29 @@ impl Runtime {
             })
             .collect();
         drop(db);
-        let activity = self.activity.lock().snapshot(&pending)?;
+        let activity = self.activity.lock();
         let foreground = self.foreground.snapshot()?;
-        serde_json::to_string_pretty(&json!({
-            "schema":"flowdesk-desktop/v1", "exported_at":Local::now().to_rfc3339(),
-            "legacy":legacy, "activity":activity, "metadata":metadata,
-            "foreground": foreground,
-            "unflushed_snapshot":unflushed, "save_error":save_error
-        }))
+        #[derive(serde::Serialize)]
+        struct Backup<A: serde::Serialize, F: serde::Serialize> {
+            schema: &'static str,
+            exported_at: String,
+            legacy: Value,
+            activity: A,
+            metadata: Vec<DayMetadata>,
+            foreground: F,
+            unflushed_snapshot: bool,
+            save_error: Option<String>,
+        }
+        serde_json::to_string_pretty(&Backup {
+            schema: "flowdesk-desktop/v1",
+            exported_at: Local::now().to_rfc3339(),
+            legacy,
+            activity: activity.snapshot_rows(&pending),
+            metadata,
+            foreground,
+            unflushed_snapshot: unflushed,
+            save_error,
+        })
         .map_err(|e| e.to_string())
     }
     /// Single import entry point shared by the desktop command and the HTTP
@@ -727,7 +757,9 @@ impl Runtime {
             return Err("导入文件超过 100MB 限制".into());
         }
         let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
-        let metadata: Vec<DayMetadata> = if value["schema"] == "flowdesk-desktop/v1" || value["schema"] == "keymouse-desktop/v1" {
+        let metadata: Vec<DayMetadata> = if value["schema"] == "flowdesk-desktop/v1"
+            || value["schema"] == "keymouse-desktop/v1"
+        {
             serde_json::from_value(value.get("metadata").cloned().unwrap_or(json!([])))
                 .map_err(|e| e.to_string())?
         } else {
@@ -744,7 +776,9 @@ impl Runtime {
                 return Err("日统计计数过大".into());
             }
         }
-        let (legacy, rows) = if value["schema"] == "flowdesk-desktop/v1" || value["schema"] == "keymouse-desktop/v1" {
+        let (legacy, rows) = if value["schema"] == "flowdesk-desktop/v1"
+            || value["schema"] == "keymouse-desktop/v1"
+        {
             let rows: Vec<analytics::Bucket> =
                 serde_json::from_value(value["activity"].clone()).map_err(|e| e.to_string())?;
             for r in &rows {
@@ -967,8 +1001,9 @@ fn load_config(dir: &Path, db_dir: &Path) -> Result<Config, String> {
         )
         .map_err(|e| e.to_string())?;
     }
-    let cfg: Config = serde_json::from_str(&std::fs::read_to_string(target).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("config.json 无效: {}", e))?;
+    let cfg: Config =
+        serde_json::from_str(&std::fs::read_to_string(target).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("config.json 无效: {}", e))?;
     // Every declared sync mode now drains on reconnect; reject unknown values
     // so a typo cannot silently disable backup reconciliation.
     let modes = [
@@ -1273,9 +1308,20 @@ mod tests {
         .to_string();
         rt.import(&imported, ImportMode::Overwrite).unwrap();
         let live = rt.data.read().get_key_counts();
-        assert_eq!(live.get("a"), Some(&100), "live view must equal the imported snapshot");
-        assert_eq!(live.len(), 1, "no residue from the unflushed session may survive");
-        assert!(!rt.data.read().has_pending_changes(), "imported snapshot is the persisted truth");
+        assert_eq!(
+            live.get("a"),
+            Some(&100),
+            "live view must equal the imported snapshot"
+        );
+        assert_eq!(
+            live.len(),
+            1,
+            "no residue from the unflushed session may survive"
+        );
+        assert!(
+            !rt.data.read().has_pending_changes(),
+            "imported snapshot is the persisted truth"
+        );
         // The saved database holds the imported day too.
         assert_eq!(rt.db.lock().get_stats_for_day(&today).get("a"), Some(&100));
         // And a fresh report does not resurrect the pre-import counts.

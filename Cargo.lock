@@ -1409,6 +1409,7 @@ dependencies = [
  "axum",
  "chrono",
  "embed-resource 2.5.2",
+ "flate2",
  "flowdesk-common",
  "flowdesk-rawinput",
  "futures",

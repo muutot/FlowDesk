@@ -1,4 +1,5 @@
 pub mod analytics;
+pub(crate) mod activity_archive;
 pub mod api;
 pub mod app_monitor;
 pub mod categories;
