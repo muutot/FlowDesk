@@ -32,6 +32,15 @@ pub struct LogConfig {
     pub rotation: String,
     #[serde(default = "default_log_console")]
     pub console: bool,
+    /// Keep at most this many local calendar days of this application's logs.
+    #[serde(default = "default_log_retention_days")]
+    pub retention_days: u64,
+    /// Rotate between complete events once a file reaches this byte budget.
+    #[serde(default = "default_log_max_file_bytes")]
+    pub max_file_bytes: u64,
+    /// Remove the oldest owned log files when their combined size exceeds this.
+    #[serde(default = "default_log_max_total_bytes")]
+    pub max_total_bytes: u64,
 }
 
 fn default_log_level() -> String {
@@ -46,6 +55,15 @@ fn default_log_rotation() -> String {
 fn default_log_console() -> bool {
     true
 }
+fn default_log_retention_days() -> u64 {
+    30
+}
+fn default_log_max_file_bytes() -> u64 {
+    10 * 1024 * 1024
+}
+fn default_log_max_total_bytes() -> u64 {
+    50 * 1024 * 1024
+}
 
 impl Default for LogConfig {
     fn default() -> Self {
@@ -54,6 +72,9 @@ impl Default for LogConfig {
             file: default_log_file(),
             rotation: default_log_rotation(),
             console: default_log_console(),
+            retention_days: default_log_retention_days(),
+            max_file_bytes: default_log_max_file_bytes(),
+            max_total_bytes: default_log_max_total_bytes(),
         }
     }
 }
@@ -84,3 +105,22 @@ impl Default for Config {
 
 // Loading lives in runtime.rs `load_config` (portable layout + legacy
 // migration); a duplicate `Config::load` drifted away from it and was removed.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_log_configuration_receives_capacity_defaults() {
+        let config: LogConfig = serde_json::from_str(
+            r#"{"level":"warn","file":"logs/custom.log","rotation":"hourly","console":false}"#,
+        )
+        .unwrap();
+        assert_eq!(config.retention_days, 30);
+        assert_eq!(config.max_file_bytes, 10 * 1024 * 1024);
+        assert_eq!(config.max_total_bytes, 50 * 1024 * 1024);
+        assert_eq!(config.level, "warn");
+        assert_eq!(config.file, "logs/custom.log");
+        assert!(!config.console);
+    }
+}

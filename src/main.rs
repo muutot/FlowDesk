@@ -39,4 +39,7 @@ async fn main() {
     let _ = tokio::signal::ctrl_c().await;
     server.abort();
     rt.stop().await.expect("final save failed");
+    if let Err(error) = flowdesk::log::flush_logs() {
+        eprintln!("日志刷新失败: {error}");
+    }
 }

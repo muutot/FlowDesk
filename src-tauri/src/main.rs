@@ -310,7 +310,10 @@ fn list_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
     state.list()
 }
 #[tauri::command]
-fn create_todo(state: tauri::State<'_, Arc<TodoStore>>, input: TodoInput) -> Result<TodoItem, String> {
+fn create_todo(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    input: TodoInput,
+) -> Result<TodoItem, String> {
     state.create(input)
 }
 #[tauri::command]
@@ -350,10 +353,7 @@ fn export_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<String, Strin
     state.export_json()
 }
 #[tauri::command]
-fn import_todos(
-    state: tauri::State<'_, Arc<TodoStore>>,
-    text: String,
-) -> Result<usize, String> {
+fn import_todos(state: tauri::State<'_, Arc<TodoStore>>, text: String) -> Result<usize, String> {
     state.import_json(&text)
 }
 
@@ -452,9 +452,8 @@ async fn get_status(state: tauri::State<'_, DesktopState>) -> Result<Value, Stri
     tauri::async_runtime::spawn_blocking(move || {
         let mut status = rt.status();
         status["capture_enabled"] = Value::Bool(capture_enabled);
-        status["integrity"] =
-            serde_json::to_value(flowdesk::security::current_integrity().ok())
-                .unwrap_or(Value::Null);
+        status["integrity"] = serde_json::to_value(flowdesk::security::current_integrity().ok())
+            .unwrap_or(Value::Null);
         status
     })
     .await
@@ -489,9 +488,11 @@ async fn export_data(state: tauri::State<'_, DesktopState>) -> Result<String, St
 #[tauri::command]
 async fn import_data(state: tauri::State<'_, DesktopState>, text: String) -> Result<(), String> {
     let rt = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || rt.import(&text, flowdesk::database::ImportMode::Overwrite))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.import(&text, flowdesk::database::ImportMode::Overwrite)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
@@ -689,8 +690,7 @@ fn destroy_ui(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
                 window.inner_size(),
                 window.is_maximized(),
             ) {
-                *app.state::<MainPlacement>().0.lock().unwrap() =
-                    Some((position, size, maximized));
+                *app.state::<MainPlacement>().0.lock().unwrap() = Some((position, size, maximized));
             }
         }
     } else if label == "overview-panel" {
@@ -875,10 +875,7 @@ fn clamp_to_some_monitor(
     // Keep at least the title-bar area visible: allow up to (width - 80, height - 40).
     let max_x = mp.x + ms.width as i32 - 80;
     let max_y = mp.y + ms.height as i32 - 40;
-    tauri::PhysicalPosition::new(
-        position.x.clamp(mp.x, max_x),
-        position.y.clamp(mp.y, max_y),
-    )
+    tauri::PhysicalPosition::new(position.x.clamp(mp.x, max_x), position.y.clamp(mp.y, max_y))
 }
 
 fn main() {
@@ -903,11 +900,7 @@ fn main() {
             .plugin(tauri_plugin_notification::init())
             .setup(move |app| {
                 if let Ok(exe) = std::env::current_exe() {
-                    let _ = toast_identity::register(
-                        &app.config().identifier,
-                        "FlowDesk",
-                        &exe,
-                    );
+                    let _ = toast_identity::register(&app.config().identifier, "FlowDesk", &exe);
                 }
                 let handle = app.handle().clone();
                 tauri::async_runtime::spawn(async move {
@@ -1226,6 +1219,11 @@ fn main() {
             std::process::exit(1);
         });
     app.run(move |app, event| {
+        if matches!(&event, tauri::RunEvent::Exit) {
+            if let Err(error) = flowdesk::log::flush_logs() {
+                eprintln!("日志刷新失败: {error}");
+            }
+        }
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
             // Last window destroyed means tray mode, not an explicit Quit.
             if code.is_none() {
