@@ -26,11 +26,13 @@ import TodoQuadrants from "./TodoQuadrants";
 import {
   TODO_TITLE_MAX,
   buildTodoTree,
+  canToggleTodoChildren,
   childProgress,
   dueState,
   filterTodos,
   formatChildView,
   formatDueLabel,
+  isTodoRowDoubleClickTarget,
   parseChildView,
   splitTodos,
   TODO_CHILD_PREVIEW_LIMITS,
@@ -149,10 +151,12 @@ export default function TodoPage() {
       }
     }
   };
-  const toggleParent = (id: string) =>
+  const toggleParent = (id: string) => {
+    if (busy) return;
     setExpandedParents((prev) =>
       prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id],
     );
+  };
   const openDetail = (id: string, tab: "detail" | "subs" | "progress" = "detail") => {
     setDetailTab(tab);
     setDetailId(id);
@@ -276,21 +280,47 @@ export default function TodoPage() {
     </div>
   );
 
-  const listRow = (item: TodoItem, children: TodoItem[], groupExpanded = false) => {
+  const listRow = (
+    item: TodoItem,
+    children: TodoItem[],
+    groupExpanded = false,
+  ) => {
     const ratio = childProgress(children);
     const state = dueState(item);
-    const canExpand =
-      children.length > 0 &&
-      !item.done &&
-      (childView.mode === "collapsed" || childView.mode === "first");
+    const canExpand = canToggleTodoChildren(item, children, childView);
+    const canDoubleExpand = canExpand && editingId !== item.id;
     const expanded = expandedParents.includes(item.id) || groupExpanded;
+    const expandLabel = expanded ? "折叠子项" : "展开子项";
     return (
-      <li key={item.id} className={"todo-row" + (item.done ? " done" : "")}>
+      <li
+        key={item.id}
+        className={"todo-row" + (item.done ? " done" : "")}
+        onMouseDown={
+          canDoubleExpand
+            ? (e) => {
+                // Chromium starts word selection on the second mousedown,
+                // before dblclick fires; cancel only that second press.
+                if (e.detail > 1 && isTodoRowDoubleClickTarget(e.target))
+                  e.preventDefault();
+              }
+            : undefined
+        }
+        onDoubleClick={
+          canDoubleExpand
+            ? (e) => {
+                if (!isTodoRowDoubleClickTarget(e.target)) return;
+                e.preventDefault();
+                toggleParent(item.id);
+              }
+            : undefined
+        }
+      >
         {canExpand && (
           <button
             type="button"
             className="todo-expand"
-            aria-label={expanded ? "折叠子项" : "展开子项"}
+            aria-label={expandLabel}
+            title={expandLabel}
             aria-expanded={expanded}
             disabled={busy}
             onClick={() => toggleParent(item.id)}

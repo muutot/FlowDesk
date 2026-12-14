@@ -4,6 +4,7 @@ import {
   bucketByDay,
   buildTodoTree,
   calendarWindow,
+  canToggleTodoChildren,
   childProgress,
   dueState,
   filterTodos,
@@ -11,6 +12,7 @@ import {
   formatTodoTime,
   formatTodosMarkdown,
   formatWeeklyList,
+  isTodoRowDoubleClickTarget,
   monthGrid,
   parseChildView,
   parseTags,
@@ -315,6 +317,55 @@ describe("子项显示方式", () => {
   });
   it("隐藏模式只保留父项计数，不显示展开按钮", () => {
     expect(visibleTodoChildren(children, { mode: "hidden" }, true)).toEqual([]);
+  });
+});
+
+describe("条目行双击展开", () => {
+  const parent = item({ id: "p" });
+  const children = ["c1", "c2", "c3"].map((id) => item({ id }));
+
+  it("只有折叠/前 N 项模式下的未完成父行可以切换", () => {
+    expect(canToggleTodoChildren(parent, children, { mode: "collapsed" })).toBe(
+      true,
+    );
+    expect(
+      canToggleTodoChildren(parent, children, { mode: "first", limit: 2 }),
+    ).toBe(true);
+    expect(canToggleTodoChildren(parent, children, { mode: "hidden" })).toBe(
+      false,
+    );
+    expect(canToggleTodoChildren(parent, children, { mode: "all" })).toBe(false);
+    expect(
+      canToggleTodoChildren({ ...parent, done: true }, children, {
+        mode: "collapsed",
+      }),
+    ).toBe(false);
+    // 子行和归档行都以空 children 渲染，自然不响应双击。
+    expect(canToggleTodoChildren(parent, [], { mode: "collapsed" })).toBe(false);
+  });
+
+  it("可切换行切换后确实改变可见子项", () => {
+    const view = { mode: "first" as const, limit: 2 };
+    expect(
+      canToggleTodoChildren(parent, children, view) &&
+        visibleTodoChildren(children, view, false).length,
+    ).toBe(2);
+    expect(visibleTodoChildren(children, view, true).length).toBe(3);
+  });
+
+  it("按钮和表单上的双击交给控件本身，标题与空白落在行上", () => {
+    const control = (closest: (selector: string) => Element | null) =>
+      ({ closest }) as unknown as Element;
+    const selector =
+      "button, input, select, textarea, a, form, [contenteditable], [role='button']";
+    expect(isTodoRowDoubleClickTarget(null)).toBe(true);
+    expect(isTodoRowDoubleClickTarget({} as EventTarget)).toBe(true);
+    expect(isTodoRowDoubleClickTarget(control(() => null))).toBe(true);
+    expect(
+      isTodoRowDoubleClickTarget(
+        control((query) => (query === selector ? control(() => null) : null)),
+      ),
+    ).toBe(false);
   });
 });
 

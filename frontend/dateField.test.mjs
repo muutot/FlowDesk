@@ -185,8 +185,28 @@ describe("清单列表无嵌套 li", () => {
     expect(page).toContain('<div key={parent.id} className="todo-group">');
     expect(page).toContain('<div key={parent.id} className="todo-done-row">');
     expect(page).not.toContain('<li key={parent.id} className="todo-group">');
-    expect(page).not.toContain('<li key={parent.id} className="todo-done-row">');
-    expect(page).toContain('<li key={item.id} className={"todo-row"');
+    expect(page).not.toContain(
+      '<li key={parent.id} className="todo-done-row">',
+    );
+    expect(page).toContain("<li");
+    expect(page).toContain(
+      'className={"todo-row" + (item.done ? " done" : "")}',
+    );
+  });
+
+  it("双击条目行切换子项，过滤控件并在编辑时停用", () => {
+    expect(page).toContain("onDoubleClick={");
+    expect(page).toContain("onMouseDown={");
+    expect(page).toContain("e.detail > 1");
+    expect(page).toContain("canDoubleExpand");
+    expect(page).toContain("canToggleTodoChildren(item, children, childView)");
+    expect(page).toContain("isTodoRowDoubleClickTarget(e.target)");
+    expect(page).toContain("toggleParent(item.id)");
+    expect(page).toContain("e.preventDefault()"); // 双击标题不再选中文字
+    // 控件上的双击仍归控件；忙碌/编辑中不能切换展开态。
+    expect(page).toContain("if (busy) return;");
+    expect(page).toContain("editingId !== item.id");
+    expect(page).toContain("title={expandLabel}"); // 提示只放在箭头上，不污染行内按钮
   });
 });
 

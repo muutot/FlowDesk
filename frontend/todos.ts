@@ -306,6 +306,45 @@ export function visibleTodoChildren(
   }
 }
 
+/**
+ * Whether a row has children whose inline visibility can be toggled. Hidden /
+ * all modes never react to expansion, done rows and child rows are rendered
+ * with no children, and the global view is a preference rather than per-row
+ * state — all four cases must stay in sync with the chevron and double-click.
+ */
+export function canToggleTodoChildren(
+  item: TodoItem,
+  children: TodoItem[],
+  view: TodoChildView,
+): boolean {
+  return (
+    children.length > 0 &&
+    !item.done &&
+    (view.mode === "collapsed" || view.mode === "first")
+  );
+}
+
+const TODO_ROW_CONTROL_SELECTOR =
+  "button, input, select, textarea, a, form, [contenteditable], [role='button']";
+
+/**
+ * Double-clicking a control inside a row belongs to that control (two clicks
+ * on the checkbox, expander or edit field must not also expand the row).
+ * Anything without `closest` (including non-Element targets) is treated as
+ * row background.
+ */
+export function isTodoRowDoubleClickTarget(
+  target: EventTarget | null,
+): boolean {
+  const element = target as Element | null;
+  // Vitest runs in Node without a DOM global, so duck-type instead of
+  // `instanceof Element`; real DOM elements all expose `closest`.
+  return (
+    typeof element?.closest !== "function" ||
+    !element.closest(TODO_ROW_CONTROL_SELECTOR)
+  );
+}
+
 export type TodoTree = { parent: TodoItem; children: TodoItem[] };
 
 /**
