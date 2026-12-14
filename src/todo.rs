@@ -443,6 +443,11 @@ impl TodoStore {
             .iter()
             .find(|item| item.id == id)
             .and_then(|item| item.parent_id.clone());
+        let was_done = next
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.done)
+            .unwrap_or(false);
 
         apply_done(&mut next, id, done, &now);
 
@@ -496,7 +501,9 @@ impl TodoStore {
             .cloned()
             .ok_or_else(|| ERR_MISSING_ID.to_string())?;
         // Recurrence completes the current cycle and schedules the next one.
-        if done && item.parent_id.is_none() {
+        // Only a real false -> true transition opens a new cycle; a repeated
+        // completion still cascades to children but must not duplicate it.
+        if done && !was_done && item.parent_id.is_none() {
             if let (Some(rule), Some(date)) = (item.repeat_rule.as_deref(), item.due_date.as_deref()) {
                 if let Some(next_date) = next_occurrence(date, rule) {
                     let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -1610,5 +1617,43 @@ mod tests {
         assert_eq!(s.list().len(), 2);
     }
 
+    #[test]
+    fn repeating_completion_is_idempotent() {
+        let dir = TempDir::new("repeat-idempotent");
+        let s = store(&dir);
+        let item = s.create(TodoInput {
+            title: "每日站会".to_string(),
+            due_date: Some("2026-12-09".to_string()),
+            repeat_rule: Some("daily".to_string()),
+            ..Default::default()
+        }).unwrap();
+        let first = s.set_done(&item.id, true).unwrap();
+        let again = s.set_done(&item.id, true).unwrap();
+        let items = s.list();
+        let next: Vec<_> = items.iter().filter(|i| i.id != item.id && i.title == "每日站会").collect();
+        assert_eq!(items.len(), 2, "重复完成不得生成多个后续实例");
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].due_date.as_deref(), Some("2026-12-10"));
+        assert_eq!(again.item.done_at, first.item.done_at, "重复完成不得刷新完成时间");
+    }
 
+    #[test]
+    fn repeated_completion_still_cascades_to_new_children() {
+        let dir = TempDir::new("repeat-cascade");
+        let s = store(&dir);
+        let parent = s.create(TodoInput {
+            title: "每周清理".to_string(),
+            due_date: Some("2026-12-09".to_string()),
+            repeat_rule: Some("weekly".to_string()),
+            ..Default::default()
+        }).unwrap();
+        let first = s.set_done(&parent.id, true).unwrap();
+        let late_child = child(&s, &parent, "后加的子项");
+        let again = s.set_done(&parent.id, true).unwrap();
+        assert_eq!(again.cascaded.len(), 1);
+        assert_eq!(again.cascaded[0].id, late_child.id);
+        assert!(again.cascaded[0].done);
+        assert_eq!(s.list().len(), 3);
+        assert_eq!(first.item.done_at, again.item.done_at);
+    }
 }
