@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import fs from "node:fs";
 
-const source = readFileSync(new URL("./DateField.tsx", import.meta.url), "utf8");
+const source = readFileSync(
+  new URL("./DateField.tsx", import.meta.url),
+  "utf8",
+);
 const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
 describe("日历只显示父项", () => {
@@ -18,10 +21,7 @@ describe("日历只显示父项", () => {
 });
 
 describe("完成子项留在父项下", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
   it("整棵树从完整列表构建，再按顶层父项分活动/归档", () => {
     expect(page).toContain("const allTree = buildTodoTree(ordered)");
@@ -31,10 +31,7 @@ describe("完成子项留在父项下", () => {
 });
 
 describe("父项进度只数子项，不含父项", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
   it("分子分母都只看 children", () => {
     expect(page).toContain("children.filter((child) => child.done).length");
@@ -44,10 +41,7 @@ describe("父项进度只数子项，不含父项", () => {
 });
 
 describe("已完成分组不渲染子项", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
   it("doneTree 只画顶层父项，不再展开 todo-children", () => {
     expect(page).toContain("doneTree.map(({ parent, children }) =>");
@@ -58,10 +52,7 @@ describe("已完成分组不渲染子项", () => {
 });
 
 describe("进展计数合到详情按钮", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
   it("无详情字样，按钮直接显示 N 条进展", () => {
     expect(page).toContain("{item.progress.length} 条进展");
@@ -72,10 +63,7 @@ describe("进展计数合到详情按钮", () => {
 });
 
 describe("行内编辑与详情不重复", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
   it("铅笔按钮启动行内标题编辑，而非再开一次详情", () => {
     const pencil = page.indexOf('aria-label="编辑标题"');
@@ -88,14 +76,14 @@ describe("行内编辑与详情不重复", () => {
 });
 
 describe("进展与子项行样式统一", () => {
-  const styles = readFileSync(
-    new URL("./styles.css", import.meta.url),
-    "utf8",
-  );
+  const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("进展列表行和子项行用同样的边框/圆角/高度", () => {
     const start = styles.indexOf(".todo-progress-list li {");
-    const block = styles.slice(start, styles.indexOf(".todo-progress-list li > div", start));
+    const block = styles.slice(
+      start,
+      styles.indexOf(".todo-progress-list li > div", start),
+    );
     expect(block).toContain("min-height: 40px");
     expect(block).toContain("border: 1px solid");
     expect(block).toContain("border-radius: var(--radius-sm)");
@@ -104,10 +92,7 @@ describe("进展与子项行样式统一", () => {
 });
 
 describe("优先级与标签列样式统一", () => {
-  const styles = readFileSync(
-    new URL("./styles.css", import.meta.url),
-    "utf8",
-  );
+  const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("优先级用原生 radio 卡片，选中与悬浮各自独立", () => {
     const picker = readFileSync(
@@ -129,25 +114,22 @@ describe("重复字段用主题下拉", () => {
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
-  const styles = readFileSync(
-    new URL("./styles.css", import.meta.url),
-    "utf8",
-  );
+  const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("重复字段不再用原生 select，改用 DropdownSelect 并与输入框同宽", () => {
     expect(detail).toContain("<DropdownSelect");
     expect(detail).toContain('ariaLabel="重复规则"');
-    const repeatBlock = detail.slice(detail.indexOf("重复规则"), detail.indexOf("重复规则") + 500);
+    const repeatBlock = detail.slice(
+      detail.indexOf("重复规则"),
+      detail.indexOf("重复规则") + 500,
+    );
     expect(repeatBlock).not.toContain("<select");
     expect(styles).toContain(".todo-field .app-sort-trigger { width: 100%");
   });
 });
 
 describe("四项竞品能力接线", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
   const detail = readFileSync(
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
@@ -158,7 +140,7 @@ describe("四项竞品能力接线", () => {
   );
 
   it("schema v3 字段与重复规则进入详情补丁", () => {
-    expect(detail).toContain("repeat_rule: item.repeat_rule ?? \"\"");
+    expect(detail).toContain('repeat_rule: item.repeat_rule ?? ""');
     expect(detail).toContain("next.repeat_rule = repeat");
   });
 
@@ -212,8 +194,14 @@ describe("清单列表无嵌套 li", () => {
 
 describe("日期时间六框与穿透修复", () => {
   const df = readFileSync(new URL("./DateField.tsx", import.meta.url), "utf8");
-  const dtf = readFileSync(new URL("./DateTimeFields.tsx", import.meta.url), "utf8");
-  const detail = readFileSync(new URL("./TodoDetail.tsx", import.meta.url), "utf8");
+  const dtf = readFileSync(
+    new URL("./DateTimeFields.tsx", import.meta.url),
+    "utf8",
+  );
+  const detail = readFileSync(
+    new URL("./TodoDetail.tsx", import.meta.url),
+    "utf8",
+  );
   const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
   const todosTs = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
 
@@ -237,14 +225,16 @@ describe("日期时间六框与穿透修复", () => {
   });
 
   it("详情 overlay portal 到 body（修穿透）", () => {
-    expect(page).toContain('createPortal(');
+    expect(page).toContain("createPortal(");
     expect(page).toContain("document.body");
     expect(page).toContain('className="todo-detail-overlay"');
   });
 
   it("底部按钮右对齐 + 后端支持秒", () => {
     const css = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
-    expect(css).toContain(".todo-detail-actions { display: flex; align-items: center; justify-content: flex-end");
+    expect(css).toContain(
+      ".todo-detail-actions { display: flex; align-items: center; justify-content: flex-end",
+    );
     expect(todosTs).toContain("HH:MM:SS");
   });
 });
@@ -252,9 +242,18 @@ describe("日期时间六框与穿透修复", () => {
 describe("导出导入与快捷键接线", () => {
   const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
   const svc = readFileSync(new URL("./service.ts", import.meta.url), "utf8");
-  const detail = readFileSync(new URL("./TodoDetail.tsx", import.meta.url), "utf8");
-  const todoRs = readFileSync(new URL("../src/todo.rs", import.meta.url), "utf8");
-  const mainRs = readFileSync(new URL("../src-tauri/src/main.rs", import.meta.url), "utf8");
+  const detail = readFileSync(
+    new URL("./TodoDetail.tsx", import.meta.url),
+    "utf8",
+  );
+  const todoRs = readFileSync(
+    new URL("../src/todo.rs", import.meta.url),
+    "utf8",
+  );
+  const mainRs = readFileSync(
+    new URL("../src-tauri/src/main.rs", import.meta.url),
+    "utf8",
+  );
 
   it("后端有导出/导入命令并注册", () => {
     expect(svc).toContain('invoke<string>("export_todos")');
@@ -272,18 +271,22 @@ describe("导出导入与快捷键接线", () => {
   });
 
   it("进展与删除操作在演示模式有本地分支", () => {
-    expect(svc).toContain("item.progress.push({ at: new Date().toISOString(), text })");
-    expect(svc).toContain("item.progress[index] = { ...item.progress[index], text }");
+    expect(svc).toContain(
+      "item.progress.push({ at: new Date().toISOString(), text })",
+    );
+    expect(svc).toContain(
+      "item.progress[index] = { ...item.progress[index], text }",
+    );
     expect(svc).toContain("item.progress.splice(index, 1)");
     expect(svc).toContain("const before = items.length");
   });
 
   it("导出/导入按钮在设置页（待办提醒面板）", () => {
     const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
-    expect(app).toContain('service.exportTodosFile()');
-    expect(app).toContain('.exportTodosMarkdown({ start, end })');
-    expect(app).toContain('service.exportTodosMarkdown(null)');
-    expect(app).toContain('service.importTodosFile()');
+    expect(app).toContain("service.exportTodosFile()");
+    expect(app).toContain(".exportTodosMarkdown({ start, end })");
+    expect(app).toContain("service.exportTodosMarkdown(null)");
+    expect(app).toContain("service.importTodosFile()");
     expect(app).toContain("导出待办");
     expect(app).toContain("导出 Markdown");
     expect(app).toContain("导出 JSON");
@@ -316,9 +319,16 @@ describe("智能视图与排序同行", () => {
     const block = page.slice(start, end);
     expect(block).toContain('className="todo-smart-views"');
     expect(block).toContain('ariaLabel="排序方式"');
-    expect(block.indexOf("todo-smart-views")).toBeLessThan(block.indexOf("排序方式"));
+    expect(block.indexOf("todo-smart-views")).toBeLessThan(
+      block.indexOf("排序方式"),
+    );
     expect(styles).toContain(".todo-list-toolbar {");
-    expect(styles.slice(styles.indexOf(".todo-list-toolbar {"), styles.indexOf(".todo-list-toolbar {") + 200)).toContain("justify-content: space-between");
+    expect(
+      styles.slice(
+        styles.indexOf(".todo-list-toolbar {"),
+        styles.indexOf(".todo-list-toolbar {") + 200,
+      ),
+    ).toContain("justify-content: space-between");
   });
 });
 
@@ -334,18 +344,12 @@ describe("清单页签紧凑布局", () => {
 });
 
 describe("竞品深挖五项接线", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
   const detail = readFileSync(
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
-  const types = readFileSync(
-    new URL("./types.ts", import.meta.url),
-    "utf8",
-  );
+  const types = readFileSync(new URL("./types.ts", import.meta.url), "utf8");
   const quadrants = readFileSync(
     new URL("./TodoQuadrants.tsx", import.meta.url),
     "utf8",
@@ -372,17 +376,58 @@ describe("竞品深挖五项接线", () => {
     expect(detail).toContain('aria-label="下一个待办"');
     expect(page).toContain("onNavigate={(delta)");
   });
+
+  it("清单页本地快速添加在保存前展示字段解析", () => {
+    expect(page).toContain('from "./quickAdd"');
+    expect(page).toContain("parseQuickAdd(draft)");
+    expect(page).toContain("quickAddToTodoInput(quickAdd.patch)");
+    expect(page).toContain('aria-describedby="todo-quick-add-hint"');
+    expect(page).toContain("todo-quick-hint");
+  });
+
+  it("清单页保存筛选只写入本地视图设置", () => {
+    expect(page).toContain('from "./savedFilters"');
+    expect(page).toContain("TODO_FILTER_KEY");
+    expect(page).toContain("parseSavedFilters(localStorage.getItem");
+    expect(page).toContain("matchesSavedFilter(activeFilter");
+    expect(page).toContain('ariaLabel="保存的筛选"');
+    expect(page).toContain('aria-label="新建保存筛选"');
+  });
+});
+
+describe("清单页键盘快捷键", () => {
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+
+  it("焦点在可编辑控件或弹窗时让位", () => {
+    expect(page).toContain('window.addEventListener("keydown", onKey)');
+    expect(page).toContain("isContentEditable");
+    expect(page).toContain(
+      "input, textarea, select, dialog, [role='dialog'], [contenteditable]",
+    );
+    expect(page).toContain("e.defaultPrevented");
+    expect(page).toContain("detail || deleteId || filterEditorOpen");
+  });
+
+  it("A 新增、/ 搜索、J/K 切换、0 清除筛选", () => {
+    expect(page).toContain('title="快捷键：A"');
+    expect(page).toContain('title="快捷键：/"');
+    expect(page).toContain('e.key === "a" || e.key === "A"');
+    expect(page).toContain('e.key === "/"');
+    expect(page).toContain('e.key === "j" || e.key === "J"');
+    expect(page).toContain('e.key === "k" || e.key === "K"');
+    expect(page).toContain('e.key === "0"');
+  });
 });
 
 describe("日期工具按钮无内框", () => {
-  const styles = readFileSync(
-    new URL("./styles.css", import.meta.url),
-    "utf8",
-  );
+  const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("三个图标只有外层日期框，按钮无边框/背景/焦点轮廓", () => {
     const start = styles.indexOf(".fg-datefield-tools button,");
-    const block = styles.slice(start, styles.indexOf(".todo-detail-actions", start));
+    const block = styles.slice(
+      start,
+      styles.indexOf(".todo-detail-actions", start),
+    );
     expect(block).toContain("border: 0");
     expect(block).toContain("background: transparent");
     expect(block).toContain("box-shadow: none");
@@ -396,10 +441,7 @@ describe("日期快捷图标统一排列", () => {
     new URL("./DateField.tsx", import.meta.url),
     "utf8",
   );
-  const styles = readFileSync(
-    new URL("./styles.css", import.meta.url),
-    "utf8",
-  );
+  const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("actions 存在时日历图标和两个快捷图标同排", () => {
     expect(dateField).toContain('className="fg-datefield-tools"');
@@ -412,10 +454,7 @@ describe("日期快捷图标统一排列", () => {
 });
 
 describe("详情操作按钮文字居中", () => {
-  const styles = readFileSync(
-    new URL("./styles.css", import.meta.url),
-    "utf8",
-  );
+  const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("三个操作按钮统一 inline-flex 居中且等高", () => {
     const i = styles.indexOf(".todo-detail-actions .primary-button");
@@ -445,7 +484,10 @@ describe("截止日期快捷按钮", () => {
     expect(detail).toContain('due_date: "", due_time: ""');
     expect(dateField).toContain("resetKey");
     expect(dateField).toContain('(actions ? " has-actions" : "")');
-    const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+    const styles = readFileSync(
+      new URL("./styles.css", import.meta.url),
+      "utf8",
+    );
     const start = styles.indexOf(".todo-due-actions button");
     const block = styles.slice(start, start + 500);
     expect(block).toContain("border: 0");
@@ -465,7 +507,7 @@ describe("进展支持修改", () => {
 
   it("点击文本内联编辑，回车保存、Esc 取消", () => {
     expect(detail).toContain("editingProgressIndex");
-    expect(detail).toContain("title=\"点击修改进展\"");
+    expect(detail).toContain('title="点击修改进展"');
     expect(detail).toContain('aria-label="保存进展修改"');
     expect(service).toContain("update_todo_progress");
   });
@@ -478,8 +520,10 @@ describe("详情页为顶部三页签结构", () => {
   );
 
   it("页签条在编辑字段之前，且三个页签切换整块内容", () => {
-    const tabStrip = detail.indexOf('className="settings-tabs todo-detail-tabs"');
-    const titleField = detail.indexOf('<span>标题</span>');
+    const tabStrip = detail.indexOf(
+      'className="settings-tabs todo-detail-tabs"',
+    );
+    const titleField = detail.indexOf("<span>标题</span>");
     expect(tabStrip).toBeGreaterThan(-1);
     expect(titleField).toBeGreaterThan(tabStrip);
     expect(detail).toContain('tab === "detail"');
@@ -505,7 +549,7 @@ describe("详情页为顶部三页签结构", () => {
 
   it("保存/完成/删除按钮只在详情页签显示", () => {
     const actions = detail.indexOf('className="todo-detail-actions"');
-    const detailClose = detail.indexOf('        </>');
+    const detailClose = detail.indexOf("        </>");
     const subsBranch = detail.indexOf('{tab === "subs" ? (');
     expect(actions).toBeGreaterThan(detail.indexOf('{tab === "detail" && ('));
     expect(actions).toBeLessThan(detailClose);
@@ -514,10 +558,7 @@ describe("详情页为顶部三页签结构", () => {
 });
 
 describe("行内有独立详情图标", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
   it("详情/标题编辑/删除各自有独立按钮", () => {
     expect(page).toContain('aria-label="打开详情"');
@@ -528,26 +569,20 @@ describe("行内有独立详情图标", () => {
 });
 
 describe("已完成项显示子项数", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
   it("已完成父项旁标出子项数量", () => {
-    expect(page).toContain("className=\"todo-done-row\"");
-    expect(page).toContain("className=\"todo-done-children\"");
+    expect(page).toContain('className="todo-done-row"');
+    expect(page).toContain('className="todo-done-children"');
     expect(page).toContain("{children.length} 个子项");
   });
 });
 
 describe("有子项删除需确认", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
   it("删除守卫检查子项，确认框只在有子项时弹出", () => {
-    expect(page).toContain("items.some((candidate) => candidate.parent_id === item.id)");
+    expect(page).toContain("candidate.parent_id === item.id");
     expect(page).toContain("setDeleteId(item.id)");
     expect(page).toContain('title="删除待办？"');
     expect(page).toContain("删除会同时删除所有子项");
@@ -556,10 +591,7 @@ describe("有子项删除需确认", () => {
 });
 
 describe("进展按钮进入进展页签且倒序", () => {
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
   const detail = readFileSync(
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
@@ -568,7 +600,9 @@ describe("进展按钮进入进展页签且倒序", () => {
   it("N 条进展按钮把初始页签设为 progress", () => {
     expect(page).toContain('openDetail(item.id, "progress")');
     expect(page).toContain("initialTab={detailTab}");
-    expect(detail).toContain('useState<"detail" | "subs" | "progress">(initialTab)');
+    expect(detail).toContain(
+      'useState<"detail" | "subs" | "progress">(initialTab)',
+    );
   });
 
   it("进展列表按时间倒序（reverse 后仍保留原 index）", () => {
@@ -582,10 +616,7 @@ describe("详情头部父项布局与无角三角", () => {
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
-  const styles = readFileSync(
-    new URL("./styles.css", import.meta.url),
-    "utf8",
-  );
+  const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("父项跳转和标题同一行、位于关闭按钮之前", () => {
     const wrap = detail.indexOf('className="todo-detail-title-wrap"');
@@ -608,10 +639,7 @@ describe("子项详情显示父项并可跳转", () => {
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
-  const page = readFileSync(
-    new URL("./TodoPage.tsx", import.meta.url),
-    "utf8",
-  );
+  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
   it("详情接收 parent 并提供跳转回调", () => {
     expect(detail).toContain("parent: TodoItem | null");
@@ -626,13 +654,23 @@ describe("子项详情显示父项并可跳转", () => {
     expect(detail).toContain('aria-label="拖动子项排序"');
     expect(detail).toContain("draggable={false}");
     expect(detail).toContain("GripVertical");
-    expect(detail).toContain("onPointerDown={(e) => onDragHandlePointerDown(e, child.id)}");
-    expect(detail).toContain("window.addEventListener(\"pointermove\", onMove, { passive: false })");
-    expect(detail).toContain("window.addEventListener(\"pointerup\", onUp)");
-    expect(detail).toContain("window.addEventListener(\"pointercancel\", onCancel)");
-    expect(detail).toMatch(/const onCancel = \(event: PointerEvent\) => \{[\s\S]{0,200}?finishDrag\(\);/);
+    expect(detail).toContain(
+      "onPointerDown={(e) => onDragHandlePointerDown(e, child.id)}",
+    );
+    expect(detail).toContain(
+      'window.addEventListener("pointermove", onMove, { passive: false })',
+    );
+    expect(detail).toContain('window.addEventListener("pointerup", onUp)');
+    expect(detail).toContain(
+      'window.addEventListener("pointercancel", onCancel)',
+    );
+    expect(detail).toMatch(
+      /const onCancel = \(event: PointerEvent\) => \{[\s\S]{0,200}?finishDrag\(\);/,
+    );
     expect(detail).toContain("dragStartY.current = event.clientY");
-    expect(detail).toContain("Math.abs(event.clientY - dragStartY.current) < 4");
+    expect(detail).toContain(
+      "Math.abs(event.clientY - dragStartY.current) < 4",
+    );
     expect(detail).toContain("list.setPointerCapture(event.pointerId)");
     expect(detail).toContain("data-todo-id={child.id}");
     expect(detail).toContain("reorderByTargetIndex");
@@ -675,7 +713,9 @@ describe("自定义日期选择器", () => {
     expect(source).toContain("createPortal(grid, portalTarget)");
     expect(source).toContain("box.left - host.left - originX");
     expect(source).toContain("hostEl.clientWidth - 268");
-    expect(source).toContain("const pop = popRef.current?.getBoundingClientRect();");
+    expect(source).toContain(
+      "const pop = popRef.current?.getBoundingClientRect();",
+    );
     expect(source).toContain("const gridH = pop?.height ?? 280;");
     // Absolute children anchor to the padding box and scroll with content.
     expect(source).toContain("hostEl.clientLeft - hostEl.scrollLeft");
@@ -684,12 +724,18 @@ describe("自定义日期选择器", () => {
     expect(source).not.toContain("if (!box || !host) return;");
     expect(source).toContain("useLayoutEffect(() => {");
     expect(source).toContain("if (open && portalTarget) place();");
-    expect(source).toContain("}, [open, portalTarget, view.y, view.m, panel]);");
+    expect(source).toContain(
+      "}, [open, portalTarget, view.y, view.m, panel]);",
+    );
     expect(source).toContain('aria-label="选择年份"');
     expect(source).toContain('aria-label="选择月份"');
     expect(source).toContain('className="fg-datepicker-nav"');
-    expect(source).toContain('className="fg-datepicker-grid fg-datepicker-months"');
-    expect(source).toContain('className="fg-datepicker-grid fg-datepicker-years"');
+    expect(source).toContain(
+      'className="fg-datepicker-grid fg-datepicker-months"',
+    );
+    expect(source).toContain(
+      'className="fg-datepicker-grid fg-datepicker-years"',
+    );
     expect(source).toContain('setPanel("month")');
     expect(source).toContain('setPanel("day")');
   });
@@ -700,22 +746,34 @@ describe("自定义日期选择器", () => {
     expect(rule).toContain("background: var(--tooltip)");
     expect(rule).toContain("border: 1px solid var(--glass-edge)");
     const dialog = styles.match(/\.dialog\s*\{([^}]*)\}/g) ?? [];
-    expect(dialog.some((rule) => rule.includes("overflow: visible"))).toBe(true);
-    const dayRule = styles.match(/\.fg-datepicker-grid button\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(dialog.some((rule) => rule.includes("overflow: visible"))).toBe(
+      true,
+    );
+    const dayRule =
+      styles.match(/\.fg-datepicker-grid button\s*\{([^}]+)\}/)?.[1] ?? "";
     expect(dayRule).toContain("display: grid");
     expect(dayRule).toContain("place-items: center");
     expect(dayRule).toContain("border: 1px solid transparent");
-    const selected = styles.match(/\.fg-datepicker-grid button\.selected\s*\{([^}]+)\}/)?.[1] ?? "";
+    const selected =
+      styles.match(
+        /\.fg-datepicker-grid button\.selected\s*\{([^}]+)\}/,
+      )?.[1] ?? "";
     expect(selected).toContain("color: var(--accent-blue)");
     expect(selected).toContain("border-color: var(--accent-blue)");
     expect(selected).toContain("background: transparent");
     expect(selected).not.toContain("background: var(--primary-bg)");
-    expect(source).toContain('style={{ gridTemplateColumns: "repeat(4, 1fr)" }}');
-    expect(styles).toContain(".fg-datepicker .fg-datepicker-grid.fg-datepicker-months");
-    expect(styles).toContain(".fg-datepicker .fg-datepicker-grid.fg-datepicker-years");
-    expect(styles.indexOf(".fg-datepicker .fg-datepicker-grid.fg-datepicker-months")).toBeGreaterThan(
-      styles.indexOf(".fg-datepicker-grid {"),
+    expect(source).toContain(
+      'style={{ gridTemplateColumns: "repeat(4, 1fr)" }}',
     );
+    expect(styles).toContain(
+      ".fg-datepicker .fg-datepicker-grid.fg-datepicker-months",
+    );
+    expect(styles).toContain(
+      ".fg-datepicker .fg-datepicker-grid.fg-datepicker-years",
+    );
+    expect(
+      styles.indexOf(".fg-datepicker .fg-datepicker-grid.fg-datepicker-months"),
+    ).toBeGreaterThan(styles.indexOf(".fg-datepicker-grid {"));
     expect(styles).toContain("white-space: nowrap");
   });
   it("日期字段可输入编辑，日历按钮仍可展开并回写隐藏表单字段", () => {
@@ -725,7 +783,9 @@ describe("自定义日期选择器", () => {
     expect(source).toContain("onChange={(e) => commitText(e.target.value)}");
     expect(source).toContain("fg-datefield-calendar");
     expect(source).toContain("onClick={() => setOpen((v) => !v)}");
-    expect(source).toContain("<input type=\"hidden\" name={name} value={picked} />");
+    expect(source).toContain(
+      '<input type="hidden" name={name} value={picked} />',
+    );
     expect(source).toContain("setPicked(viewISO(day))");
   });
 });
