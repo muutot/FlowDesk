@@ -51,6 +51,19 @@ const item = (over: Partial<TodoItem> & { id: string }): TodoItem => ({
 });
 
 describe("待办 Markdown 导出", () => {
+  // Stamps carry a zone offset, so derive expected display times from the same
+  // Date in the runner's local zone: CI runs UTC, local development runs UTC+8.
+  const localClock = (iso: string) => {
+    const at = new Date(iso);
+    const pad = (value: number, width = 2) =>
+      String(value).padStart(width, "0");
+    return `${pad(at.getFullYear(), 4)}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
+  };
+  const doneClock = localClock("2026-12-10T10:30:00+08:00");
+  const progressClock = localClock("2026-12-09T10:00:00+08:00");
+  // The padded fixture intentionally uses a loose local stamp (no offset) to
+  // exercise zero-filling; the other stamps carry +08:00 and shift with TZ.
+  const paddedClock = "2021-01-01 01:01";
   const items = [
     item({ id: "p", title: "主项", created_at: "2026-12-08T09:00:00+08:00" }),
     item({
@@ -82,12 +95,12 @@ describe("待办 Markdown 导出", () => {
     const lines = text.split("\n");
     expect(lines[0]).toBe("# 待办清单");
     expect(lines).toContain("- 主项");
-    expect(lines).toContain("  - 子项（完成时间：2026-12-10 10:30）");
-    expect(lines).toContain("    - 2026-12-09 10:00：进展一");
+    expect(lines).toContain(`  - 子项（完成时间：${doneClock}）`);
+    expect(lines).toContain(`    - ${progressClock}：进展一`);
     expect(lines).not.toContain("优先级");
     expect(lines).not.toContain("截止");
-    expect(lines).toContain("- 补零测试（完成时间：2021-01-01 01:01）");
-    expect(lines).toContain("  - 2021-01-01 01:01：单数字时间");
+    expect(lines).toContain(`- 补零测试（完成时间：${paddedClock}）`);
+    expect(lines).toContain(`  - ${paddedClock}：单数字时间`);
   });
 
   it("日期范围按创建、完成与进展活动过滤", () => {
@@ -96,8 +109,8 @@ describe("待办 Markdown 导出", () => {
       end: "2026-12-10",
     });
     expect(text).toContain("范围：2026-12-09 ~ 2026-12-10");
-    expect(text).toContain("  - 子项（完成时间：2026-12-10 10:30）");
-    expect(text).toContain("    - 2026-12-09 10:00：进展一");
+    expect(text).toContain(`  - 子项（完成时间：${doneClock}）`);
+    expect(text).toContain(`    - ${progressClock}：进展一`);
     expect(text).not.toContain("旧项");
     expect(text).not.toContain("旧进展");
   });
