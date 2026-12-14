@@ -214,6 +214,20 @@ pub trait DatabaseBackend: Send {
         panic!("DatabaseBackend::get_daily_totals not implemented for this backend");
     }
     fn upsert_day_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String>;
+    /// Save one full-day snapshot. Backends with transactional local storage
+    /// override this to commit counts, peaks and app attribution together.
+    /// Values remain absolute, so retrying a snapshot cannot add counts twice.
+    fn upsert_day_snapshot(
+        &self,
+        date_str: &str,
+        data: &HashMap<String, u64>,
+        peaks: (u64, u64),
+        apps: &HashMap<String, (u64, u64)>,
+    ) -> Result<(), String> {
+        self.upsert_day_stats(date_str, data)?;
+        self.upsert_daily_summary(date_str, peaks.0, peaks.1)?;
+        self.upsert_daily_app_stats(date_str, apps)
+    }
     fn merge_incremental_stats(
         &self,
         date_str: &str,
@@ -314,14 +328,19 @@ pub struct Database {
 }
 
 impl Database {
-    pub fn new_sqlite(cfg: &SqliteConfig, mongo_cfg: Option<&MongoConfig>, data_dir: Option<&std::path::Path>) -> Self {
+    pub fn new_sqlite(
+        cfg: &SqliteConfig,
+        mongo_cfg: Option<&MongoConfig>,
+        data_dir: Option<&std::path::Path>,
+    ) -> Self {
         let fallback = cfg
             .backup
             .as_ref()
             .filter(|b| b.enable)
             .and_then(|b| match b.target.to_lowercase().as_str() {
                 "mongodb" => mongo_cfg.map(|mc| {
-                    let backend: Box<dyn DatabaseBackend> = Box::new(MongoBackend::new(mc, data_dir));
+                    let backend: Box<dyn DatabaseBackend> =
+                        Box::new(MongoBackend::new(mc, data_dir));
                     Some(backend)
                 }),
                 other => {
@@ -367,12 +386,19 @@ impl Database {
         }
     }
 
-    pub fn connect(db_cfg: &DatabaseConfig, data_dir: Option<&std::path::Path>) -> Result<Self, String> {
+    pub fn connect(
+        db_cfg: &DatabaseConfig,
+        data_dir: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
         let mut db = match BackendType::from_str(&db_cfg.backend)? {
-            BackendType::Sqlite => Self::new_sqlite(&db_cfg.sqlite, Some(&db_cfg.mongodb), data_dir),
-            BackendType::MongoDb => {
-                Self::new_mongodb_with_fallback(&db_cfg.mongodb, db_cfg.mongodb.fallback.as_ref(), data_dir)
+            BackendType::Sqlite => {
+                Self::new_sqlite(&db_cfg.sqlite, Some(&db_cfg.mongodb), data_dir)
             }
+            BackendType::MongoDb => Self::new_mongodb_with_fallback(
+                &db_cfg.mongodb,
+                db_cfg.mongodb.fallback.as_ref(),
+                data_dir,
+            ),
         };
         db.maybe_initial_sync(db_cfg);
         Ok(db)
@@ -597,7 +623,11 @@ impl Database {
     /// Copy one date's full record (day counts + peak summary + per-app stats)
     /// from `src` to `dst`. All three are full-day values, so replace semantics
     /// are correct and a retried sync cannot double count.
-    fn sync_date_to(src: &dyn DatabaseBackend, dst: &dyn DatabaseBackend, date: &str) -> Result<usize, String> {
+    fn sync_date_to(
+        src: &dyn DatabaseBackend,
+        dst: &dyn DatabaseBackend,
+        date: &str,
+    ) -> Result<usize, String> {
         let data = src.get_stats_for_day(date)?;
         dst.upsert_day_stats(date, &data)?;
         if let Some(peaks) = src.get_daily_summary(date)? {
@@ -620,7 +650,11 @@ impl Database {
                 if dirty.is_empty() {
                     return;
                 }
-                tinfo!("database", "Syncing {} dirty dates to backup...", dirty.len());
+                tinfo!(
+                    "database",
+                    "Syncing {} dirty dates to backup...",
+                    dirty.len()
+                );
                 let mut pending = Vec::new();
                 let mut total = 0usize;
                 let mut failed = false;
@@ -675,7 +709,12 @@ impl Database {
                         if let Err(e) = fb.clear_all() {
                             twarn!("database", "Failed to clear synced fallback: {}", e);
                         }
-                        tinfo!("database", "Sync complete: synced {} keys across {} dates", total, dates.len());
+                        tinfo!(
+                            "database",
+                            "Sync complete: synced {} keys across {} dates",
+                            total,
+                            dates.len()
+                        );
                     }
                 }
             }
@@ -745,6 +784,18 @@ impl Database {
     ) -> Result<(), String> {
         self.write_with_fallback("upsert_day_stats", Some(date_str), |b| {
             b.upsert_day_stats(date_str, data)
+        })
+    }
+
+    pub fn upsert_day_snapshot(
+        &mut self,
+        date_str: &str,
+        data: &HashMap<String, u64>,
+        peaks: (u64, u64),
+        apps: &HashMap<String, (u64, u64)>,
+    ) -> Result<(), String> {
+        self.write_with_fallback("upsert_day_snapshot", Some(date_str), |b| {
+            b.upsert_day_snapshot(date_str, data, peaks, apps)
         })
     }
 
@@ -894,7 +945,12 @@ mod tests {
     #[test]
     fn checked_merge_counts_rejects_overflow_and_out_of_range() {
         let mut counts = HashMap::from([("a".to_string(), 1u64)]);
-        assert!(checked_merge_counts(&mut counts, &HashMap::from([("a".to_string(), 2)]), "2024-01-01").is_ok());
+        assert!(checked_merge_counts(
+            &mut counts,
+            &HashMap::from([("a".to_string(), 2)]),
+            "2024-01-01"
+        )
+        .is_ok());
         assert_eq!(counts.get("a"), Some(&3));
         assert!(checked_merge_counts(
             &mut counts,
@@ -921,7 +977,13 @@ mod tests {
     }
     impl DatabaseBackend for FailingBackend {
         fn get_stats_for_day(&self, date: &str) -> Result<HashMap<String, u64>, String> {
-            Ok(self.data.lock().unwrap().get(date).cloned().unwrap_or_default())
+            Ok(self
+                .data
+                .lock()
+                .unwrap()
+                .get(date)
+                .cloned()
+                .unwrap_or_default())
         }
         fn get_stats_for_range(&self, _s: &str, _e: &str) -> Result<HashMap<String, u64>, String> {
             Ok(HashMap::new())
@@ -930,26 +992,63 @@ mod tests {
             if date == self.fail_date {
                 return Err("simulated backup failure".into());
             }
-            self.data.lock().unwrap().insert(date.to_string(), data.clone());
+            self.data
+                .lock()
+                .unwrap()
+                .insert(date.to_string(), data.clone());
             Ok(())
         }
-        fn merge_incremental_stats(&self, _d: &str, _data: &HashMap<String, u64>) -> Result<(), String> { Ok(()) }
-        fn upsert_daily_summary(&self, _d: &str, _k: u64, _c: u64) -> Result<(), String> { Ok(()) }
-        fn upsert_daily_app_stats(&self, _d: &str, _s: &HashMap<String, (u64, u64)>) -> Result<(), String> { Ok(()) }
-        fn export_to_json(&self, _f: &str, _s: Option<&str>, _e: Option<&str>, _p: &ExportProgress) -> Result<String, String> { Ok("{}".into()) }
-        fn import_from_json(&mut self, _j: &str, _m: ImportMode) -> Result<(), String> { Ok(()) }
-        fn try_ping(&self) -> Result<(), String> { Ok(()) }
-        fn backend_type(&self) -> BackendType { BackendType::Sqlite }
+        fn merge_incremental_stats(
+            &self,
+            _d: &str,
+            _data: &HashMap<String, u64>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn upsert_daily_summary(&self, _d: &str, _k: u64, _c: u64) -> Result<(), String> {
+            Ok(())
+        }
+        fn upsert_daily_app_stats(
+            &self,
+            _d: &str,
+            _s: &HashMap<String, (u64, u64)>,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn export_to_json(
+            &self,
+            _f: &str,
+            _s: Option<&str>,
+            _e: Option<&str>,
+            _p: &ExportProgress,
+        ) -> Result<String, String> {
+            Ok("{}".into())
+        }
+        fn import_from_json(&mut self, _j: &str, _m: ImportMode) -> Result<(), String> {
+            Ok(())
+        }
+        fn try_ping(&self) -> Result<(), String> {
+            Ok(())
+        }
+        fn backend_type(&self) -> BackendType {
+            BackendType::Sqlite
+        }
     }
 
     #[test]
     fn tick_sync_mode_flushes_dirty_dates_on_reconnect() {
         let inner: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&SqliteConfig {
-            path: ":memory:".into(), table: "daily_stats".into(), backup: None,
+            path: ":memory:".into(),
+            table: "daily_stats".into(),
+            backup: None,
         }));
-        inner.upsert_day_stats("2024-01-01", &HashMap::from([("a".into(), 1)])).unwrap();
+        inner
+            .upsert_day_stats("2024-01-01", &HashMap::from([("a".into(), 1)]))
+            .unwrap();
         let backup: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&SqliteConfig {
-            path: ":memory:".into(), table: "daily_stats".into(), backup: None,
+            path: ":memory:".into(),
+            table: "daily_stats".into(),
+            backup: None,
         }));
         let mut db = Database {
             inner,
@@ -960,7 +1059,12 @@ mod tests {
         db.on_reconnect();
         assert!(db.dirty_dates.is_empty());
         assert_eq!(
-            db.fallback.as_ref().unwrap().get_stats_for_day("2024-01-01").unwrap().get("a"),
+            db.fallback
+                .as_ref()
+                .unwrap()
+                .get_stats_for_day("2024-01-01")
+                .unwrap()
+                .get("a"),
             Some(&1)
         );
     }
@@ -969,10 +1073,16 @@ mod tests {
     fn reconnect_keeps_unsynced_dirty_dates() {
         // Primary has two dirty dates; the backup fails on the second one.
         let inner: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&SqliteConfig {
-            path: ":memory:".into(), table: "daily_stats".into(), backup: None,
+            path: ":memory:".into(),
+            table: "daily_stats".into(),
+            backup: None,
         }));
-        inner.upsert_day_stats("2024-01-01", &HashMap::from([("a".into(), 1)])).unwrap();
-        inner.upsert_day_stats("2024-01-02", &HashMap::from([("a".into(), 2)])).unwrap();
+        inner
+            .upsert_day_stats("2024-01-01", &HashMap::from([("a".into(), 1)]))
+            .unwrap();
+        inner
+            .upsert_day_stats("2024-01-02", &HashMap::from([("a".into(), 2)]))
+            .unwrap();
         let failing: Box<dyn DatabaseBackend> = Box::new(FailingBackend {
             fail_date: "2024-01-02".into(),
             data: std::sync::Mutex::new(HashMap::new()),

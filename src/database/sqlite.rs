@@ -297,6 +297,155 @@ impl SqliteBackend {
         out
     }
 
+    /// Add physical columns before opening a data transaction. Include every
+    /// existing data column in the replacement so omitted keys become zero.
+    fn snapshot_columns(&self, data: &HashMap<String, u64>) -> Result<Vec<(String, u64)>, String> {
+        let mapped = Self::map_to_columns(data);
+        if mapped.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.ensure_columns(&mapped.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
+        let known = self.known_columns.borrow();
+        for (column, value) in &mapped {
+            if !known.contains(column) {
+                return Err(format!("SQLite data column {column} could not be created"));
+            }
+            validate_import_count(*value)?;
+        }
+        let values: HashMap<_, _> = mapped.into_iter().collect();
+        Ok(self
+            .data_columns()
+            .into_iter()
+            .map(|column| {
+                let value = values.get(&column).copied().unwrap_or(0);
+                (column, value)
+            })
+            .collect())
+    }
+
+    fn write_day_stats(
+        &self,
+        conn: &Connection,
+        date: &str,
+        columns: &[(String, u64)],
+    ) -> Result<(), String> {
+        if columns.is_empty() {
+            conn.execute(
+                &format!("DELETE FROM {} WHERE date = ?1", self.table_name),
+                [date],
+            )
+            .map_err(|e| format!("delete empty day: {e}"))?;
+            return Ok(());
+        }
+        let names = columns
+            .iter()
+            .map(|(c, _)| c.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let placeholders = (0..columns.len())
+            .map(|i| format!("?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let assignments = columns
+            .iter()
+            .map(|(c, _)| format!("{c} = excluded.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        // A row-value comparison stays shallow even with >1000 dynamic key
+        // columns; a long OR chain would exceed SQLite's expression depth.
+        let stored = columns
+            .iter()
+            .map(|(c, _)| format!("{}.{c}", self.table_name))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let incoming = columns
+            .iter()
+            .map(|(c, _)| format!("excluded.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "INSERT INTO {} (date, {names}) VALUES (?1, {placeholders}) \
+             ON CONFLICT(date) DO UPDATE SET {assignments} \
+             WHERE ({stored}) IS NOT ({incoming})",
+            self.table_name
+        );
+        let mut values = Vec::with_capacity(columns.len() + 1);
+        values.push(rusqlite::types::Value::Text(date.to_string()));
+        values.extend(
+            columns
+                .iter()
+                .map(|(_, value)| rusqlite::types::Value::Integer(*value as i64)),
+        );
+        conn.prepare_cached(&sql)
+            .map_err(|e| format!("prepare day snapshot: {e}"))?
+            .execute(rusqlite::params_from_iter(values.iter()))
+            .map_err(|e| format!("write day snapshot: {e}"))?;
+        Ok(())
+    }
+
+    fn write_daily_summary(
+        &self,
+        conn: &Connection,
+        date: &str,
+        peaks: (u64, u64),
+    ) -> Result<(), String> {
+        let peak_kps = i64::try_from(peaks.0).unwrap_or(i64::MAX);
+        let peak_cps = i64::try_from(peaks.1).unwrap_or(i64::MAX);
+        let table = self.summary_table();
+        let sql = format!(
+            "INSERT INTO {table} (date, peak_kps, peak_cps) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(date) DO UPDATE SET \
+             peak_kps = MAX(peak_kps, excluded.peak_kps), \
+             peak_cps = MAX(peak_cps, excluded.peak_cps) \
+             WHERE excluded.peak_kps > peak_kps OR excluded.peak_cps > peak_cps"
+        );
+        conn.prepare_cached(&sql)
+            .map_err(|e| format!("prepare daily summary: {e}"))?
+            .execute(rusqlite::params![date, peak_kps, peak_cps])
+            .map_err(|e| format!("write daily summary: {e}"))?;
+        Ok(())
+    }
+
+    fn write_daily_apps(
+        &self,
+        conn: &Connection,
+        date: &str,
+        apps: &HashMap<String, (u64, u64)>,
+    ) -> Result<(), String> {
+        let table = self.app_stats_table();
+        let existing = conn
+            .prepare_cached(&format!("SELECT app FROM {table} WHERE date = ?1"))
+            .map_err(|e| format!("prepare existing apps: {e}"))?
+            .query_map([date], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("query existing apps: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("read existing apps: {e}"))?;
+        let mut delete = conn
+            .prepare_cached(&format!("DELETE FROM {table} WHERE date = ?1 AND app = ?2"))
+            .map_err(|e| format!("prepare removed apps: {e}"))?;
+        for app in existing.iter().filter(|app| !apps.contains_key(*app)) {
+            delete
+                .execute(rusqlite::params![date, app])
+                .map_err(|e| format!("delete removed app: {e}"))?;
+        }
+        let sql = format!(
+            "INSERT INTO {table} (date, app, keys, clicks) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(date, app) DO UPDATE SET keys = excluded.keys, clicks = excluded.clicks \
+             WHERE {table}.keys IS NOT excluded.keys OR {table}.clicks IS NOT excluded.clicks"
+        );
+        let mut upsert = conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare app snapshot: {e}"))?;
+        for (app, &(keys, clicks)) in apps {
+            let keys = i64::try_from(keys).unwrap_or(i64::MAX);
+            let clicks = i64::try_from(clicks).unwrap_or(i64::MAX);
+            upsert
+                .execute(rusqlite::params![date, app, keys, clicks])
+                .map_err(|e| format!("write app snapshot: {e}"))?;
+        }
+        Ok(())
+    }
+
     /// Read one day's wide row into a label map (only non-zero cells).
     fn read_wide_row(&self, date: &str) -> Result<HashMap<String, u64>, String> {
         let cache = self.column_cache();
@@ -565,60 +714,12 @@ impl DatabaseBackend for SqliteBackend {
     fn upsert_day_stats(&self, date_str: &str, data: &HashMap<String, u64>) -> Result<(), String> {
         let t0 = Instant::now();
         let key_count = data.len();
-
-        if data.is_empty() {
-            let delete_sql = format!("DELETE FROM {} WHERE date = ?1", self.table_name);
-            self.conn
-                .execute(&delete_sql, [date_str])
-                .map_err(|e| format!("delete empty: {e}"))?;
-            return Ok(());
-        }
-
-        let col_vals = Self::map_to_columns(data);
-        if col_vals.is_empty() {
-            let delete_sql = format!("DELETE FROM {} WHERE date = ?1", self.table_name);
-            self.conn
-                .execute(&delete_sql, [date_str])
-                .map_err(|e| format!("delete unmappable: {e}"))?;
-            return Ok(());
-        }
-        self.ensure_columns(&col_vals.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
-
-        // Full-day replace: delete the date row, then insert only the given
-        // columns (others default to 0), matching the original long-table
-        // upsert semantics.
+        let columns = self.snapshot_columns(data)?;
         let tx = self
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("begin tx: {e}"))?;
-        let delete_sql = format!("DELETE FROM {} WHERE date = ?1", self.table_name);
-        tx.execute(&delete_sql, [date_str])
-            .map_err(|e| format!("delete: {e}"))?;
-
-        let cols: Vec<String> = col_vals.iter().map(|(c, _)| c.clone()).collect();
-        let col_list = cols.join(", ");
-        let placeholders: Vec<String> =
-            (0..col_vals.len()).map(|i| format!("?{}", i + 2)).collect();
-        let upsert_sql = format!(
-            "INSERT INTO {} (date, {}) VALUES (?1, {})",
-            self.table_name,
-            col_list,
-            placeholders.join(", ")
-        );
-        {
-            let mut stmt = tx
-                .prepare_cached(&upsert_sql)
-                .map_err(|e| format!("prepare upsert: {e}"))?;
-            // Params are homogeneous i64 counts plus the date, so pass them
-            // straight from an iterator without boxing each value.
-            let mut values: Vec<rusqlite::types::Value> = Vec::with_capacity(col_vals.len() + 1);
-            values.push(rusqlite::types::Value::Text(date_str.to_string()));
-            for (_, count) in &col_vals {
-                values.push(rusqlite::types::Value::Integer(*count as i64));
-            }
-            stmt.execute(rusqlite::params_from_iter(values.iter()))
-                .map_err(|e| format!("upsert day stat: {e}"))?;
-        }
+        self.write_day_stats(&tx, date_str, &columns)?;
         tx.commit().map_err(|e| format!("commit: {e}"))?;
         tdebug!(
             "sqlite",
@@ -628,6 +729,25 @@ impl DatabaseBackend for SqliteBackend {
             key_count,
         );
         Ok(())
+    }
+
+    fn upsert_day_snapshot(
+        &self,
+        date_str: &str,
+        data: &HashMap<String, u64>,
+        peaks: (u64, u64),
+        apps: &HashMap<String, (u64, u64)>,
+    ) -> Result<(), String> {
+        // Schema additions stay outside the transaction, as with imports.
+        let columns = self.snapshot_columns(data)?;
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("begin day snapshot: {e}"))?;
+        self.write_day_stats(&tx, date_str, &columns)?;
+        self.write_daily_summary(&tx, date_str, peaks)?;
+        self.write_daily_apps(&tx, date_str, apps)?;
+        tx.commit().map_err(|e| format!("commit day snapshot: {e}"))
     }
 
     fn merge_incremental_stats(
@@ -703,22 +823,7 @@ impl DatabaseBackend for SqliteBackend {
         peak_kps: u64,
         peak_cps: u64,
     ) -> Result<(), String> {
-        let summary = self.summary_table();
-        let sql = format!(
-            "INSERT INTO {} (date, peak_kps, peak_cps) VALUES (?1, ?2, ?3) \
-             ON CONFLICT(date) DO UPDATE SET \
-             peak_kps = MAX(peak_kps, excluded.peak_kps), \
-             peak_cps = MAX(peak_cps, excluded.peak_cps)",
-            summary
-        );
-        // Bind the peaks as integers directly: the old `to_string()` path
-        // allocated two Strings per flush and forced SQLite to re-parse them.
-        let kps = i64::try_from(peak_kps).unwrap_or(i64::MAX);
-        let cps = i64::try_from(peak_cps).unwrap_or(i64::MAX);
-        self.conn
-            .execute(&sql, rusqlite::params![date_str, kps, cps])
-            .map_err(|e| format!("upsert daily summary: {e}"))?;
-        Ok(())
+        self.write_daily_summary(&self.conn, date_str, (peak_kps, peak_cps))
     }
 
     fn get_daily_summary(&self, date_str: &str) -> Result<Option<(u64, u64)>, String> {
@@ -775,38 +880,11 @@ impl DatabaseBackend for SqliteBackend {
         date_str: &str,
         app_stats: &HashMap<String, (u64, u64)>,
     ) -> Result<(), String> {
-        let app_table = self.app_stats_table();
-        if app_stats.is_empty() {
-            let delete_sql = format!("DELETE FROM {} WHERE date = ?1", app_table);
-            self.conn
-                .execute(&delete_sql, [date_str])
-                .map_err(|e| format!("delete empty app stats: {e}"))?;
-            return Ok(());
-        }
         let tx = self
             .conn
             .unchecked_transaction()
             .map_err(|e| format!("begin app tx: {e}"))?;
-        let delete_sql = format!("DELETE FROM {} WHERE date = ?1", app_table);
-        tx.execute(&delete_sql, [date_str])
-            .map_err(|e| format!("delete app stats: {e}"))?;
-        let upsert_sql = format!(
-            "INSERT OR REPLACE INTO {} (date, app, keys, clicks) VALUES (?1, ?2, ?3, ?4)",
-            app_table
-        );
-        {
-            let mut stmt = tx
-                .prepare_cached(&upsert_sql)
-                .map_err(|e| format!("prepare app upsert: {e}"))?;
-            for (app, &(keys, clicks)) in app_stats {
-                // Bind integers directly instead of allocating two Strings per
-                // app per flush (and making SQLite re-parse them).
-                let k = i64::try_from(keys).unwrap_or(i64::MAX);
-                let c = i64::try_from(clicks).unwrap_or(i64::MAX);
-                stmt.execute(rusqlite::params![date_str, app, k, c])
-                    .map_err(|e| format!("upsert app stat: {e}"))?;
-            }
-        }
+        self.write_daily_apps(&tx, date_str, app_stats)?;
         tx.commit().map_err(|e| format!("commit app: {e}"))?;
         Ok(())
     }
@@ -1046,7 +1124,10 @@ impl DatabaseBackend for SqliteBackend {
                 for (date, data_value) in obj {
                     let data: HashMap<String, u64> = serde_json::from_value(data_value.clone())
                         .map_err(|e| format!("Invalid counts for '{}': {}", date, e))?;
-                    if data.values().any(|count| validate_import_count(*count).is_err()) {
+                    if data
+                        .values()
+                        .any(|count| validate_import_count(*count).is_err())
+                    {
                         return Err(format!(
                             "Invalid counts for '{}': values must not exceed {}",
                             date,
@@ -1067,7 +1148,10 @@ impl DatabaseBackend for SqliteBackend {
                     let date = item["date"].as_str().map(String::from);
                     let key = item["key"].as_str().map(String::from);
                     let raw_count = item["count"].as_u64().ok_or_else(|| {
-                        format!("Invalid count for '{:?}': expected a non-negative integer", key)
+                        format!(
+                            "Invalid count for '{:?}': expected a non-negative integer",
+                            key
+                        )
                     })?;
                     let count = validate_import_count(raw_count)?;
                     if let (Some(date), Some(key)) = (date, key) {
@@ -1220,12 +1304,20 @@ impl DatabaseBackend for SqliteBackend {
             .unchecked_transaction()
             .map_err(|e| format!("clear fallback transaction: {e}"))?;
         let mut tables = Vec::new();
-        for table in [self.table_name.clone(), self.summary_table(), self.app_stats_table()] {
+        for table in [
+            self.table_name.clone(),
+            self.summary_table(),
+            self.app_stats_table(),
+        ] {
             let exists: bool = {
                 let mut stmt = tx
-                    .prepare_cached("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1")
+                    .prepare_cached(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    )
                     .map_err(|e| format!("clear fallback schema check: {e}"))?;
-                stmt.query_row([&table], |r| r.get::<_, i64>(0)).unwrap_or(0) > 0
+                stmt.query_row([&table], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0)
+                    > 0
             };
             if exists {
                 tables.push(table);
@@ -1236,7 +1328,8 @@ impl DatabaseBackend for SqliteBackend {
             tx.execute(&sql, [])
                 .map_err(|e| format!("clear fallback {}: {e}", table))?;
         }
-        tx.commit().map_err(|e| format!("clear fallback commit: {e}"))
+        tx.commit()
+            .map_err(|e| format!("clear fallback commit: {e}"))
     }
 }
 
@@ -1251,6 +1344,200 @@ mod tests {
             table: "daily_stats".to_string(),
             backup: None,
         }
+    }
+
+    #[test]
+    fn day_snapshot_skips_unchanged_rows_and_preserves_peaks() {
+        let backend = SqliteBackend::new(&test_cfg(":memory:"));
+        let date = "2026-12-14";
+        let counts = HashMap::from([("a".into(), 10)]);
+        let mut apps = HashMap::from([
+            ("editor.exe".into(), (8, 0)),
+            ("browser.exe".into(), (2, 1)),
+        ]);
+        backend
+            .upsert_day_snapshot(date, &counts, (3, 2), &apps)
+            .unwrap();
+        let saved = backend.conn.total_changes();
+        backend
+            .upsert_day_snapshot(date, &counts, (3, 2), &apps)
+            .unwrap();
+        assert_eq!(
+            backend.conn.total_changes(),
+            saved,
+            "an identical snapshot must perform no row writes"
+        );
+        backend
+            .upsert_day_snapshot(date, &counts, (1, 0), &apps)
+            .unwrap();
+        assert_eq!(
+            backend.conn.total_changes(),
+            saved,
+            "smaller peaks must neither decrease nor rewrite the saved peaks"
+        );
+        assert_eq!(backend.get_daily_summary(date).unwrap(), Some((3, 2)));
+
+        apps.insert("editor.exe".into(), (9, 0));
+        backend
+            .upsert_day_snapshot(date, &counts, (3, 2), &apps)
+            .unwrap();
+        assert_eq!(
+            backend.conn.total_changes() - saved,
+            1,
+            "only the changed app row should be written"
+        );
+        assert_eq!(backend.get_daily_app_stats_range(date, date).unwrap(), apps);
+    }
+
+    #[test]
+    fn day_snapshot_replaces_omitted_keys_and_removed_apps() {
+        let backend = SqliteBackend::new(&test_cfg(":memory:"));
+        let date = "2026-12-14";
+        let original = HashMap::from([("a".into(), 10), ("b".into(), 8), ("unknown_42".into(), 5)]);
+        let apps = HashMap::from([
+            ("editor.exe".into(), (10, 0)),
+            ("removed.exe".into(), (8, 0)),
+        ]);
+        backend
+            .upsert_day_snapshot(date, &original, (3, 0), &apps)
+            .unwrap();
+        let replacement = HashMap::from([("a".into(), 4)]);
+        let remaining = HashMap::from([("editor.exe".into(), (4, 0))]);
+        backend
+            .upsert_day_snapshot(date, &replacement, (3, 0), &remaining)
+            .unwrap();
+        assert_eq!(backend.get_stats_for_day(date).unwrap(), replacement);
+        assert_eq!(
+            backend.get_daily_app_stats_range(date, date).unwrap(),
+            remaining
+        );
+        let saved = backend.conn.total_changes();
+        backend
+            .upsert_day_snapshot(date, &replacement, (3, 0), &remaining)
+            .unwrap();
+        assert_eq!(backend.conn.total_changes(), saved);
+
+        backend
+            .upsert_day_snapshot(date, &HashMap::new(), (3, 0), &HashMap::new())
+            .unwrap();
+        assert!(backend.get_stats_for_day(date).unwrap().is_empty());
+        assert!(backend
+            .get_daily_app_stats_range(date, date)
+            .unwrap()
+            .is_empty());
+        assert!(!backend.get_dates().unwrap().iter().any(|d| d == date));
+    }
+
+    #[test]
+    fn day_snapshot_failure_rolls_back_all_tables_and_retry_is_absolute() {
+        let backend = SqliteBackend::new(&test_cfg(":memory:"));
+        let date = "2026-12-14";
+        let original = HashMap::from([("a".into(), 2)]);
+        let original_apps = HashMap::from([("old.exe".into(), (2, 0))]);
+        backend
+            .upsert_day_snapshot(date, &original, (2, 0), &original_apps)
+            .unwrap();
+        backend.conn.execute_batch(
+            "CREATE TRIGGER reject_app_snapshot BEFORE INSERT ON daily_stats_app \
+             WHEN NEW.app = 'fail.exe' BEGIN SELECT RAISE(ABORT, 'injected app save failure'); END;"
+        ).unwrap();
+        let updated = HashMap::from([("a".into(), 5)]);
+        let updated_apps = HashMap::from([("fail.exe".into(), (5, 1))]);
+        assert!(backend
+            .upsert_day_snapshot(date, &updated, (5, 1), &updated_apps)
+            .is_err());
+        assert_eq!(backend.get_stats_for_day(date).unwrap(), original);
+        assert_eq!(backend.get_daily_summary(date).unwrap(), Some((2, 0)));
+        assert_eq!(
+            backend.get_daily_app_stats_range(date, date).unwrap(),
+            original_apps
+        );
+        assert!(
+            backend.conn.is_autocommit(),
+            "the failed snapshot must release its transaction"
+        );
+
+        backend
+            .conn
+            .execute_batch("DROP TRIGGER reject_app_snapshot")
+            .unwrap();
+        backend
+            .upsert_day_snapshot(date, &updated, (5, 1), &updated_apps)
+            .unwrap();
+        assert_eq!(backend.get_stats_for_day(date).unwrap(), updated);
+        assert_eq!(backend.get_daily_summary(date).unwrap(), Some((5, 1)));
+        assert_eq!(
+            backend.get_daily_app_stats_range(date, date).unwrap(),
+            updated_apps
+        );
+        let saved = backend.conn.total_changes();
+        backend
+            .upsert_day_snapshot(date, &updated, (5, 1), &updated_apps)
+            .unwrap();
+        assert_eq!(backend.conn.total_changes(), saved);
+    }
+
+    #[test]
+    fn day_snapshot_works_with_existing_nullable_wide_schema() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "flowdesk-snapshot-wide-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("existing.sqlite");
+        let b_column = label_to_column("b").unwrap();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE daily_stats (date TEXT PRIMARY KEY, c41 INTEGER, {b_column} INTEGER DEFAULT 0); \
+             INSERT INTO daily_stats VALUES ('2026-12-14', NULL, 7); \
+             INSERT INTO daily_stats VALUES ('2026-12-13', 9, 1);"
+        )).unwrap();
+        drop(conn);
+        let backend = SqliteBackend::new(&test_cfg(path.to_str().unwrap()));
+        let date = "2026-12-14";
+        let counts = HashMap::from([("a".into(), 3), ("unknown_42".into(), 2)]);
+        backend
+            .upsert_day_snapshot(date, &counts, (2, 0), &HashMap::new())
+            .unwrap();
+        assert_eq!(backend.get_stats_for_day(date).unwrap(), counts);
+        assert_eq!(
+            backend.get_stats_for_day("2026-12-13").unwrap(),
+            HashMap::from([("a".into(), 9), ("b".into(), 1)])
+        );
+        let saved = backend.conn.total_changes();
+        backend
+            .upsert_day_snapshot(date, &counts, (2, 0), &HashMap::new())
+            .unwrap();
+        assert_eq!(backend.conn.total_changes(), saved);
+        drop(backend);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn day_snapshot_supports_more_than_a_thousand_known_columns() {
+        let backend = SqliteBackend::new(&test_cfg(":memory:"));
+        let definitions = (111..1116)
+            .map(|n| format!("c{n} INTEGER NOT NULL DEFAULT 0"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        backend.conn.execute_batch(&format!(
+            "DROP TABLE daily_stats; CREATE TABLE daily_stats (date TEXT PRIMARY KEY, {definitions});"
+        )).unwrap();
+        backend.load_known_columns();
+        let counts = HashMap::from([("unknown_0".into(), 3)]);
+        backend
+            .upsert_day_snapshot("2026-12-14", &counts, (0, 0), &HashMap::new())
+            .unwrap();
+        assert_eq!(backend.get_stats_for_day("2026-12-14").unwrap(), counts);
+        let saved = backend.conn.total_changes();
+        backend
+            .upsert_day_snapshot("2026-12-14", &counts, (0, 0), &HashMap::new())
+            .unwrap();
+        assert_eq!(backend.conn.total_changes(), saved);
     }
 
     #[test]
@@ -1277,11 +1564,21 @@ mod tests {
             .unwrap()
             .filter_map(|r| r.ok())
             .collect();
-        assert!(cols.iter().any(|c| c.eq_ignore_ascii_case("data")), "legacy data column must be preserved");
+        assert!(
+            cols.iter().any(|c| c.eq_ignore_ascii_case("data")),
+            "legacy data column must be preserved"
+        );
         let blob: String = conn
-            .query_row("SELECT data FROM daily_stats WHERE date='2024-01-01'", [], |r| r.get(0))
+            .query_row(
+                "SELECT data FROM daily_stats WHERE date='2024-01-01'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert_eq!(blob, "legacy-blob-data", "legacy history must remain intact");
+        assert_eq!(
+            blob, "legacy-blob-data",
+            "legacy history must remain intact"
+        );
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1299,7 +1596,9 @@ mod tests {
             "{{\"records\":[{{\"date\":\"2024-01-01\",\"key\":\"a\",\"count\":{}}}]}}",
             i64::MAX as u64 + 1
         );
-        assert!(backend.import_from_json(&flat, ImportMode::Overwrite).is_err());
+        assert!(backend
+            .import_from_json(&flat, ImportMode::Overwrite)
+            .is_err());
         assert!(backend.get_stats_for_day("2024-01-01").unwrap().is_empty());
     }
 
@@ -1326,10 +1625,7 @@ mod tests {
             "{err}"
         );
         assert_eq!(
-            backend
-                .get_stats_for_day("2024-01-01")
-                .unwrap()
-                .get("a"),
+            backend.get_stats_for_day("2024-01-01").unwrap().get("a"),
             Some(&(i64::MAX as u64 - 1))
         );
     }

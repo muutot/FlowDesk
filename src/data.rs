@@ -5,10 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, TimeZone};
 
-use crate::{
-    database::Database,
-    tinfo,
-};
+use crate::{database::Database, tinfo};
 
 /// Which input class an event belongs to — drives the peak-rate accounting.
 /// `Keyboard` feeds KPS (keys per second), `MouseClick` feeds CPS (clicks
@@ -42,14 +39,13 @@ impl FlushBatch {
         // partial failure replays the same snapshot without double-counting.
         // A delta-based merge would need a persisted flush generation to stay
         // idempotent, so we keep replace semantics and optimize the write
-        // itself in the SQLite backend (params_from_iter, no Box<dyn ToSql>).
+        // itself in the SQLite backend, committing the day's counts, peaks
+        // and app attribution together and skipping unchanged row values.
         for d in self.days.iter().chain(std::iter::once(&self.current)) {
             if d.counts.is_empty() {
                 continue;
             }
-            db.upsert_day_stats(&d.date, &d.counts)?;
-            db.upsert_daily_summary(&d.date, d.peaks.0, d.peaks.1)?;
-            db.upsert_daily_app_stats(&d.date, &d.apps)?;
+            db.upsert_day_snapshot(&d.date, &d.counts, d.peaks, &d.apps)?;
         }
         Ok(())
     }
@@ -441,7 +437,6 @@ impl MonitorData {
         }
         total
     }
-
 }
 
 #[cfg(test)]
