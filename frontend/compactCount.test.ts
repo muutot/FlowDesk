@@ -94,7 +94,12 @@ describe("悬浮键位计数缩写", () => {
   });
   it("只有显式开启的悬浮键盘缩写，完整提示仍保留真实数值", () => {
     const props = {
-      counts: { a: 12345, m_left: 1000000 },
+      counts: {
+        a: 12345,
+        m_left: 1000000,
+        m_x2: 2,
+        m_x1: 15,
+      },
       mainOnly: true,
       hideFunctionRow: true,
       showMouseButtons: true,
@@ -106,6 +111,12 @@ describe("悬浮键位计数缩写", () => {
     expect(floating).toMatch(/<b\b[^>]*>1M<\/b>/);
     expect(floating).toContain("A · 12,345 次");
     expect(floating).toContain("左键 · 1,000,000 次");
+    // Compact labels must match the full side-key names; the old 侧1/侧2
+    // labels inverted the front/back naming used by the mouse zones.
+    expect(floating).toContain(">左前</span>");
+    expect(floating).toContain(">左后</span>");
+    expect(floating).not.toContain("侧1");
+    expect(floating).not.toContain("侧2");
     const full = renderToStaticMarkup(createElement(KeyboardMap, props));
     expect(full).toMatch(/<small\b[^>]*>12,345<\/small>/);
     expect(full).toMatch(/<b\b[^>]*>1,000,000<\/b>/);
