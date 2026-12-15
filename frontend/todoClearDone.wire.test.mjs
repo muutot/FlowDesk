@@ -1,0 +1,56 @@
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+
+const read = (name) =>
+  fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
+const service = read("service.ts");
+const page = read("TodoPage.tsx");
+const app = read("App.tsx");
+const main = read("../src-tauri/src/main.rs");
+
+describe("清空已完成前确认并保存快照", () => {
+  it("桌面命令保持原清空动作不变，另注册快照版本", () => {
+    expect(main).toContain("fn clear_done_todos(");
+    expect(main).toContain("state.clear_done()");
+    expect(main).toContain("fn clear_done_todos_with_snapshot(");
+    expect(main).toContain("state.clear_done_with_snapshot()");
+    expect(main).toContain("clear_done_todos,");
+    expect(main).toContain("clear_done_todos_with_snapshot,");
+  });
+
+  it("service 保留原动作并新增桌面专用快照包装", () => {
+    expect(service).toContain("export async function clearDoneTodos()");
+    expect(service).toContain('invoke<number>("clear_done_todos")');
+    expect(service).toContain(
+      "export async function clearDoneTodosWithSnapshot()",
+    );
+    expect(service).toContain(
+      'invoke<number>("clear_done_todos_with_snapshot")',
+    );
+    expect(service).toContain("if (!desktop) return 0;");
+  });
+
+  it("确认弹窗显示完整已完成行数与快照说明后调用快照动作", () => {
+    expect(page).toContain("setClearDoneOpen(true)");
+    expect(page).toContain(
+      "const doneRowCount = items.filter((item) => item.done).length;",
+    );
+    expect(page).toContain(
+      "将删除 ${doneRowCount} 条已完成的待办（含已完成父项和子项）",
+    );
+    expect(page).toContain("清空已完成？");
+    expect(page).toContain("删除前会在本机保存一份快照");
+    expect(page).toContain("确认清空");
+    expect(page).toContain("service.clearDoneTodosWithSnapshot()");
+    expect(page).not.toContain(
+      "onClick={() => void run(() => service.clearDoneTodos())}",
+    );
+  });
+
+  it("设置页说明同一份快照覆盖导入与清空，恢复入口不变", () => {
+    expect(app).toContain('setModal("todos-restore")');
+    expect(app).toContain("恢复清单快照");
+    expect(app).toContain("导入或“清空已完成”前会保存同一份本地快照");
+    expect(app).toContain("恢复待办清单快照？");
+  });
+});

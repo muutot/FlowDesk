@@ -15,7 +15,7 @@ describe("清单快捷键接线", () => {
     );
     expect(page).toContain("e.defaultPrevented");
     expect(page).toContain(
-      "detail || deleteId || filterEditorOpen || reviewOpen",
+      "detail || deleteId || clearDoneOpen || filterEditorOpen || reviewOpen",
     );
   });
 

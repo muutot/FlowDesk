@@ -42,7 +42,7 @@ describe("待办导入安全接线", () => {
     expect(app).toContain("todoImportDraft.preview.top_level");
     expect(app).toContain("todoImportDraft.preview.children");
     expect(app).toContain("todoImportDraft.preview.total");
-    expect(app).toContain("恢复导入前快照");
+    expect(app).toContain("恢复清单快照");
     expect(app).toContain("导入前会自动保存一份本地快照");
   });
 

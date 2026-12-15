@@ -309,10 +309,10 @@ impl TodoStore {
     /// failure leaves both the live list and the current file untouched.
     pub fn import_json_with_snapshot(&self, text: &str) -> Result<usize, String> {
         let mut items = validated_items(text)?;
-        self.write_import_snapshot()?;
         sort_items(&mut items);
         let count = items.len();
         let mut current = self.items.lock();
+        self.write_snapshot_locked(&current)?;
         self.commit(&mut current, items)?;
         Ok(count)
     }
@@ -566,21 +566,27 @@ impl TodoStore {
 
     pub fn clear_done(&self) -> Result<u32, String> {
         let mut items = self.items.lock();
-        let next: Vec<TodoItem> = items
-            .iter()
-            .filter(|item| {
-                // Keep an unfinished parent even when one of its children is
-                // done: the child row goes, the parent stays trackable.
-                !item.done
-            })
-            .cloned()
-            .collect();
-        let removed = (items.len() - next.len()) as u32;
-        if removed == 0 {
+        let (count, next) = Self::retain_undone(&items);
+        if count == 0 {
             return Ok(0);
         }
         self.commit(&mut items, next)?;
-        Ok(removed)
+        Ok(count)
+    }
+
+    /// Clear finished todos after writing a recovery point beside todos.json.
+    /// The list lock covers the count, snapshot and commit, and a snapshot
+    /// failure aborts before anything is cleared. The snapshot is one-shot: a
+    /// later import or clear overwrites it.
+    pub fn clear_done_with_snapshot(&self) -> Result<u32, String> {
+        let mut items = self.items.lock();
+        let (count, next) = Self::retain_undone(&items);
+        if count == 0 {
+            return Ok(0);
+        }
+        self.write_snapshot_locked(&items)?;
+        self.commit(&mut items, next)?;
+        Ok(count)
     }
 
     pub fn add_progress(&self, id: &str, text: &str) -> Result<TodoItem, String> {
@@ -681,6 +687,16 @@ impl TodoStore {
         Ok(children)
     }
 
+    /// Split the list into finished rows and the rows that remain. A finished
+    /// child under an unfinished parent is removed on its own. Both clear
+    /// methods use this count so the returned number always matches the commit.
+    fn retain_undone(items: &[TodoItem]) -> (u32, Vec<TodoItem>) {
+        // Keep an unfinished parent even when one of its children is done: the
+        // child row goes, the parent stays trackable.
+        let next: Vec<TodoItem> = items.iter().filter(|item| !item.done).cloned().collect();
+        ((items.len() - next.len()) as u32, next)
+    }
+
     /// Persist `next`, then make it visible and wake anything waiting on the
     /// list. The order matters: a subscriber that wakes must find the new list,
     /// and the file must never be ahead of what a failed write left in memory.
@@ -704,13 +720,12 @@ impl TodoStore {
         Ok(())
     }
 
-    /// Capture the current list exactly as it is on disk before an import
-    /// replaces it. A missing file still gets a canonical empty-list snapshot.
-    /// Written under the list lock via a distinct temp name and an atomic
-    /// rename; any failure aborts the import before it commits.
-    fn write_import_snapshot(&self) -> Result<(), String> {
-        let guard = self.items.lock();
-        let current: &[TodoItem] = &guard;
+    /// Capture the current list exactly as it is on disk before an import or
+    /// clear replaces it. A missing file still gets a canonical empty-list
+    /// snapshot. The caller must hold the list lock; the snapshot is written to
+    /// a distinct temp name and atomically renamed, so a failure aborts the
+    /// mutation before it commits.
+    fn write_snapshot_locked(&self, current: &[TodoItem]) -> Result<(), String> {
         let text = match fs::read(&self.file) {
             Ok(raw) => raw,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -1709,6 +1724,84 @@ mod tests {
         let left = s.list();
         assert_eq!(left.len(), 2, "未完成的父项与其未完成子项必须留下");
         assert!(left.iter().any(|i| i.id == keep.id && !i.done));
+    }
+
+    #[test]
+    fn clear_done_with_snapshot_counts_done_children_too() {
+        let dir = TempDir::new("clear-snapshot-count");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let done_child = child(&s, &parent, "已完成子项");
+        child(&s, &parent, "未完成子项");
+        s.set_done(&done_child.id, true).unwrap();
+        assert_eq!(s.clear_done_with_snapshot().unwrap(), 1);
+        let left = s.list();
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().any(|i| i.id == parent.id && !i.done));
+        assert!(left.iter().all(|i| i.id != done_child.id));
+    }
+
+    #[test]
+    fn clear_done_with_snapshot_is_a_noop_when_nothing_is_done() {
+        let dir = TempDir::new("clear-snapshot-zero");
+        let s = store(&dir);
+        s.create(input("未完成")).unwrap();
+        let live_before = fs::read(dir.file()).unwrap();
+        let rx = s.subscribe();
+        let snapshot = dir.0.join("todos.json.import-snapshot");
+        let tmp = dir.0.join("todos.json.import-snapshot.tmp");
+
+        assert_eq!(s.clear_done_with_snapshot().unwrap(), 0);
+        assert!(!snapshot.exists());
+        assert!(!tmp.exists());
+        assert_eq!(fs::read(dir.file()).unwrap(), live_before);
+        assert!(!rx.has_changed().unwrap());
+    }
+
+    #[test]
+    fn clear_done_snapshot_is_exact_and_restore_is_idempotent() {
+        let dir = TempDir::new("clear-snapshot-restore");
+        let s = store(&dir);
+        let keep = s.create(input("未完成")).unwrap();
+        let done = s.create(input("已完成")).unwrap();
+        s.set_done(&done.id, true).unwrap();
+        let before = s.list();
+        let before_bytes = fs::read(dir.file()).unwrap();
+        let snapshot = dir.0.join("todos.json.import-snapshot");
+
+        assert_eq!(s.clear_done_with_snapshot().unwrap(), 1);
+        assert_eq!(fs::read(&snapshot).unwrap(), before_bytes);
+        assert_eq!(s.list().len(), 1);
+        assert!(s.list().iter().all(|i| i.id != done.id));
+
+        assert_eq!(s.restore_todos_snapshot().unwrap(), 2);
+        assert_eq!(s.list(), before);
+        let restored_bytes = fs::read(dir.file()).unwrap();
+        assert_eq!(fs::read(&snapshot).unwrap(), restored_bytes);
+        assert_eq!(s.restore_todos_snapshot().unwrap(), 2);
+        assert_eq!(s.list(), before);
+        assert_eq!(fs::read(dir.file()).unwrap(), restored_bytes);
+        assert!(s.list().iter().any(|i| i.id == keep.id));
+    }
+
+    #[test]
+    fn clear_done_snapshot_failure_aborts_the_clear() {
+        let dir = TempDir::new("clear-snapshot-failure");
+        let s = store(&dir);
+        s.create(input("未完成")).unwrap();
+        let done = s.create(input("已完成")).unwrap();
+        s.set_done(&done.id, true).unwrap();
+        let before = s.list();
+        let before_bytes = fs::read(dir.file()).unwrap();
+        let rx = s.subscribe();
+        // A directory at the snapshot destination makes the atomic rename fail
+        // on every platform without relying on permissions or ACL tricks.
+        fs::create_dir(dir.0.join("todos.json.import-snapshot")).unwrap();
+
+        assert!(s.clear_done_with_snapshot().is_err());
+        assert_eq!(s.list(), before);
+        assert_eq!(fs::read(dir.file()).unwrap(), before_bytes);
+        assert!(!rx.has_changed().unwrap());
     }
 
     #[test]

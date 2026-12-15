@@ -415,7 +415,9 @@ describe("清单页键盘快捷键", () => {
       "input, textarea, select, dialog, [role='dialog'], [contenteditable]",
     );
     expect(page).toContain("e.defaultPrevented");
-    expect(page).toContain("detail || deleteId || filterEditorOpen");
+    expect(page).toContain(
+      "detail || deleteId || clearDoneOpen || filterEditorOpen",
+    );
   });
 
   it("A 新增、/ 搜索、J/K 切换、0 清除筛选", () => {

@@ -76,11 +76,15 @@ import {
 function TodoDeleteDialog({
   title,
   message,
+  note,
+  confirmLabel = "确认删除",
   onCancel,
   onConfirm,
 }: {
   title: string;
   message: string;
+  note?: string;
+  confirmLabel?: string;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -114,12 +118,17 @@ function TodoDeleteDialog({
         </button>
       </div>
       <p className="todo-delete-warning">{message}</p>
+      {note && (
+        <p className="todo-filter-note" data-testid="todo-clear-snapshot-note">
+          {note}
+        </p>
+      )}
       <div className="todo-delete-actions">
         <button type="button" className="secondary-button" onClick={onCancel}>
           取消
         </button>
         <button type="button" className="danger-button" onClick={onConfirm}>
-          确认删除
+          {confirmLabel}
         </button>
       </div>
     </dialog>
@@ -156,6 +165,7 @@ export default function TodoPage() {
   const [editDraft, setEditDraft] = useState("");
   const [detailId, setDetailId] = useState<string | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [clearDoneOpen, setClearDoneOpen] = useState(false);
   const [smartView, setSmartView] = useState<
     "all" | "today" | "important" | "planned" | "completed"
   >("all");
@@ -710,7 +720,8 @@ export default function TodoPage() {
           ))
       )
         return;
-      if (detail || deleteId || filterEditorOpen || reviewOpen) return;
+      if (detail || deleteId || clearDoneOpen || filterEditorOpen || reviewOpen)
+        return;
       if (e.key === "a" || e.key === "A") {
         e.preventDefault();
         listTabShortcut("add");
@@ -734,7 +745,33 @@ export default function TodoPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [detail, deleteId, filterEditorOpen, reviewOpen, listTabShortcut]);
+  }, [
+    detail,
+    deleteId,
+    clearDoneOpen,
+    filterEditorOpen,
+    reviewOpen,
+    listTabShortcut,
+  ]);
+
+  const doneRowCount = items.filter((item) => item.done).length;
+  const clearDoneDialog = clearDoneOpen && (
+    <TodoDeleteDialog
+      title="清空已完成？"
+      message={`将删除 ${doneRowCount} 条已完成的待办（含已完成父项和子项）。`}
+      note={
+        service.desktop
+          ? "删除前会在本机保存一份快照；之后可在设置 → 备份 → 恢复清单快照中恢复。"
+          : "浏览器演示没有本地快照文件，也不会写入本地数据。"
+      }
+      confirmLabel="确认清空"
+      onCancel={() => setClearDoneOpen(false)}
+      onConfirm={() => {
+        setClearDoneOpen(false);
+        void run(() => service.clearDoneTodosWithSnapshot());
+      }}
+    />
+  );
 
   return (
     <>
@@ -1052,7 +1089,10 @@ export default function TodoPage() {
                       type="button"
                       className="text-button"
                       disabled={busy}
-                      onClick={() => void run(() => service.clearDoneTodos())}
+                      onClick={() => {
+                        if (groups.done.length === 0) return;
+                        setClearDoneOpen(true);
+                      }}
                     >
                       <Trash2 size={13} />
                       清空已完成
@@ -1447,6 +1487,7 @@ export default function TodoPage() {
             </div>
           )}
 
+          {clearDoneDialog}
           {deleteId && (
             <TodoDeleteDialog
               title="删除待办？"

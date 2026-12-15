@@ -735,6 +735,13 @@ export async function clearDoneTodos(): Promise<number> {
   if (!desktop) return 0;
   return invoke<number>("clear_done_todos");
 }
+/** Clear finished todos after saving the recovery snapshot used by imports.
+ *  Returns how many rows were removed, including finished children. Browser
+ *  demo has no snapshot file, so this desktop-only action does nothing. */
+export async function clearDoneTodosWithSnapshot(): Promise<number> {
+  if (!desktop) return 0;
+  return invoke<number>("clear_done_todos_with_snapshot");
+}
 /** Persist the complete child order for one parent. */
 export async function reorderTodoChildren(
   parentId: string,

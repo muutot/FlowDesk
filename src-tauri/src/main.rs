@@ -342,6 +342,14 @@ fn delete_todo(state: tauri::State<'_, Arc<TodoStore>>, id: String) -> Result<u3
 fn clear_done_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, String> {
     state.clear_done()
 }
+/// Clear finished todos after writing the same recovery snapshot used before
+/// imports. A snapshot failure aborts the clear in the core layer.
+#[tauri::command]
+fn clear_done_todos_with_snapshot(
+    state: tauri::State<'_, Arc<TodoStore>>,
+) -> Result<u32, String> {
+    state.clear_done_with_snapshot()
+}
 #[tauri::command]
 fn reorder_todo_children(
     state: tauri::State<'_, Arc<TodoStore>>,
@@ -1034,6 +1042,7 @@ fn main() {
             set_todo_done,
             delete_todo,
             clear_done_todos,
+            clear_done_todos_with_snapshot,
             reorder_todo_children,
         export_todos,
         import_todos,

@@ -1515,7 +1515,7 @@ export default function App() {
                         </h3>
                         <p className="backup-card-copy">
                           Markdown 按时间范围导出为可读清单；JSON
-                          导出完整待办数据，导入前先预览条数，确认后整体替换。桌面端导入会自动保存导入前快照，可随时恢复。
+                          导出完整待办数据，导入前先预览条数，确认后整体替换。桌面端导入或“清空已完成”前会保存同一份本地快照，可用“恢复清单快照”撤销最后一次操作。
                         </p>
                         <div className="backup-card-actions">
                           <button
@@ -1560,7 +1560,7 @@ export default function App() {
                             onClick={() => setModal("todos-restore")}
                           >
                             <RefreshCw size={15} />
-                            恢复导入前快照
+                            恢复清单快照
                           </button>
                         </div>
                       </div>
@@ -2571,7 +2571,7 @@ export default function App() {
             {todoImportDraft.preview.total} 条
           </p>
           <Note>
-            导入会用文件内容整体替换当前清单。导入前会自动保存一份本地快照；如果结果不对，可以用“恢复导入前快照”撤销。浏览器演示只预览数量，不会写入本地数据。
+            导入会用文件内容整体替换当前清单。导入前会自动保存一份本地快照；如果结果不对，可以用“恢复清单快照”撤销。浏览器演示只预览数量，不会写入本地数据。
           </Note>
           <div className="button-row">
             <button className="secondary-button" onClick={() => setModal(null)}>
@@ -2595,9 +2595,9 @@ export default function App() {
         </Dialog>
       )}
       {modal === "todos-restore" && (
-        <Dialog title="恢复导入前快照？" onClose={() => setModal(null)}>
+        <Dialog title="恢复待办清单快照？" onClose={() => setModal(null)}>
           <Note>
-            这会用上一次导入前的待办清单覆盖当前清单。如果导入后又添加了待办，先导出一份当前清单再继续。
+            这会用上一次导入或“清空已完成”前的待办清单覆盖当前清单。快照只有一份，之后的操作会覆盖它；如果那之后又添加了待办，先导出一份当前清单再继续。
           </Note>
           <div className="button-row">
             <button className="secondary-button" onClick={() => setModal(null)}>
@@ -2610,7 +2610,7 @@ export default function App() {
                 void act(async () => {
                   await service.restoreTodosSnapshot();
                   setModal(null);
-                }, "已恢复导入前快照")
+                }, "已恢复待办清单快照")
               }
             >
               确认恢复
