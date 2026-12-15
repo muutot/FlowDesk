@@ -101,6 +101,11 @@ export const PRIORITIES: { value: number; label: string; tone: string }[] = [
  *  priority only. Medium priority is intentionally not important. */
 export const isImportantTodo = (item: TodoItem): boolean => item.priority >= 3;
 
+/** Only a real top-level task can be selected into a personal day. Children
+ *  are displayed as part of their parent and older orphan rows stay out. */
+export const canJoinMyDay = (item: TodoItem): boolean =>
+  !item.done && item.parent_id === null && Boolean(item.title.trim());
+
 const charCount = (value: string) => [...value].length;
 
 /** Same rules as the Rust validator, so the input can reject before the IPC

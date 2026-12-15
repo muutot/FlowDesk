@@ -6,10 +6,25 @@ import {
   dueState,
   formatDueLabel,
   todoStats,
+  todayKeyOf,
 } from "./todos";
 
+type WorkbenchProps = {
+  items: TodoItem[];
+  onOpen: (item: TodoItem) => void;
+  selectedItems?: TodoItem[];
+  leftoverItems?: TodoItem[];
+  focusIds?: string[];
+  leftoverFrom?: string | null;
+  clockBack?: boolean;
+  onToggleSelect?: (id: string) => void;
+  onToggleFocus?: (id: string) => void;
+  onPromote?: (id: string) => void;
+  onDismiss?: (id: string) => void;
+};
+
 /**
- * The to-do tab's landing view: what is due or overdue, then what is coming up.
+ * The to-do tab's landing view: today's chosen work first, then what is due.
  * Input statistics deliberately stay out of here — the same numbers are the
  * whole point of the 总览 page, and duplicating them pushed the actual todos
  * below the fold.
@@ -17,19 +32,19 @@ import {
 export default function TodoWorkbench({
   items,
   onOpen,
-}: {
-  items: TodoItem[];
-  onOpen: (item: TodoItem) => void;
-}) {
+  selectedItems = [],
+  leftoverItems = [],
+  focusIds = [],
+  leftoverFrom = null,
+  clockBack = false,
+  onToggleSelect,
+  onToggleFocus,
+  onPromote,
+  onDismiss,
+}: WorkbenchProps) {
   const stats = todoStats(items);
   const tree = buildTodoTree(items);
-
-  const today = new Date();
-  const todayKey = [
-    today.getFullYear(),
-    String(today.getMonth() + 1).padStart(2, "0"),
-    String(today.getDate()).padStart(2, "0"),
-  ].join("-");
+  const todayKey = todayKeyOf(new Date());
 
   const dueToday = tree.filter(
     ({ parent }) =>
@@ -37,7 +52,8 @@ export default function TodoWorkbench({
   );
   const upcoming = tree
     .filter(
-      ({ parent }) => !parent.done && parent.due_date && parent.due_date > todayKey,
+      ({ parent }) =>
+        !parent.done && parent.due_date && parent.due_date > todayKey,
     )
     .slice(0, 5);
 
@@ -46,7 +62,10 @@ export default function TodoWorkbench({
     const ratio = childProgress(children);
     return (
       <li key={parent.id} className="todo-row">
-        <div className="todo-body" role="button" tabIndex={0}
+        <div
+          className="todo-body"
+          role="button"
+          tabIndex={0}
           onClick={() => onOpen(parent)}
           onKeyDown={(e) => {
             if (e.key === "Enter" || e.key === " ") {
@@ -58,7 +77,9 @@ export default function TodoWorkbench({
           <b>{parent.title}</b>
           <small>
             {parent.due_date && (
-              <span className={"todo-due " + state}>{formatDueLabel(parent)}</span>
+              <span className={"todo-due " + state}>
+                {formatDueLabel(parent)}
+              </span>
             )}
             {children.length > 0 && (
               <span className="todo-child-count">
@@ -73,9 +94,9 @@ export default function TodoWorkbench({
           </small>
         </div>
         {children.length > 0 && (
-        <span className="todo-mini-bar" aria-hidden="true">
-          <i style={{ width: `${ratio * 100}%` }} />
-        </span>
+          <span className="todo-mini-bar" aria-hidden="true">
+            <i style={{ width: `${ratio * 100}%` }} />
+          </span>
         )}
         {parent.priority > 0 && (
           <span
@@ -86,6 +107,67 @@ export default function TodoWorkbench({
       </li>
     );
   };
+
+  const choiceRow = (item: TodoItem, mode: "selected" | "leftover") => (
+    <li key={item.id} className="todo-row todo-my-day-row">
+      <button
+        type="button"
+        className="todo-body"
+        aria-label={`打开待办：${item.title}`}
+        onClick={() => onOpen(item)}
+      >
+        <b>{item.title}</b>
+        {item.due_date && (
+          <small>
+            <span className={"todo-due " + dueState(item)}>
+              {formatDueLabel(item)}
+            </span>
+          </small>
+        )}
+      </button>
+      <span className="todo-my-day-actions">
+        {mode === "selected" ? (
+          <>
+            <button
+              type="button"
+              aria-pressed={focusIds.includes(item.id)}
+              aria-label={`${focusIds.includes(item.id) ? "取消今日重点" : "设为今日重点"}：${item.title}`}
+              title="最多选三项重点"
+              onClick={() => onToggleFocus?.(item.id)}
+            >
+              重点
+            </button>
+            <button
+              type="button"
+              aria-label={`移出今天：${item.title}`}
+              title="只移除当天选择，不改截止日期"
+              onClick={() => onToggleSelect?.(item.id)}
+            >
+              移出
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              aria-label={`加入今天：${item.title}`}
+              title="加入今天，不改截止日期"
+              onClick={() => onPromote?.(item.id)}
+            >
+              加入今天
+            </button>
+            <button
+              type="button"
+              aria-label={`不再提醒：${item.title}`}
+              onClick={() => onDismiss?.(item.id)}
+            >
+              忽略
+            </button>
+          </>
+        )}
+      </span>
+    </li>
+  );
 
   return (
     <>
@@ -118,6 +200,46 @@ export default function TodoWorkbench({
             <small>条</small>
           </strong>
         </div>
+      </div>
+
+      <div className="todo-my-day-grid">
+        <Panel
+          title="我的今天"
+          eyebrow="MY TODAY"
+          action={<span className="panel-tag">{selectedItems.length} 条</span>}
+        >
+          {selectedItems.length === 0 ? (
+            <p className="todo-hint">从清单或下方到期条目挑选今天要做的事。</p>
+          ) : (
+            <ul className="todo-list">
+              {selectedItems.map((item) => choiceRow(item, "selected"))}
+            </ul>
+          )}
+          {clockBack && (
+            <Note>
+              系统日期早于上次选择日期，已保留原选择；请检查日期设置。
+            </Note>
+          )}
+          <Note>
+            这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。
+          </Note>
+        </Panel>
+        {leftoverItems.length > 0 && (
+          <Panel
+            title="昨日待整理"
+            eyebrow="CARRY OVER"
+            action={
+              <span className="panel-tag">{leftoverItems.length} 条</span>
+            }
+          >
+            {leftoverFrom && (
+              <p className="todo-hint">来自 {leftoverFrom}，需要你重新决定。</p>
+            )}
+            <ul className="todo-list">
+              {leftoverItems.map((item) => choiceRow(item, "leftover"))}
+            </ul>
+          </Panel>
+        )}
       </div>
 
       <div className="todo-due-grid">

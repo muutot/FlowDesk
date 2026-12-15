@@ -4244,6 +4244,21 @@ textarea { font-size: inherit; }
 .todo-overview > div:nth-child(2) strong { color: var(--accent-mint); }
 .todo-overview > div:nth-child(3) strong { color: var(--accent-lavender); }
 .todo-overview > div:nth-child(4) strong { color: var(--accent-peach); }
+.todo-my-day-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+  margin: 12px 0;
+}
+.todo-my-day-grid > :only-child { grid-column: 1 / -1; }
+.todo-my-day-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.todo-my-day-actions button {
+  min-height: 24px; padding: 0 7px; font-size: var(--font-caption); line-height: 1;
+}
+.todo-my-day-actions button[aria-pressed="true"] {
+  border-color: rgb(var(--accent-blue-rgb) / .6); color: var(--accent-blue);
+}
+@media (max-width: 760px) {
+  .todo-my-day-grid { grid-template-columns: minmax(0, 1fr); }
+}
 .todo-compose {
   position: relative; z-index: 2;
   display: flex; align-items: center; gap: 9px;

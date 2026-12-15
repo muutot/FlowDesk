@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   CalendarDays,
+  CalendarPlus,
   Check,
   ChevronDown,
   ChevronRight,
@@ -31,6 +32,18 @@ import {
   quickAddToTodoInput,
   type QuickAddToken,
 } from "./quickAdd";
+import {
+  TODO_MY_DAY_KEY,
+  dismissMyDayLeftover,
+  emptyMyDayState,
+  formatMyDayState,
+  parseMyDayState,
+  promoteMyDayLeftover,
+  reconcileMyDay,
+  toggleMyDayFocus,
+  toggleMyDaySelection,
+  type MyDayState,
+} from "./myDay";
 import {
   TODO_FILTER_CONDITIONS_MAX,
   TODO_FILTER_KEY,
@@ -66,6 +79,7 @@ import {
   isTodoRowDoubleClickTarget,
   parseChildView,
   isImportantTodo,
+  canJoinMyDay,
   splitTodos,
   TODO_CHILD_PREVIEW_LIMITS,
   TODO_CHILD_VIEW_KEY,
@@ -194,6 +208,31 @@ export default function TodoPage() {
   const [filterView, setFilterView] = useState(() =>
     parseFilterView(localStorage.getItem(TODO_FILTER_VIEW_KEY)),
   );
+  const [myDay, setMyDay] = useState<MyDayState>(() =>
+    service.todosDemo
+      ? emptyMyDayState()
+      : (parseMyDayState(localStorage.getItem(TODO_MY_DAY_KEY)) ??
+        emptyMyDayState()),
+  );
+  const myDayView = useMemo(() => reconcileMyDay(myDay, items), [myDay, items]);
+  useEffect(() => {
+    if (myDayView.changed) setMyDay(myDayView.state);
+  }, [myDayView]);
+  const myDayItems = useMemo(() => {
+    const byId = new Map(
+      items.filter(canJoinMyDay).map((item) => [item.id, item]),
+    );
+    return {
+      selected: myDayView.state.selectedIds.flatMap((id) => {
+        const item = byId.get(id);
+        return item ? [item] : [];
+      }),
+      leftovers: myDayView.state.leftoverIds.flatMap((id) => {
+        const item = byId.get(id);
+        return item ? [item] : [];
+      }),
+    };
+  }, [items, myDayView.state]);
   const [filterEditorOpen, setFilterEditorOpen] = useState(false);
   const [filterEditorError, setFilterEditorError] = useState("");
   const [reviewOpen, setReviewOpen] = useState(false);
@@ -241,6 +280,15 @@ export default function TodoPage() {
     setExpandedParents((prev) =>
       prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id],
     );
+  };
+  const storeMyDay = (next: MyDayState) => {
+    setMyDay(next);
+    if (service.todosDemo) return;
+    try {
+      localStorage.setItem(TODO_MY_DAY_KEY, formatMyDayState(next));
+    } catch {
+      // View preferences are optional; storage denial must not block the list.
+    }
   };
   const storeFilters = (next: TodoSavedFilter[]) => {
     setSavedFilters(next);
@@ -429,6 +477,23 @@ export default function TodoPage() {
 
   const rowActions = (item: TodoItem) => (
     <div className="todo-actions">
+      {canJoinMyDay(item) && (
+        <button
+          type="button"
+          aria-label={
+            myDayView.state.selectedIds.includes(item.id)
+              ? `移出今天：${item.title}`
+              : `加入今天：${item.title}`
+          }
+          title="只加入今天，不改截止日期"
+          disabled={busy}
+          onClick={() =>
+            storeMyDay(toggleMyDaySelection(myDayView.state, item.id))
+          }
+        >
+          <CalendarPlus size={13} />
+        </button>
+      )}
       <button
         type="button"
         aria-label="打开详情"
@@ -834,7 +899,27 @@ export default function TodoPage() {
         </div>
       ) : tab === "workbench" ? (
         <>
-          <TodoWorkbench items={items} onOpen={(item) => openDetail(item.id)} />
+          <TodoWorkbench
+            items={items}
+            onOpen={(item) => openDetail(item.id)}
+            selectedItems={myDayItems.selected}
+            leftoverItems={myDayItems.leftovers}
+            focusIds={myDayView.state.focusIds}
+            leftoverFrom={myDayView.state.leftoverFrom}
+            clockBack={myDayView.clockBack}
+            onToggleSelect={(id) =>
+              storeMyDay(toggleMyDaySelection(myDayView.state, id))
+            }
+            onToggleFocus={(id) =>
+              storeMyDay(toggleMyDayFocus(myDayView.state, id))
+            }
+            onPromote={(id) =>
+              storeMyDay(promoteMyDayLeftover(myDayView.state, id))
+            }
+            onDismiss={(id) =>
+              storeMyDay(dismissMyDayLeftover(myDayView.state, id))
+            }
+          />
           <button
             type="button"
             className="primary-button todo-workbench-review"
