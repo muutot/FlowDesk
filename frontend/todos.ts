@@ -134,8 +134,7 @@ export function validateDueTime(time: string): string | null {
 /** `YYYY-MM-DD` that is also a real calendar day (rejects 2026-02-30). */
 export function validateDueDate(date: string): string | null {
   if (!date) return null;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date))
-    return "截止日期格式应为 YYYY-MM-DD";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return "截止日期格式应为 YYYY-MM-DD";
   const [y, m, d] = date.split("-").map(Number);
   const probe = new Date(y, m - 1, d);
   if (
@@ -244,7 +243,8 @@ export function reorderByTargetIndex(
   targetIndex: number,
 ): string[] {
   const from = savedIds.indexOf(draggedId);
-  if (from < 0 || targetIndex < 0 || targetIndex >= savedIds.length) return savedIds;
+  if (from < 0 || targetIndex < 0 || targetIndex >= savedIds.length)
+    return savedIds;
   const next = savedIds.filter((id) => id !== draggedId);
   next.splice(targetIndex, 0, draggedId);
   return next;
@@ -268,9 +268,10 @@ export function parseChildView(raw: string | null): TodoChildView {
     }
     if (mode === "first") {
       const value = (parsed as { limit?: unknown }).limit;
-      const limit = typeof value === "number" && Number.isFinite(value)
-        ? Math.max(1, Math.floor(value))
-        : DEFAULT_CHILD_PREVIEW_LIMIT;
+      const limit =
+        typeof value === "number" && Number.isFinite(value)
+          ? Math.max(1, Math.floor(value))
+          : DEFAULT_CHILD_PREVIEW_LIMIT;
       return { mode, limit };
     }
   } catch {
@@ -368,7 +369,9 @@ export function buildTodoTree(items: TodoItem[]): TodoTree[] {
   }
   return roots.map((parent) => ({
     parent,
-    children: (childrenOf.get(parent.id) ?? []).slice().sort(compareTodoBySavedOrder),
+    children: (childrenOf.get(parent.id) ?? [])
+      .slice()
+      .sort(compareTodoBySavedOrder),
   }));
 }
 
@@ -391,7 +394,10 @@ export type TodoStats = {
   progressToday: number;
 };
 
-export function todoStats(items: TodoItem[], now: Date = new Date()): TodoStats {
+export function todoStats(
+  items: TodoItem[],
+  now: Date = new Date(),
+): TodoStats {
   const today = todayKey(now);
   let active = 0;
   let doneToday = 0;
@@ -441,21 +447,22 @@ export function formatTodoTime(
 }
 
 /** `2026-12-10` → `12-10`; adds the year only when it is not the current one. */
-export function formatDueLabel(
-  item: TodoItem,
-  now: Date = new Date(),
-): string {
+export function formatDueLabel(item: TodoItem, now: Date = new Date()): string {
   if (!item.due_date) return "";
   const [, m, d] = item.due_date.split("-");
   const short = `${m}-${d}`;
   const withTime = item.due_time ? `${short} ${item.due_time}` : short;
   const yearPrefix =
-    item.due_date.slice(0, 4) === String(now.getFullYear()) ? "" : `${item.due_date.slice(0, 4)}-`;
+    item.due_date.slice(0, 4) === String(now.getFullYear())
+      ? ""
+      : `${item.due_date.slice(0, 4)}-`;
   const today = todayKey(now);
-  if (item.due_date === today) return item.due_time ? `今天 ${item.due_time}` : "今天";
+  if (item.due_date === today)
+    return item.due_time ? `今天 ${item.due_time}` : "今天";
   const tomorrow = new Date(now);
   tomorrow.setDate(tomorrow.getDate() + 1);
-  if (item.due_date === todayKey(tomorrow)) return `明天 ${item.due_time ?? ""}`.trim();
+  if (item.due_date === todayKey(tomorrow))
+    return `明天 ${item.due_time ?? ""}`.trim();
   return `${yearPrefix}${withTime}`;
 }
 
@@ -467,12 +474,13 @@ export function childProgress(children: TodoItem[]): number {
 
 // ---- Calendar bucketing ----------------------------------------------------
 
-export type CalendarScale = "day" | "week" | "month";
+export type CalendarScale = "day" | "week" | "month" | "agenda";
 
 export const CALENDAR_SCALES: { value: CalendarScale; label: string }[] = [
   { value: "day", label: "日" },
   { value: "week", label: "周" },
   { value: "month", label: "月" },
+  { value: "agenda", label: "日程" },
 ];
 
 /** Monday-based week start, matching the app's other date math. */
@@ -494,7 +502,8 @@ export function calendarWindow(
   scale: CalendarScale,
   anchor: string,
 ): { start: string; end: string } {
-  if (scale === "day") return { start: anchor, end: anchor };
+  if (scale === "day" || scale === "agenda")
+    return { start: anchor, end: anchor };
   if (scale === "week") {
     const start = weekStart(anchor);
     return { start, end: shiftDay(start, 6) };
@@ -512,7 +521,7 @@ export function shiftAnchor(
   anchor: string,
   step: number,
 ): string {
-  if (scale === "day") return shiftDay(anchor, step);
+  if (scale === "day" || scale === "agenda") return shiftDay(anchor, step);
   if (scale === "week") return shiftDay(anchor, step * 7);
   // Keep the day-of-month so paging months does not silently reset the
   // anchor to the 1st; a day the target month lacks clamps to its last day.
@@ -528,7 +537,7 @@ export function calendarTitle(
   anchor: string,
   now: Date = new Date(),
 ): string {
-  if (scale === "day") {
+  if (scale === "day" || scale === "agenda") {
     const { start } = calendarWindow(scale, anchor);
     return start === todayKey(now)
       ? `今天 · ${start.replaceAll("-", ".")}`
@@ -560,12 +569,35 @@ export function bucketByDay(
   return buckets;
 }
 
+/** Hour rows for the read-only agenda view. `due_time` is a local wall-clock
+ *  value from the backend (HH:MM or legacy HH:MM:SS). Date-only items are not
+ *  assigned a fake hour: they belong to the explicit 未设时间 group. */
+export function bucketByHour(
+  items: TodoItem[],
+  day: string,
+): Map<string, TodoItem[]> {
+  const buckets = new Map<string, TodoItem[]>();
+  for (const item of items) {
+    if (item.due_date !== day) continue;
+    const match = item.due_time?.match(/^(\d{2}):/);
+    const key = match ? `${match[1]}:00` : "全天/未设时间";
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(item);
+    else buckets.set(key, [item]);
+  }
+  return buckets;
+}
+
 /** Every cell of a month grid, Monday-first, padded to whole weeks. */
 export function monthGrid(anchor: string): string[] {
   const { start, end } = calendarWindow("month", anchor);
   const gridStart = weekStart(start);
   const cells: string[] = [];
-  for (let day = gridStart; day <= end || cells.length % 7 !== 0; day = shiftDay(day, 1)) {
+  for (
+    let day = gridStart;
+    day <= end || cells.length % 7 !== 0;
+    day = shiftDay(day, 1)
+  ) {
     cells.push(day);
     if (cells.length > 42) break;
   }
@@ -574,12 +606,23 @@ export function monthGrid(anchor: string): string[] {
 
 /** Lead-time units for the detail editor; stored value is always minutes. */
 export type LeadUnit = "second" | "minute" | "hour" | "day";
-export const LEAD_UNIT_SECONDS: Record<LeadUnit, number> = { second: 1, minute: 60, hour: 3600, day: 86400 };
+export const LEAD_UNIT_SECONDS: Record<LeadUnit, number> = {
+  second: 1,
+  minute: 60,
+  hour: 3600,
+  day: 86400,
+};
 /** Pick the largest whole unit so 7200 -> "2 小时", 90 -> "90 秒". */
-export function leadUnitFor(seconds: number): { value: string; unit: LeadUnit } {
-  if (seconds > 0 && seconds % 86400 === 0) return { value: String(seconds / 86400), unit: "day" };
-  if (seconds > 0 && seconds % 3600 === 0) return { value: String(seconds / 3600), unit: "hour" };
-  if (seconds > 0 && seconds % 60 === 0) return { value: String(seconds / 60), unit: "minute" };
+export function leadUnitFor(seconds: number): {
+  value: string;
+  unit: LeadUnit;
+} {
+  if (seconds > 0 && seconds % 86400 === 0)
+    return { value: String(seconds / 86400), unit: "day" };
+  if (seconds > 0 && seconds % 3600 === 0)
+    return { value: String(seconds / 3600), unit: "hour" };
+  if (seconds > 0 && seconds % 60 === 0)
+    return { value: String(seconds / 60), unit: "minute" };
   return { value: String(seconds), unit: "second" };
 }
 /** Convert an editor value+unit to the stored second count. */
@@ -595,14 +638,15 @@ export function leadToSeconds(value: string, unit: LeadUnit): number | null {
 /** Clamp a persisted indent preference to the supported 0–8 spaces. */
 export function weeklyIndentWidth(value: number): number {
   if (!Number.isFinite(value)) return TODO_INDENT_DEFAULT;
-  return Math.max(TODO_INDENT_MIN, Math.min(TODO_INDENT_MAX, Math.floor(value)));
+  return Math.max(
+    TODO_INDENT_MIN,
+    Math.min(TODO_INDENT_MAX, Math.floor(value)),
+  );
 }
 
 /** `(MM-DD HH:MM)` from either an RFC 3339 stamp or a local date-time string. */
 function weeklyStamp(value: string): string {
-  const match = value.match(
-    /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/,
-  );
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/);
   return match ? `(${match[2]}-${match[3]} ${match[4]}:${match[5]})` : "";
 }
 

@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- (todos) 日历新增只读“日程”尺度：按本地截止时刻的小时排列，未设时间单独显示，不把日期项伪装成零点。
 - (todos) 重复任务重复点击完成只生成一次后续实例；再次完成仍会把后来新增的子项带入完成态，但不刷新完成时间。
 - (performance) 报表逐条合并与汇总分钟活动，修复历史应用名丢失；完整备份逐条序列化活动明细，加入归档读写基础。 — ([`56dd8ca`](https://github.com/muutot/keymouse_monitor/commit/56dd8ca757ebf01b88f75780d0ede21250770b56))
 - (storage) 日志默认限制为 30 天、单文件 10 MiB、总容量 50 MiB，重复 ERROR 合并为计数摘要，退出时刷新。 — ([`ef7d136`](https://github.com/muutot/keymouse_monitor/commit/ef7d136c2b6be944307b9d9842ff34f130a6adac))

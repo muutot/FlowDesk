@@ -17,6 +17,7 @@ describe("日历只显示父项", () => {
   it("先过滤掉子项再按日期分桶", () => {
     expect(calendar).toContain("items.filter((item) => !item.parent_id)");
     expect(calendar).toContain("bucketByDay(parents, start, end)");
+    expect(calendar).toContain("bucketByHour(parents, anchor)");
   });
 });
 

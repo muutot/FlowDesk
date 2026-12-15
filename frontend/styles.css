@@ -4517,6 +4517,11 @@ textarea { font-size: inherit; }
 .todo-chip.p3 { box-shadow: inset 2px 0 var(--accent-rose); }
 .todo-chip.p2 { box-shadow: inset 2px 0 var(--accent-peach); }
 .todo-chip.p1 { box-shadow: inset 2px 0 var(--accent-blue); }
+.todo-agenda-list { position: relative; z-index: 2; display: flex; flex-direction: column; }
+.todo-agenda-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: start; min-height: 34px; padding: 4px 0; border-bottom: 1px solid rgba(220,232,235,.05); }
+.todo-agenda-row:last-child { border-bottom: 0; }
+.todo-agenda-row time { padding-top: 3px; color: var(--faint); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
+.todo-agenda-items { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .todo-month-week { position: relative; z-index: 2; display: grid; grid-template-columns: repeat(7, 1fr); margin-bottom: 5px; color: var(--faint); font-size: var(--font-caption); text-align: center; }
 .todo-month-week i { font-style: normal; }
 .todo-month-grid { position: relative; z-index: 2; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }

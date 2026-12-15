@@ -5,6 +5,7 @@ import { Panel, Note } from "./components";
 import {
   CALENDAR_SCALES,
   bucketByDay,
+  bucketByHour,
   calendarTitle,
   calendarWindow,
   formatDueLabel,
@@ -31,7 +32,9 @@ export default function TodoCalendar({
   onMove: (item: TodoItem, day: string) => void;
 }) {
   const today = todayKeyOf(new Date());
-  const [scale, setScale] = useState<"day" | "week" | "month">("week");
+  const [scale, setScale] = useState<"day" | "week" | "month" | "agenda">(
+    "week",
+  );
   const [anchor, setAnchor] = useState(today);
 
   const { start, end } = useMemo(
@@ -40,12 +43,26 @@ export default function TodoCalendar({
   );
   // The calendar is a day-index of top-level tasks only: sub-items belong to
   // their parent's detail view and would otherwise crowd the same cell.
-  const parents = useMemo(() => items.filter((item) => !item.parent_id), [items]);
+  const parents = useMemo(
+    () => items.filter((item) => !item.parent_id),
+    [items],
+  );
   const buckets = useMemo(
     () => bucketByDay(parents, start, end),
     [parents, start, end],
   );
 
+  const hourBuckets = useMemo(
+    () => (scale === "agenda" ? bucketByHour(parents, anchor) : new Map()),
+    [scale, parents, anchor],
+  );
+  const hourRows = [
+    ...Array.from(
+      { length: 24 },
+      (_, hour) => `${String(hour).padStart(2, "0")}:00`,
+    ),
+    "全天/未设时间",
+  ];
   const chip = (item: TodoItem) => {
     const state = dueState(item);
     return (
@@ -53,7 +70,8 @@ export default function TodoCalendar({
         key={item.id}
         type="button"
         className={
-          "todo-chip" + (item.done ? " done" : "") +
+          "todo-chip" +
+          (item.done ? " done" : "") +
           (item.due_date ? " " + state : "") +
           (item.priority > 0 ? " p" + item.priority : "")
         }
@@ -105,7 +123,11 @@ export default function TodoCalendar({
             className="text-button"
             onClick={() => setAnchor(today)}
           >
-            {scale === "day" ? "回到今天" : scale === "week" ? "回到本周" : "回到本月"}
+            {scale === "day" || scale === "agenda"
+              ? "回到今天"
+              : scale === "week"
+                ? "回到本周"
+                : "回到本月"}
           </button>
           <button
             type="button"
@@ -116,10 +138,41 @@ export default function TodoCalendar({
             <ChevronRight size={15} />
           </button>
         </div>
-        <span className="todo-calendar-title">{calendarTitle(scale, anchor)}</span>
+        <span className="todo-calendar-title">
+          {calendarTitle(scale, anchor)}
+        </span>
       </div>
 
-      {scale === "month" ? (
+      {scale === "agenda" ? (
+        <Panel
+          title="日程"
+          eyebrow="AGENDA"
+          action={
+            <span className="panel-tag">{anchor.replaceAll("-", ".")}</span>
+          }
+        >
+          <div className="todo-agenda-list">
+            {hourRows.map((hour) => {
+              const list = hourBuckets.get(hour) ?? [];
+              return (
+                <div key={hour} className="todo-agenda-row">
+                  <time>{hour === "全天/未设时间" ? "未设时间" : hour}</time>
+                  <div className="todo-agenda-items">
+                    {list.length === 0 ? (
+                      <span className="todo-hint">—</span>
+                    ) : (
+                      list.map(chip)
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <Note>
+            仅按已有的截止日期与时间展示；“未设时间”不会被当作 00:00 截止。
+          </Note>
+        </Panel>
+      ) : scale === "month" ? (
         <Panel title="月视图" eyebrow="MONTH">
           <div className="todo-month-week" aria-hidden="true">
             {WEEKDAYS.map((day) => (
@@ -138,7 +191,10 @@ export default function TodoCalendar({
                     (inMonth ? "" : " out") +
                     (day === today ? " today" : "")
                   }
-                  onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                  }}
                   onDrop={(e) => {
                     e.preventDefault();
                     const id = e.dataTransfer.getData("text/plain");
@@ -150,7 +206,9 @@ export default function TodoCalendar({
                   <div className="todo-month-items">
                     {list.slice(0, 3).map(chip)}
                     {list.length > 3 && (
-                      <span className="todo-more">还有 {list.length - 3} 条</span>
+                      <span className="todo-more">
+                        还有 {list.length - 3} 条
+                      </span>
                     )}
                   </div>
                 </div>
@@ -175,7 +233,10 @@ export default function TodoCalendar({
               <div
                 key={day}
                 className="todo-day-drop"
-                onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                }}
                 onDrop={(e) => {
                   e.preventDefault();
                   const id = e.dataTransfer.getData("text/plain");
@@ -183,36 +244,39 @@ export default function TodoCalendar({
                   if (item) onMove(item, day);
                 }}
               >
-              <Panel
-                className={"todo-day-panel" + (day === today ? " today" : "")}
-                title={
-                  scale === "day"
-                    ? day.replaceAll("-", ".")
-                    : `周${weekday} ${day.slice(5).replace("-", ".")}`
-                }
-                eyebrow={day === today ? "TODAY" : undefined}
-                action={
-                  scale === "day" ? (
-                    <span className="panel-tag">{list.length}</span>
+                <Panel
+                  className={"todo-day-panel" + (day === today ? " today" : "")}
+                  title={
+                    scale === "day"
+                      ? day.replaceAll("-", ".")
+                      : `周${weekday} ${day.slice(5).replace("-", ".")}`
+                  }
+                  eyebrow={day === today ? "TODAY" : undefined}
+                  action={
+                    scale === "day" ? (
+                      <span className="panel-tag">{list.length}</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="panel-tag panel-tag-link"
+                        aria-label={"查看 " + day + " 的待办"}
+                        title={"查看 " + day + " 的待办"}
+                        onClick={() => {
+                          setAnchor(day);
+                          setScale("day");
+                        }}
+                      >
+                        {list.length}
+                      </button>
+                    )
+                  }
+                >
+                  {list.length === 0 ? (
+                    <p className="todo-hint">—</p>
                   ) : (
-                    <button
-                      type="button"
-                      className="panel-tag panel-tag-link"
-                      aria-label={"查看 " + day + " 的待办"}
-                      title={"查看 " + day + " 的待办"}
-                      onClick={() => { setAnchor(day); setScale("day"); }}
-                    >
-                      {list.length}
-                    </button>
-                  )
-                }
-              >
-                {list.length === 0 ? (
-                  <p className="todo-hint">—</p>
-                ) : (
-                  <div className="todo-chip-list">{list.map(chip)}</div>
-                )}
-              </Panel>
+                    <div className="todo-chip-list">{list.map(chip)}</div>
+                  )}
+                </Panel>
               </div>
             );
           })}

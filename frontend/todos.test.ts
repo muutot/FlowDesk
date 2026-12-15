@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   TODO_TITLE_MAX,
   bucketByDay,
+  bucketByHour,
   buildTodoTree,
   calendarWindow,
   canToggleTodoChildren,
@@ -144,7 +145,9 @@ describe("待办字段校验（与 Rust 侧同规则）", () => {
     expect(validateDueTime("9:00")).toBe("截止时间格式应为 HH:MM 或 HH:MM:SS");
     expect(validateDueTime("24:00")).toBe("截止时间格式应为 HH:MM 或 HH:MM:SS");
     expect(validateDueTime("12:60")).toBe("截止时间格式应为 HH:MM 或 HH:MM:SS");
-    expect(validateDueTime("12:30:60")).toBe("截止时间格式应为 HH:MM 或 HH:MM:SS");
+    expect(validateDueTime("12:30:60")).toBe(
+      "截止时间格式应为 HH:MM 或 HH:MM:SS",
+    );
   });
 
   it("标签拆分去重并保留首次出现顺序", () => {
@@ -189,10 +192,16 @@ describe("到期状态", () => {
 
   it("今天到期但填了已过的时间算逾期", () => {
     expect(
-      dueState(item({ id: "a", due_date: "2026-12-09", due_time: "09:00" }), now),
+      dueState(
+        item({ id: "a", due_date: "2026-12-09", due_time: "09:00" }),
+        now,
+      ),
     ).toBe("overdue");
     expect(
-      dueState(item({ id: "b", due_date: "2026-12-09", due_time: "18:00" }), now),
+      dueState(
+        item({ id: "b", due_date: "2026-12-09", due_time: "18:00" }),
+        now,
+      ),
     ).toBe("today");
   });
 
@@ -201,7 +210,10 @@ describe("到期状态", () => {
       "今天",
     );
     expect(
-      formatDueLabel(item({ id: "b", due_date: "2026-12-09", due_time: "18:00" }), now),
+      formatDueLabel(
+        item({ id: "b", due_date: "2026-12-09", due_time: "18:00" }),
+        now,
+      ),
     ).toBe("今天 18:00");
     expect(formatDueLabel(item({ id: "c", due_date: "2026-12-10" }), now)).toBe(
       "明天",
@@ -231,7 +243,12 @@ describe("提前提醒单位换算", () => {
 
 describe("父子结构与统计", () => {
   const parent = item({ id: "p", title: "写周报" });
-  const kidA = item({ id: "a", parent_id: "p", done: true, done_at: "2026-12-09T10:00:00+08:00" });
+  const kidA = item({
+    id: "a",
+    parent_id: "p",
+    done: true,
+    done_at: "2026-12-09T10:00:00+08:00",
+  });
   const kidB = item({ id: "b", parent_id: "p" });
   const orphan = item({ id: "o", parent_id: "gone" });
 
@@ -298,18 +315,31 @@ describe("子项显示方式", () => {
   const children = ["c1", "c2", "c3", "c4"].map((id) => item({ id }));
 
   it("折叠/隐藏不改变树中的子项数量", () => {
-    expect(visibleTodoChildren(children, { mode: "collapsed" }, false)).toEqual([]);
-    expect(visibleTodoChildren(children, { mode: "collapsed" }, true)).toHaveLength(4);
+    expect(visibleTodoChildren(children, { mode: "collapsed" }, false)).toEqual(
+      [],
+    );
+    expect(
+      visibleTodoChildren(children, { mode: "collapsed" }, true),
+    ).toHaveLength(4);
     expect(visibleTodoChildren(children, { mode: "hidden" }, true)).toEqual([]);
-    expect(buildTodoTree([item({ id: "p" }), ...children.map((c) => ({ ...c, parent_id: "p" }))])[0].children).toHaveLength(4);
+    expect(
+      buildTodoTree([
+        item({ id: "p" }),
+        ...children.map((c) => ({ ...c, parent_id: "p" })),
+      ])[0].children,
+    ).toHaveLength(4);
   });
 
   it("前 N 项默认收起只看前 N 个，展开后看全部", () => {
     expect(
-      visibleTodoChildren(children, { mode: "first", limit: 2 }, false).map((c) => c.id),
+      visibleTodoChildren(children, { mode: "first", limit: 2 }, false).map(
+        (c) => c.id,
+      ),
     ).toEqual(["c1", "c2"]);
     expect(
-      visibleTodoChildren(children, { mode: "first", limit: 2 }, true).map((c) => c.id),
+      visibleTodoChildren(children, { mode: "first", limit: 2 }, true).map(
+        (c) => c.id,
+      ),
     ).toEqual(["c1", "c2", "c3", "c4"]);
     expect(
       visibleTodoChildren(children, { mode: "all" }, false).map((c) => c.id),
@@ -347,14 +377,18 @@ describe("条目行双击展开", () => {
     expect(canToggleTodoChildren(parent, children, { mode: "hidden" })).toBe(
       false,
     );
-    expect(canToggleTodoChildren(parent, children, { mode: "all" })).toBe(false);
+    expect(canToggleTodoChildren(parent, children, { mode: "all" })).toBe(
+      false,
+    );
     expect(
       canToggleTodoChildren({ ...parent, done: true }, children, {
         mode: "collapsed",
       }),
     ).toBe(false);
     // 子行和归档行都以空 children 渲染，自然不响应双击。
-    expect(canToggleTodoChildren(parent, [], { mode: "collapsed" })).toBe(false);
+    expect(canToggleTodoChildren(parent, [], { mode: "collapsed" })).toBe(
+      false,
+    );
   });
 
   it("可切换行切换后确实改变可见子项", () => {
@@ -391,7 +425,11 @@ describe("搜索", () => {
 
   it("匹配标题、备注与标签，且不改顺序", () => {
     expect(filterTodos(items, "").map((i) => i.id)).toEqual(["a", "b", "c"]);
-    expect(filterTodos(items, "周报").map((i) => i.id)).toEqual(["a", "b", "c"]);
+    expect(filterTodos(items, "周报").map((i) => i.id)).toEqual([
+      "a",
+      "b",
+      "c",
+    ]);
     expect(filterTodos(items, "review").map((i) => i.id)).toEqual(["b"]);
     expect(filterTodos(items, "zzz")).toEqual([]);
   });
@@ -437,6 +475,25 @@ describe("日历分桶", () => {
     expect(buckets.get("2026-12-10")?.map((i) => i.id)).toEqual(["b"]);
   });
 
+  it("日程按本地截止时间排列，日期项不伪装成具体小时", () => {
+    const buckets = bucketByHour(
+      [
+        item({ id: "a", due_date: "2026-12-09", due_time: "09:05" }),
+        item({ id: "b", due_date: "2026-12-09", due_time: "15:30:00" }),
+        item({ id: "c", due_date: "2026-12-09" }),
+        item({ id: "d", due_date: "2026-12-10", due_time: "08:00" }),
+      ],
+      "2026-12-09",
+    );
+    expect([...buckets.keys()].sort()).toEqual([
+      "09:00",
+      "15:00",
+      "全天/未设时间",
+    ]);
+    expect(buckets.get("09:00")?.map((i) => i.id)).toEqual(["a"]);
+    expect(buckets.get("全天/未设时间")?.map((i) => i.id)).toEqual(["c"]);
+  });
+
   it("月网格是整周对齐的格子", () => {
     const cells = monthGrid("2026-12-09");
     expect(cells[0]).toBe("2026-11-30");
@@ -457,7 +514,9 @@ describe("时间戳渲染", () => {
     // holds in any runner timezone (CI uses UTC, local dev uses UTC+8).
     const today = new Date(2026, 11, 9, 9, 5);
     const iso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}T09:05:00`;
-    expect(formatTodoTime(iso, new Date(2026, 11, 9, 20, 0))).toBe("今天 09:05");
+    expect(formatTodoTime(iso, new Date(2026, 11, 9, 20, 0))).toBe(
+      "今天 09:05",
+    );
   });
 
   it("跨年保留年份，空值与坏值为空串", () => {
