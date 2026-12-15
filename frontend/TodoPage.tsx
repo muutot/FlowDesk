@@ -40,6 +40,7 @@ import {
   parseMyDayState,
   promoteMyDayLeftover,
   reconcileMyDay,
+  reorderMyDaySelection,
   toggleMyDayFocus,
   toggleMyDaySelection,
   type MyDayState,
@@ -912,6 +913,11 @@ export default function TodoPage() {
             }
             onToggleFocus={(id) =>
               storeMyDay(toggleMyDayFocus(myDayView.state, id))
+            }
+            onReorder={(id, targetIndex) =>
+              storeMyDay(
+                reorderMyDaySelection(myDayView.state, targetIndex, id),
+              )
             }
             onPromote={(id) =>
               storeMyDay(promoteMyDayLeftover(myDayView.state, id))

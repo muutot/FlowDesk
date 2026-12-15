@@ -19,6 +19,7 @@ type WorkbenchProps = {
   clockBack?: boolean;
   onToggleSelect?: (id: string) => void;
   onToggleFocus?: (id: string) => void;
+  onReorder?: (id: string, targetIndex: number) => void;
   onPromote?: (id: string) => void;
   onDismiss?: (id: string) => void;
 };
@@ -39,6 +40,7 @@ export default function TodoWorkbench({
   clockBack = false,
   onToggleSelect,
   onToggleFocus,
+  onReorder,
   onPromote,
   onDismiss,
 }: WorkbenchProps) {
@@ -108,7 +110,12 @@ export default function TodoWorkbench({
     );
   };
 
-  const choiceRow = (item: TodoItem, mode: "selected" | "leftover") => (
+  const choiceRow = (
+    item: TodoItem,
+    mode: "selected" | "leftover",
+    index = 0,
+    total = 0,
+  ) => (
     <li key={item.id} className="todo-row todo-my-day-row">
       <button
         type="button"
@@ -128,6 +135,24 @@ export default function TodoWorkbench({
       <span className="todo-my-day-actions">
         {mode === "selected" ? (
           <>
+            <button
+              type="button"
+              aria-label={`上移：${item.title}`}
+              title="在今天的清单中上移"
+              disabled={index === 0}
+              onClick={() => onReorder?.(item.id, index - 1)}
+            >
+              上移
+            </button>
+            <button
+              type="button"
+              aria-label={`下移：${item.title}`}
+              title="在今天的清单中下移"
+              disabled={index >= total - 1}
+              onClick={() => onReorder?.(item.id, index + 1)}
+            >
+              下移
+            </button>
             <button
               type="button"
               aria-pressed={focusIds.includes(item.id)}
@@ -212,7 +237,9 @@ export default function TodoWorkbench({
             <p className="todo-hint">从清单或下方到期条目挑选今天要做的事。</p>
           ) : (
             <ul className="todo-list">
-              {selectedItems.map((item) => choiceRow(item, "selected"))}
+              {selectedItems.map((item, index) =>
+                choiceRow(item, "selected", index, selectedItems.length),
+              )}
             </ul>
           )}
           {clockBack && (
@@ -221,7 +248,8 @@ export default function TodoWorkbench({
             </Note>
           )}
           <Note>
-            这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。
+            这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。用「上移
+            / 下移」调整执行顺序。
           </Note>
         </Panel>
         {leftoverItems.length > 0 && (

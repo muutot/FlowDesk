@@ -4256,6 +4256,9 @@ textarea { font-size: inherit; }
 .todo-my-day-actions button[aria-pressed="true"] {
   border-color: rgb(var(--accent-blue-rgb) / .6); color: var(--accent-blue);
 }
+.todo-my-day-actions button:disabled {
+  opacity: .4; cursor: default;
+}
 @media (max-width: 760px) {
   .todo-my-day-grid { grid-template-columns: minmax(0, 1fr); }
 }

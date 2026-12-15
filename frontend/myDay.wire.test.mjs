@@ -39,10 +39,32 @@ describe("我的今天接线", () => {
     expect(css).toContain(".todo-my-day-actions {");
   });
 
+  it("我的今天通过上移/下移按钮手动排序，只改本地 selectedIds 顺序", () => {
+    expect(workbench).toContain(
+      "onReorder?: (id: string, targetIndex: number) => void;",
+    );
+    expect(workbench).toContain("onReorder?.(item.id, index - 1)");
+    expect(workbench).toContain("onReorder?.(item.id, index + 1)");
+    expect(workbench).toContain("aria-label={`上移：${item.title}`}");
+    expect(workbench).toContain("aria-label={`下移：${item.title}`}");
+    expect(workbench).toContain("disabled={index === 0}");
+    expect(workbench).toContain("selectedItems.map((item, index) =>");
+    expect(page).toContain(
+      "reorderMyDaySelection(myDayView.state, targetIndex, id)",
+    );
+    expect(page).toContain(
+      "storeMyDay(\n                reorderMyDaySelection(myDayView.state, targetIndex, id),\n              )",
+    );
+    expect(css).toContain(".todo-my-day-actions button:disabled {");
+    expect(workbench).not.toContain("sort_order");
+    expect(page).not.toContain("setTodoSortOrder");
+  });
+
   it("新功能不引入计时器、订阅或动画", () => {
     expect(workbench).not.toContain("setInterval");
     expect(workbench).not.toContain("addEventListener");
     expect(workbench).not.toContain("animate(");
     expect(workbench).not.toContain("useEffect");
+    expect(page).not.toContain("animate(");
   });
 });

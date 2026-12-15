@@ -171,4 +171,45 @@ describe("我的今天本地选择状态", () => {
     expect(original).toEqual(ids);
     expect(TODO_MY_DAY_KEY).toBe("flowdesk-todo-my-day");
   });
+
+  it("手动排序保留被移动项之外的顺序、焦点与其余状态，并持久化往返", () => {
+    const selected = state({
+      selectedIds: ["a", "b", "c", "d"],
+      focusIds: ["a"],
+      leftoverIds: ["z"],
+    });
+    const movedUp = reorderMyDaySelection(selected, 0, "c");
+    expect(movedUp.selectedIds).toEqual(["c", "a", "b", "d"]);
+    expect(movedUp.focusIds).toEqual(["a"]);
+    expect(movedUp.leftoverIds).toEqual(["z"]);
+    expect(selected.selectedIds).toEqual(["a", "b", "c", "d"]);
+
+    const movedDown = reorderMyDaySelection(movedUp, 2, "a");
+    expect(movedDown.selectedIds).toEqual(["c", "b", "a", "d"]);
+
+    const saved = parseMyDayState(formatMyDayState(movedDown));
+    expect(saved?.selectedIds).toEqual(["c", "b", "a", "d"]);
+    expect(saved?.focusIds).toEqual(["a"]);
+
+    expect(reorderMyDaySelection(selected, 0, "a").selectedIds).toEqual(
+      selected.selectedIds,
+    );
+    expect(reorderMyDaySelection(selected, 4, "a")).toBe(selected);
+    expect(reorderMyDaySelection(selected, 1, "missing")).toBe(selected);
+  });
+
+  it("排序后的选择经跨天重算不误判为变化", () => {
+    const ordered = reorderMyDaySelection(
+      state({ day: "2026-12-31", selectedIds: ["a", "b", "c"] }),
+      0,
+      "c",
+    );
+    const reconcile = reconcileMyDay(
+      ordered,
+      [item("a"), item("b"), item("c")],
+      now,
+    );
+    expect(reconcile.changed).toBe(false);
+    expect(reconcile.state.selectedIds).toEqual(["c", "a", "b"]);
+  });
 });

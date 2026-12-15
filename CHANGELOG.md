@@ -135,6 +135,8 @@
 
 ## [Unreleased]
 
+- (todos) 「我的今天」支持上移/下移手动排序，顺序只保存在 localStorage；不改动截止日期、todos.json 或 IPC。
+
 - :zap: [desktop]: destroy closed WebViews and recreate on demand; release UI report caches/subscriptions in tray mode; add `--tray` startup and limit async worker count.
 - :zap: [collector]: save only while dirty, skip clean database rewrites, avoid paused-input notifications, and read raw mouse packets with one system call.
 - :sparkles: [ui]: add optional press-based keyboard/mouse feedback, bounded IPC batches and per-key finite animations; preserve release-based statistics and reduced-motion preferences.
