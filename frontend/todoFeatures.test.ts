@@ -3,6 +3,7 @@ import type { TodoItem } from "./types";
 import {
   buildTodoTree,
   compareTodoBySavedOrder,
+  isImportantTodo,
   reorderByTargetIndex,
   splitTodos,
   todayKeyOf,
@@ -114,6 +115,13 @@ describe("清空已完成的确认计数", () => {
   });
 });
 
+describe("重要口径统一为高优先级", () => {
+  it("中优先级不算重要，高优先级才算重要", () => {
+    expect(isImportantTodo(item("medium", { priority: 2 }))).toBe(false);
+    expect(isImportantTodo(item("high", { priority: 3 }))).toBe(true);
+  });
+});
+
 describe("竞品深挖增量 fixture 视图逻辑", () => {
   const fixtures = [
     item("修复登录超时", { due_date: day(-1), priority: 3, tags: ["线上"] }),
@@ -129,7 +137,7 @@ describe("竞品深挖增量 fixture 视图逻辑", () => {
     }),
   ];
 
-  it("四象限按紧急=今天及以前、重要=优先级>=2 落四个桶", () => {
+  it("四象限按紧急=今天及以前、重要=高优先级落四个桶", () => {
     const today = day(0);
     const buckets: Record<string, string[]> = {
       do: [],
@@ -140,7 +148,7 @@ describe("竞品深挖增量 fixture 视图逻辑", () => {
     for (const i of fixtures) {
       if (i.done) continue;
       const urgent = Boolean(i.due_date && i.due_date <= today);
-      const important = i.priority >= 2;
+      const important = isImportantTodo(i);
       const key =
         urgent && important
           ? "do"
@@ -151,17 +159,16 @@ describe("竞品深挖增量 fixture 视图逻辑", () => {
               : "eliminate";
       buckets[key].push(i.title);
     }
-    expect(buckets.do).toContain("修复登录超时");
-    expect(buckets.plan).toContain("季度规划");
-    expect(buckets.plan).toContain("升级依赖");
-    expect(buckets.delegate).toContain("回复邮件");
-    expect(buckets.eliminate).toContain("读技术文章");
+    expect(buckets.do).toEqual(["修复登录超时"]);
+    expect(buckets.plan).toEqual([]);
+    expect(buckets.delegate).toEqual(["回复邮件"]);
+    expect(buckets.eliminate).toEqual(["季度规划", "读技术文章", "升级依赖"]);
   });
 
   it("智能视图：重要与计划筛出预期集合", () => {
-    expect(fixtures.filter((i) => i.priority >= 3).map((i) => i.title)).toEqual(
-      ["修复登录超时"],
-    );
+    expect(fixtures.filter(isImportantTodo).map((i) => i.title)).toEqual([
+      "修复登录超时",
+    ]);
     expect(fixtures.filter((i) => Boolean(i.due_date)).length).toBe(4);
   });
 

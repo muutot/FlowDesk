@@ -1,11 +1,17 @@
 import type { TodoItem } from "./types";
 import { Panel, Note } from "./components";
-import { buildTodoTree, dueState, formatDueLabel, todayKeyOf } from "./todos";
+import {
+  buildTodoTree,
+  dueState,
+  formatDueLabel,
+  isImportantTodo,
+  todayKeyOf,
+} from "./todos";
 
 /**
  * Eisenhower matrix over the same flat list. A task is "urgent" when it is due
- * today or earlier; "important" is priority >= 2 (medium/high). Undated tasks
- * are not urgent, so they cannot silently crowd the urgent quadrants.
+ * today or earlier; "important" means high priority only. Undated tasks are
+ * not urgent, so they cannot silently crowd the urgent quadrants.
  */
 export default function TodoQuadrants({
   items,
@@ -24,12 +30,24 @@ export default function TodoQuadrants({
   for (const { parent } of buildTodoTree(items)) {
     if (parent.done) continue;
     const urgent = Boolean(parent.due_date && parent.due_date <= today);
-    const important = parent.priority >= 2;
-    const key = urgent && important ? "do" : important ? "plan" : urgent ? "delegate" : "eliminate";
+    const important = isImportantTodo(parent);
+    const key =
+      urgent && important
+        ? "do"
+        : important
+          ? "plan"
+          : urgent
+            ? "delegate"
+            : "eliminate";
     groups[key].push(parent);
   }
 
-  const card = (title: string, eyebrow: string, hint: string, key: keyof typeof groups) => (
+  const card = (
+    title: string,
+    eyebrow: string,
+    hint: string,
+    key: keyof typeof groups,
+  ) => (
     <Panel
       title={title}
       eyebrow={eyebrow}
@@ -41,14 +59,30 @@ export default function TodoQuadrants({
         <ul className="todo-list">
           {groups[key].map((item) => (
             <li key={item.id} className="todo-row">
-              <div className="todo-body" role="button" tabIndex={0}
+              <div
+                className="todo-body"
+                role="button"
+                tabIndex={0}
                 onClick={() => onOpen(item)}
-                onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onOpen(item); } }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    onOpen(item);
+                  }
+                }}
               >
                 <b>{item.title}</b>
                 <small>
-                  {item.due_date && <span className={"todo-due " + dueState(item)}>{formatDueLabel(item)}</span>}
-                  {item.tags.map((tag) => <span key={tag} className="todo-tag">{tag}</span>)}
+                  {item.due_date && (
+                    <span className={"todo-due " + dueState(item)}>
+                      {formatDueLabel(item)}
+                    </span>
+                  )}
+                  {item.tags.map((tag) => (
+                    <span key={tag} className="todo-tag">
+                      {tag}
+                    </span>
+                  ))}
                 </small>
               </div>
             </li>
@@ -67,7 +101,8 @@ export default function TodoQuadrants({
         {card("有空做", "ELIMINATE", "没有不紧急也不重要的事。", "eliminate")}
       </div>
       <Note>
-        紧急 = 截止日期在今天或之前；重要 = 优先级中或高。按现有字段自动落位，不需要额外输入。
+        紧急 = 截止日期在今天或之前；重要 = 高优先级（priority &gt;=
+        3）；中优先级不算重要。按现有字段自动落位，不需要额外输入。
       </Note>
     </>
   );

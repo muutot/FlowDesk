@@ -97,6 +97,10 @@ export const PRIORITIES: { value: number; label: string; tone: string }[] = [
   { value: 3, label: "高", tone: "high" },
 ];
 
+/** "重要" has one user-facing meaning across the list and quadrants: high
+ *  priority only. Medium priority is intentionally not important. */
+export const isImportantTodo = (item: TodoItem): boolean => item.priority >= 3;
+
 const charCount = (value: string) => [...value].length;
 
 /** Same rules as the Rust validator, so the input can reject before the IPC

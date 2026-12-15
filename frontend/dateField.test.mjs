@@ -131,6 +131,10 @@ describe("重复字段用主题下拉", () => {
 
 describe("四项竞品能力接线", () => {
   const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const quadrants = readFileSync(
+    new URL("./TodoQuadrants.tsx", import.meta.url),
+    "utf8",
+  );
   const detail = readFileSync(
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
@@ -151,6 +155,9 @@ describe("四项竞品能力接线", () => {
     expect(page).toContain('case "important"');
     expect(page).toContain('case "planned"');
     expect(page).toContain('case "completed"');
+    expect(page).toContain("base.filter(isImportantTodo)");
+    expect(quadrants).toContain("isImportantTodo(parent)");
+    expect(quadrants).not.toContain("priority >= 2");
   });
 
   it("日历 chip 可拖拽且格子接收 drop 改期", () => {

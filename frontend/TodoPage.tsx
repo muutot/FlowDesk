@@ -64,6 +64,7 @@ import {
   formatDueLabel,
   isTodoRowDoubleClickTarget,
   parseChildView,
+  isImportantTodo,
   splitTodos,
   TODO_CHILD_PREVIEW_LIMITS,
   TODO_CHILD_VIEW_KEY,
@@ -602,7 +603,7 @@ export default function TodoPage() {
       case "today":
         return base.filter((i) => i.due_date === today);
       case "important":
-        return base.filter((i) => i.priority >= 3);
+        return base.filter(isImportantTodo);
       case "planned":
         return base.filter((i) => Boolean(i.due_date));
       case "completed":
@@ -663,7 +664,7 @@ export default function TodoPage() {
         (item.duration_minutes ?? 0) > 0,
     ),
     next_week: items.filter(
-      (item) => !item.parent_id && item.priority >= 3 && !item.done,
+      (item) => !item.parent_id && isImportantTodo(item) && !item.done,
     ),
   };
   const recordReviewDecision = () => {
