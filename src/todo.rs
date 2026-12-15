@@ -14,7 +14,7 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use chrono::{Datelike, Local, NaiveDate};
 use parking_lot::Mutex;
@@ -65,6 +65,10 @@ const ERR_EMPTY_PROGRESS: &str = "进展内容不能为空";
 const ERR_PROGRESS_TOO_LONG: &str = "进展内容最多 500 个字符";
 const ERR_TOO_MANY_PROGRESS: &str = "进展记录最多 200 条";
 const ERR_MISSING_PROGRESS: &str = "进展记录不存在";
+/// The on-disk file could not be safely read. Until the user explicitly imports
+/// a replacement, every mutation is refused so a future version or damaged file
+/// is never overwritten with a list this build invented.
+const ERR_READ_ONLY: &str = "待办文件无法读取，为了保护原有数据已暂停写入；请导入备份后再继续";
 
 /// One appended progress note. `at` is an RFC 3339 local timestamp.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,36 +227,41 @@ pub struct TodoStore {
     /// Bumped after every committed mutation. A scheduler waits on this
     /// instead of polling the list, so an idle list costs it no wake-ups.
     changed: watch::Sender<u64>,
+    /// Set when load found a file it cannot safely write back: a newer schema,
+    /// corrupt JSON that could not be quarantined, or an unreadable file. Never
+    /// cleared by edits — only by an explicit successful import.
+    read_only: AtomicBool,
 }
 
 impl TodoStore {
-    /// A missing or unreadable file is an empty list. A file that exists but no
-    /// longer parses is moved aside once so the bad content is preserved for
-    /// inspection instead of being silently overwritten on the next save. A
-    /// version this build does not know is left untouched — an older build must
-    /// never destroy data it cannot read.
+    /// A missing file is an empty list. A file that exists but no longer parses
+    /// is moved aside once so the bad content is preserved for inspection. A
+    /// version this build does not know, or any file that cannot be safely
+    /// read/quarantined, leaves the store read-only: an older build must never
+    /// destroy data it cannot read, even on the next unrelated edit.
     pub fn load(file: PathBuf) -> Self {
-        let items = match fs::read_to_string(&file) {
+        let (items, read_only) = match fs::read_to_string(&file) {
             Ok(text) => match serde_json::from_str::<TodoFileIn>(&text) {
                 Ok(mut parsed) if version_supported(parsed.version) => {
                     repair_loaded_items(&mut parsed.items);
-                    parsed.items
+                    (parsed.items, false)
                 },
                 Ok(parsed) => {
                     crate::twarn!(
                         "todo",
-                        "todos.json 版本 {} 不受支持（本程序支持 1–{}），已跳过读取且不改动文件",
+                        "todos.json 版本 {} 不受支持（本程序支持 1–{}），已跳过读取且暂停写入",
                         parsed.version,
                         TODO_SCHEMA_VERSION
                     );
-                    Vec::new()
+                    (Vec::new(), true)
                 }
                 Err(_) => {
-                    quarantine(&file);
-                    Vec::new()
+                    let quarantined = quarantine(&file);
+                    (Vec::new(), !quarantined)
                 }
             },
-            Err(_) => Vec::new(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), false),
+            Err(_) => (Vec::new(), true),
         };
         let (changed, _) = watch::channel(0u64);
         Self {
@@ -260,7 +269,28 @@ impl TodoStore {
             items: Mutex::new(items),
             seq: AtomicU64::new(0),
             changed,
+            read_only: AtomicBool::new(read_only),
         }
+    }
+
+    /// Guard every mutating entry point before it touches the list or `seq`.
+    fn check_writable(&self) -> Result<(), String> {
+        if self.read_only.load(std::sync::atomic::Ordering::Relaxed) {
+            Err(ERR_READ_ONLY.to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Read-only stores were built from an empty in-memory list. Importing a
+    /// text payload is possible, but direct snapshot restore is not: its source
+    /// is a file this build could not safely read. Only a successful import
+    /// releases the lock.
+    fn check_import(&self, text: &str) -> Result<(), String> {
+        if text.trim().is_empty() {
+            return Err("待办文件版本不支持".to_string());
+        }
+        Ok(())
     }
 
     /// Resolves as soon as any mutation commits; never resolves while the list
@@ -281,6 +311,7 @@ impl TodoStore {
     /// fields, structure and capacity before touching the live list, so a bad
     /// file leaves the existing todos untouched.
     pub fn import_json(&self, text: &str) -> Result<usize, String> {
+        self.check_import(text)?;
         let mut items = validated_items(text)?;
         sort_items(&mut items);
         let count = items.len();
@@ -306,20 +337,26 @@ impl TodoStore {
 
     /// Replace the list after saving an exact recovery point beside todos.json.
     /// The snapshot is written before the commit, so any validation or snapshot
-    /// failure leaves both the live list and the current file untouched.
+    /// failure leaves both the live list and the current file untouched. This is
+    /// the explicit user action that also clears a load-time write lock: the
+    /// user has supplied a replacement for a file this build could not read.
     pub fn import_json_with_snapshot(&self, text: &str) -> Result<usize, String> {
+        self.check_import(text)?;
         let mut items = validated_items(text)?;
         sort_items(&mut items);
         let count = items.len();
         let mut current = self.items.lock();
         self.write_snapshot_locked(&current)?;
         self.commit(&mut current, items)?;
+        self.read_only
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         Ok(count)
     }
 
     /// Restore the most recent import snapshot. The snapshot is deliberately
     /// retained so a repeated restore is idempotent; it never snapshots itself.
     pub fn restore_todos_snapshot(&self) -> Result<usize, String> {
+        self.check_writable()?;
         let snapshot = sibling(&self.file, ".import-snapshot");
         let text = fs::read_to_string(&snapshot)
             .map_err(|_| "没有可恢复的待办导入快照".to_string())?;
@@ -333,6 +370,7 @@ impl TodoStore {
     }
 
     pub fn create(&self, input: TodoInput) -> Result<TodoItem, String> {
+        self.check_writable()?;
         let title = clean_title(&input.title)?;
         let notes = clean_notes(input.notes.as_deref().unwrap_or(""))?;
         let due_date = clean_due_date(input.due_date.as_deref())?;
@@ -401,6 +439,7 @@ impl TodoStore {
     }
 
     pub fn update(&self, id: &str, patch: TodoPatch) -> Result<TodoItem, String> {
+        self.check_writable()?;
         let mut items = self.items.lock();
         let mut next = items.clone();
         let (index, current) = next
@@ -452,6 +491,7 @@ impl TodoStore {
     }
 
     pub fn set_done(&self, id: &str, done: bool) -> Result<TodoDoneResult, String> {
+        self.check_writable()?;
         let mut items = self.items.lock();
         let mut next = items.clone();
         let now = Local::now().to_rfc3339();
@@ -552,6 +592,7 @@ impl TodoStore {
 
     /// Returns how many rows were removed — a parent takes its children with it.
     pub fn delete(&self, id: &str) -> Result<u32, String> {
+        self.check_writable()?;
         let mut items = self.items.lock();
         let mut next = items.clone();
         let before = next.len();
@@ -565,6 +606,7 @@ impl TodoStore {
     }
 
     pub fn clear_done(&self) -> Result<u32, String> {
+        self.check_writable()?;
         let mut items = self.items.lock();
         let (count, next) = Self::retain_undone(&items);
         if count == 0 {
@@ -579,6 +621,7 @@ impl TodoStore {
     /// failure aborts before anything is cleared. The snapshot is one-shot: a
     /// later import or clear overwrites it.
     pub fn clear_done_with_snapshot(&self) -> Result<u32, String> {
+        self.check_writable()?;
         let mut items = self.items.lock();
         let (count, next) = Self::retain_undone(&items);
         if count == 0 {
@@ -590,6 +633,7 @@ impl TodoStore {
     }
 
     pub fn add_progress(&self, id: &str, text: &str) -> Result<TodoItem, String> {
+        self.check_writable()?;
         let trimmed = clean_progress_text(text)?;
         let mut items = self.items.lock();
         let mut next = items.clone();
@@ -617,6 +661,7 @@ impl TodoStore {
         index: usize,
         text: &str,
     ) -> Result<TodoItem, String> {
+        self.check_writable()?;
         let trimmed = clean_progress_text(text)?;
         let mut items = self.items.lock();
         let mut next = items.clone();
@@ -635,6 +680,7 @@ impl TodoStore {
     }
 
     pub fn delete_progress(&self, id: &str, index: usize) -> Result<TodoItem, String> {
+        self.check_writable()?;
         let mut items = self.items.lock();
         let mut next = items.clone();
         let item = next
@@ -655,6 +701,7 @@ impl TodoStore {
     /// silently dropping a row. Only `sort_order` changes — due dates and
     /// priorities still govern the top-level view.
     pub fn reorder_children(&self, parent_id: &str, ordered_ids: &[String]) -> Result<Vec<TodoItem>, String> {
+        self.check_writable()?;
         let mut items = self.items.lock();
         let mut next = items.clone();
         if !next.iter().any(|item| item.id == parent_id) {
@@ -1093,10 +1140,13 @@ fn sibling(file: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-fn quarantine(file: &Path) {
+/// Move a corrupt file aside, returning whether the bad bytes are preserved.
+/// A failed rename means the original still sits at `file`; load must stay
+/// read-only so a later save cannot replace it.
+fn quarantine(file: &Path) -> bool {
     // A rename can fail (locked file, read-only volume); the caller keeps going
-    // with an empty list either way.
-    let _ = fs::rename(file, sibling(file, ".bad"));
+    // with an empty list either way, but refuses to write if it failed.
+    fs::rename(file, sibling(file, ".bad")).is_ok()
 }
 
 #[cfg(test)]
@@ -2091,6 +2141,60 @@ mod tests {
             s.update_progress(&item.id, 9, "x").unwrap_err(),
             ERR_MISSING_PROGRESS
         );
+    }
+
+    #[test]
+    fn future_version_file_survives_every_mutation_path() {
+        let dir = TempDir::new("future-version-write");
+        let original = r#"{"version":9,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+        let s = store(&dir);
+        assert!(s.list().is_empty());
+        assert_eq!(s.create(input("新待办")).unwrap_err(), ERR_READ_ONLY);
+        assert_eq!(
+            s.update("t1-1", TodoPatch::default()).unwrap_err(),
+            ERR_READ_ONLY
+        );
+        assert_eq!(s.set_done("t1-1", true).unwrap_err(), ERR_READ_ONLY);
+        assert_eq!(s.delete("t1-1").unwrap_err(), ERR_READ_ONLY);
+        assert_eq!(
+            s.import_json_with_snapshot(original).unwrap_err(),
+            "待办文件版本不支持"
+        );
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
+        // Reading/exporting the (empty) in-memory view stays available so the
+        // user can still inspect state and import a replacement through the UI.
+        s.export_json().unwrap();
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
+    }
+
+    #[test]
+    fn future_version_file_recovers_after_explicit_import() {
+        let dir = TempDir::new("future-version-import");
+        let original = r#"{"version":9,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+        let s = store(&dir);
+        // A rejected import must not release the lock.
+        assert_eq!(
+            s.import_json_with_snapshot(original).unwrap_err(),
+            "待办文件版本不支持"
+        );
+        assert_eq!(
+            s.import_json_with_snapshot(r#"{"version":6,"items":[]}"#)
+                .unwrap(),
+            0
+        );
+        assert_eq!(s.create(input("新待办")).unwrap().title, "新待办");
+        assert!(fs::read_to_string(dir.file()).unwrap().contains("新待办"));
+    }
+
+    #[test]
+    fn corrupt_file_that_cannot_be_quarantined_stays_read_only() {
+        let dir = TempDir::new("corrupt-unmoved");
+        // A directory at todos.json makes reads and renames both fail on Windows.
+        fs::create_dir(dir.file()).unwrap();
+        let s = store(&dir);
+        assert_eq!(s.create(input("新待办")).unwrap_err(), ERR_READ_ONLY);
     }
 
     #[test]
