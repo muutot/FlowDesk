@@ -31,6 +31,15 @@ describe("快速添加接线", () => {
     expect(page).toContain(
       "setCancelledQuickAddTokens([]);\n                  if (error)",
     );
+    expect(page).toContain("保存并加入我的今天");
+    expect(page).toContain('type="checkbox"');
+    expect(page).toContain(
+      "quickAddCanJoinMyDay = quickAdd.ok && !quickAdd.patch.due_date",
+    );
+    expect(css).toContain(".todo-quick-join {");
+    expect(css).toContain(
+      ".todo-list-tab .todo-compose .todo-quick-join input {",
+    );
     expect(css).toContain(".todo-quick-tokens {");
     expect(css).toContain('.todo-quick-token[aria-pressed="false"] {');
   });

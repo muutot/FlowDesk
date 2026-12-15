@@ -135,6 +135,7 @@
 
 ## [Unreleased]
 
+- (todos) 清单新增框可勾选“保存并加入我的今天”：仅无截止日期的新待办可用，创建并刷新后以返回 ID 加入本地选择，不改 todos.json、截止日期或 IPC。
 - (todos) 「我的今天」支持上移/下移手动排序，顺序只保存在 localStorage；不改动截止日期、todos.json 或 IPC。
 
 - :zap: [desktop]: destroy closed WebViews and recreate on demand; release UI report caches/subscriptions in tray mode; add `--tray` startup and limit async worker count.

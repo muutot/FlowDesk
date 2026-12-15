@@ -4300,6 +4300,17 @@ textarea { font-size: inherit; }
   border-color: var(--glass-edge); background: transparent; color: var(--faint);
   text-decoration: line-through;
 }
+.todo-quick-join {
+  display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto;
+  min-height: 34px; color: var(--muted); font-size: var(--font-caption);
+  white-space: nowrap;
+}
+.todo-quick-join input,
+.todo-list-tab .todo-compose .todo-quick-join input {
+  flex: 0 0 auto; width: 14px; min-width: 14px; min-height: 14px;
+  padding: 0; margin: 0; accent-color: var(--accent-blue);
+}
+.todo-quick-join input:disabled { opacity: .55; cursor: not-allowed; }
 .todo-filter-edit { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
 .todo-review-open { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
 .todo-workbench-review { margin: 4px 0 12px; }

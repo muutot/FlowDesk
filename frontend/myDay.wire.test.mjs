@@ -60,6 +60,19 @@ describe("我的今天接线", () => {
     expect(page).not.toContain("setTodoSortOrder");
   });
 
+  it("新待办在刷新后加入今天，避免旧 items 清掉新 ID", () => {
+    expect(page).toContain(
+      "const joinMyDay = quickAddJoinMyDay && quickAddCanJoinMyDay;",
+    );
+    expect(page).toContain(".then((created) => {");
+    expect(page).toContain("return reload().then(() => {");
+    expect(page).toContain("if (joinMyDay && canJoinMyDay(created))");
+    expect(page).toContain(
+      "storeMyDay(toggleMyDaySelection(myDayView.state, created.id));",
+    );
+    expect(page).toContain('aria-label="保存并加入我的今天"');
+  });
+
   it("新功能不引入计时器、订阅或动画", () => {
     expect(workbench).not.toContain("setInterval");
     expect(workbench).not.toContain("addEventListener");

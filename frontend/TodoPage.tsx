@@ -178,6 +178,7 @@ export default function TodoPage() {
   const [cancelledQuickAddTokens, setCancelledQuickAddTokens] = useState<
     string[]
   >([]);
+  const [quickAddJoinMyDay, setQuickAddJoinMyDay] = useState(false);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -417,6 +418,7 @@ export default function TodoPage() {
     [draft, cancelledQuickAddTokens],
   );
   const quickAddTokens: QuickAddToken[] = quickAdd.ok ? quickAdd.tokens : [];
+  const quickAddCanJoinMyDay = quickAdd.ok && !quickAdd.patch.due_date;
   const quickAddHint =
     draft.trim() && quickAdd.ok
       ? formatQuickAddPreview(quickAdd.preview)
@@ -429,14 +431,20 @@ export default function TodoPage() {
     }
     // Clear the box only after the write landed: a failed save keeps the text
     // the user just typed instead of dropping it on the floor.
+    if (!quickAddCanJoinMyDay && quickAddJoinMyDay) setQuickAddJoinMyDay(false);
+    const joinMyDay = quickAddJoinMyDay && quickAddCanJoinMyDay;
     setBusy(true);
     setError("");
     void service
       .createTodo(quickAddToTodoInput(quickAdd.patch))
-      .then(() => {
+      .then((created) => {
         setDraft("");
+        setQuickAddJoinMyDay(false);
         setCancelledQuickAddTokens([]);
-        return reload();
+        return reload().then(() => {
+          if (joinMyDay && canJoinMyDay(created))
+            storeMyDay(toggleMyDaySelection(myDayView.state, created.id));
+        });
       })
       .catch((e) => setError(String(e)))
       .finally(() => setBusy(false));
@@ -1143,6 +1151,20 @@ export default function TodoPage() {
                 </div>
               )}
             </div>
+            <label className="todo-quick-join">
+              <input
+                type="checkbox"
+                checked={quickAddJoinMyDay}
+                disabled={
+                  (!service.desktop && !service.todosDemo) ||
+                  busy ||
+                  !quickAddCanJoinMyDay
+                }
+                aria-label="保存并加入我的今天"
+                onChange={(e) => setQuickAddJoinMyDay(e.target.checked)}
+              />
+              保存并加入我的今天
+            </label>
             <button
               type="submit"
               className="primary-button"
