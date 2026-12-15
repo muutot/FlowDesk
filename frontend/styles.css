@@ -4259,6 +4259,16 @@ textarea { font-size: inherit; }
 .todo-my-day-actions button:disabled {
   opacity: .4; cursor: default;
 }
+.todo-workbench-actions {
+  display: flex; flex: 0 0 auto; align-items: center; gap: 4px;
+}
+.todo-workbench-actions button {
+  min-height: 24px; padding: 0 7px;
+  font-size: var(--font-caption); line-height: 1;
+}
+.todo-workbench-actions button:disabled {
+  opacity: .4; cursor: default;
+}
 @media (max-width: 760px) {
   .todo-my-day-grid { grid-template-columns: minmax(0, 1fr); }
 }

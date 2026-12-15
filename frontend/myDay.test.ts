@@ -172,6 +172,25 @@ describe("我的今天本地选择状态", () => {
     expect(TODO_MY_DAY_KEY).toBe("flowdesk-todo-my-day");
   });
 
+  it("到期任务加入今天和完成都不会改写任务本身", () => {
+    const due = item("due", { due_date: "2026-12-31" });
+    const saved = state({ selectedIds: ["due"], focusIds: ["due"] });
+    const joined = toggleMyDaySelection(state(), due.id);
+    expect(joined.selectedIds).toEqual(["due"]);
+    expect(due.due_date).toBe("2026-12-31");
+    expect(due.done).toBe(false);
+
+    const completed = reconcileMyDay(
+      saved,
+      [item("due", { due_date: "2026-12-31", done: true })],
+      now,
+    );
+    expect(completed.state.selectedIds).toEqual([]);
+    expect(completed.state.focusIds).toEqual([]);
+    expect(completed.changed).toBe(true);
+    expect(due.due_date).toBe("2026-12-31");
+  });
+
   it("手动排序保留被移动项之外的顺序、焦点与其余状态，并持久化往返", () => {
     const selected = state({
       selectedIds: ["a", "b", "c", "d"],

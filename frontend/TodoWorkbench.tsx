@@ -2,6 +2,7 @@ import type { TodoItem } from "./types";
 import { Panel, Note } from "./components";
 import {
   buildTodoTree,
+  canJoinMyDay,
   childProgress,
   dueState,
   formatDueLabel,
@@ -12,6 +13,10 @@ import {
 type WorkbenchProps = {
   items: TodoItem[];
   onOpen: (item: TodoItem) => void;
+  busy?: boolean;
+  selectedIds?: string[];
+  onToggleJoin?: (id: string) => void;
+  onComplete?: (id: string) => void;
   selectedItems?: TodoItem[];
   leftoverItems?: TodoItem[];
   focusIds?: string[];
@@ -33,6 +38,10 @@ type WorkbenchProps = {
 export default function TodoWorkbench({
   items,
   onOpen,
+  busy = false,
+  selectedIds = [],
+  onToggleJoin,
+  onComplete,
   selectedItems = [],
   leftoverItems = [],
   focusIds = [],
@@ -59,7 +68,10 @@ export default function TodoWorkbench({
     )
     .slice(0, 5);
 
-  const row = ({ parent, children }: (typeof tree)[number]) => {
+  const row = (
+    { parent, children }: (typeof tree)[number],
+    dueActions = false,
+  ) => {
     const state = dueState(parent);
     const ratio = childProgress(children);
     return (
@@ -105,6 +117,29 @@ export default function TodoWorkbench({
             className={"todo-priority-dot p" + parent.priority}
             aria-label={`优先级 ${parent.priority}`}
           />
+        )}
+        {dueActions && (
+          <span className="todo-workbench-actions">
+            <button
+              type="button"
+              aria-pressed={selectedIds.includes(parent.id)}
+              aria-label={`${selectedIds.includes(parent.id) ? "移出今天" : "加入今天"}：${parent.title}`}
+              title="只改本地今天选择，不改截止日期"
+              disabled={busy || !canJoinMyDay(parent)}
+              onClick={() => onToggleJoin?.(parent.id)}
+            >
+              {selectedIds.includes(parent.id) ? "移出今天" : "加入今天"}
+            </button>
+            <button
+              type="button"
+              aria-label={`标记为已完成：${parent.title}`}
+              title="完成会保留截止记录；重复任务按现有规则生成下一实例"
+              disabled={busy}
+              onClick={() => onComplete?.(parent.id)}
+            >
+              完成
+            </button>
+          </span>
         )}
       </li>
     );
@@ -279,7 +314,9 @@ export default function TodoWorkbench({
           {dueToday.length === 0 ? (
             <p className="todo-hint">今天没有到期或逾期条目。</p>
           ) : (
-            <ul className="todo-list">{dueToday.map(row)}</ul>
+            <ul className="todo-list">
+              {dueToday.map((entry) => row(entry, true))}
+            </ul>
           )}
           <Note>
             截止日期算到当天结束；填了截止时间的条目过了那一刻即算逾期。
@@ -295,7 +332,7 @@ export default function TodoWorkbench({
         {upcoming.length === 0 ? (
           <p className="todo-hint">没有设置未来截止日期的待办。</p>
         ) : (
-          <ul className="todo-list">{upcoming.map(row)}</ul>
+          <ul className="todo-list">{upcoming.map((entry) => row(entry))}</ul>
         )}
       </Panel>
     </>

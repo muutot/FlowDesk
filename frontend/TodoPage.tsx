@@ -911,6 +911,15 @@ export default function TodoPage() {
           <TodoWorkbench
             items={items}
             onOpen={(item) => openDetail(item.id)}
+            busy={busy}
+            selectedIds={myDayView.state.selectedIds}
+            onToggleJoin={(id) =>
+              storeMyDay(toggleMyDaySelection(myDayView.state, id))
+            }
+            onComplete={(id) => {
+              const item = byId.get(id);
+              if (item) toggle(item);
+            }}
             selectedItems={myDayItems.selected}
             leftoverItems={myDayItems.leftovers}
             focusIds={myDayView.state.focusIds}

@@ -73,6 +73,22 @@ describe("我的今天接线", () => {
     expect(page).toContain('aria-label="保存并加入我的今天"');
   });
 
+  it("到期行可直接加入今天或完成，未来截止行仍只读", () => {
+    expect(workbench).toContain("onToggleJoin?: (id: string) => void;");
+    expect(workbench).toContain("onComplete?: (id: string) => void;");
+    expect(workbench).toContain("disabled={busy || !canJoinMyDay(parent)}");
+    expect(workbench).toContain("aria-label={`标记为已完成：${parent.title}`}");
+    expect(workbench).toContain("dueToday.map((entry) => row(entry, true))");
+    expect(workbench).toContain("upcoming.map((entry) => row(entry))");
+    expect(page).toContain("selectedIds={myDayView.state.selectedIds}");
+    expect(page).toContain("onToggleJoin={(id) =>");
+    expect(page).toContain(
+      "storeMyDay(toggleMyDaySelection(myDayView.state, id))",
+    );
+    expect(css).toContain(".todo-workbench-actions {");
+    expect(css).toContain(".todo-workbench-actions button:disabled {");
+  });
+
   it("新功能不引入计时器、订阅或动画", () => {
     expect(workbench).not.toContain("setInterval");
     expect(workbench).not.toContain("addEventListener");
