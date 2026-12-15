@@ -1,3 +1,4 @@
+import { myDayEstimatedMinutes } from "./myDay";
 import type { TodoItem } from "./types";
 import { Panel, Note } from "./components";
 import {
@@ -68,6 +69,8 @@ export default function TodoWorkbench({
     )
     .slice(0, 5);
 
+  const selectedMinutes = myDayEstimatedMinutes(selectedItems);
+  const selectedLabel = `我的今天 ${selectedItems.length} 条，预估 ${selectedMinutes} 分钟`;
   const row = (
     { parent, children }: (typeof tree)[number],
     dueActions = false,
@@ -266,7 +269,11 @@ export default function TodoWorkbench({
         <Panel
           title="我的今天"
           eyebrow="MY TODAY"
-          action={<span className="panel-tag">{selectedItems.length} 条</span>}
+          action={
+            <span className="panel-tag" aria-label={selectedLabel}>
+              {selectedItems.length} 条 · 预估 {selectedMinutes} 分钟
+            </span>
+          }
         >
           {selectedItems.length === 0 ? (
             <p className="todo-hint">从清单或下方到期条目挑选今天要做的事。</p>

@@ -144,6 +144,17 @@ export function reconcileMyDay(
   };
 }
 
+export function myDayEstimatedMinutes(selectedItems: TodoItem[]): number {
+  return selectedItems.reduce((total, item) => {
+    const minutes = item.duration_minutes;
+    return typeof minutes === "number" &&
+      Number.isFinite(minutes) &&
+      minutes > 0
+      ? total + minutes
+      : total;
+  }, 0);
+}
+
 export function toggleMyDaySelection(
   state: MyDayState,
   id: string,

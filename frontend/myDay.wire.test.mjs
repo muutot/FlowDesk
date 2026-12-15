@@ -60,6 +60,15 @@ describe("我的今天接线", () => {
     expect(page).not.toContain("setTodoSortOrder");
   });
 
+  it("我的今天显示预估负荷但不设置任意容量阈值", () => {
+    expect(workbench).toContain('from "./myDay"');
+    expect(workbench).toContain("myDayEstimatedMinutes(selectedItems)");
+    expect(workbench).toContain("aria-label={selectedLabel}");
+    expect(workbench).toContain("预估 {selectedMinutes} 分钟");
+    expect(workbench).not.toContain("overload");
+    expect(workbench).not.toContain("budget");
+  });
+
   it("新待办在刷新后加入今天，避免旧 items 清掉新 ID", () => {
     expect(page).toContain(
       "const joinMyDay = quickAddJoinMyDay && quickAddCanJoinMyDay;",

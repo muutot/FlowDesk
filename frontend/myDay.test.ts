@@ -7,6 +7,7 @@ import {
   dismissMyDayLeftover,
   emptyMyDayState,
   formatMyDayState,
+  myDayEstimatedMinutes,
   parseMyDayState,
   promoteMyDayLeftover,
   reconcileMyDay,
@@ -170,6 +171,22 @@ describe("我的今天本地选择状态", () => {
     expect(reordered.selectedIds).toEqual(["b", "c", "a", "d"]);
     expect(original).toEqual(ids);
     expect(TODO_MY_DAY_KEY).toBe("flowdesk-todo-my-day");
+  });
+
+  it("今天的预估负荷只累加有效的正数分钟", () => {
+    const items = [
+      item("a", { duration_minutes: 30 }),
+      item("none"),
+      item("zero", { duration_minutes: 0 }),
+      item("b", { duration_minutes: 90 }),
+      item("negative", { duration_minutes: -5 }),
+      item("nan", { duration_minutes: Number.NaN }),
+      item("infinite", { duration_minutes: Number.POSITIVE_INFINITY }),
+    ];
+    const before = JSON.stringify(items);
+    expect(myDayEstimatedMinutes(items)).toBe(120);
+    expect(myDayEstimatedMinutes([])).toBe(0);
+    expect(JSON.stringify(items)).toBe(before);
   });
 
   it("到期任务加入今天和完成都不会改写任务本身", () => {
