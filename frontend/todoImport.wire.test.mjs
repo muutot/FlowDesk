@@ -1,0 +1,58 @@
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+
+const read = (name) =>
+  fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
+const service = read("service.ts");
+const app = read("App.tsx");
+const helper = read("todoImport.ts");
+const main = read("../src-tauri/src/main.rs");
+const todo = read("../src/todo.rs");
+
+describe("待办导入安全接线", () => {
+  it("先读取并预览，确认后才提交", () => {
+    expect(service).toContain("export async function readTodosImport()");
+    expect(service).toContain("export async function commitTodosImport(");
+    expect(service).toContain(
+      'invoke<TodoImportPreview>("preview_todo_import", { text })',
+    );
+    expect(service).toContain('invoke<number>("import_todos", { text })');
+    expect(service).not.toContain("importTodosFile");
+    expect(app).toContain("service.readTodosImport()");
+    expect(app).toContain('setModal("todos-import")');
+    expect(app).toContain("service.commitTodosImport(");
+    expect(app).toContain("确认导入待办");
+  });
+
+  it("桌面命令与快照写入后端并注册", () => {
+    expect(main).toContain("fn preview_todo_import(");
+    expect(main).toContain("fn import_todos(");
+    expect(main).toContain("state.preview_import_json(&text)");
+    expect(main).toContain("fn restore_todos_snapshot(");
+    expect(main).toContain("state.restore_todos_snapshot()");
+    expect(main).toContain("preview_todo_import,");
+    expect(main).toContain("restore_todos_snapshot,");
+    expect(todo).toContain("pub fn import_json_with_snapshot(");
+    expect(todo).toContain("pub fn restore_todos_snapshot(");
+    expect(service).toContain('invoke<number>("restore_todos_snapshot")');
+  });
+
+  it("预览弹窗显示版本与分层条数，并说明快照可恢复", () => {
+    expect(app).toContain("todoImportDraft.preview.version");
+    expect(app).toContain("todoImportDraft.preview.top_level");
+    expect(app).toContain("todoImportDraft.preview.children");
+    expect(app).toContain("todoImportDraft.preview.total");
+    expect(app).toContain("恢复导入前快照");
+    expect(app).toContain("导入前会自动保存一份本地快照");
+  });
+
+  it("浏览器演示只计数，恢复按钮禁用且不调用 Tauri", () => {
+    expect(helper).toContain("export function previewTodoImportText(");
+    expect(service).toContain(
+      'if (!desktop) throw new Error("演示模式不访问本地待办数据")',
+    );
+    expect(service).toContain(": previewTodoImportText(text)");
+    expect(app).toContain("disabled={!service.desktop || busy}");
+    expect(app).toContain("浏览器演示只预览数量，不会写入本地数据");
+  });
+});

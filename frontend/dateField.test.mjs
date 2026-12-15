@@ -259,10 +259,16 @@ describe("导出导入与快捷键接线", () => {
   it("后端有导出/导入命令并注册", () => {
     expect(svc).toContain('invoke<string>("export_todos")');
     expect(svc).toContain('invoke<number>("import_todos"');
+    expect(svc).toContain('invoke<TodoImportPreview>("preview_todo_import"');
+    expect(svc).toContain('invoke<number>("restore_todos_snapshot")');
+    expect(svc).not.toContain("importTodosFile");
     expect(mainRs).toContain("fn export_todos(");
     expect(mainRs).toContain("fn import_todos(");
+    expect(mainRs).toContain("fn preview_todo_import(");
+    expect(mainRs).toContain("fn restore_todos_snapshot(");
     expect(todoRs).toContain("pub fn export_json(");
     expect(todoRs).toContain("pub fn import_json(");
+    expect(todoRs).toContain("pub fn import_json_with_snapshot(");
   });
 
   it("演示待办包含进展示例，便于查看导出层级", () => {
@@ -287,7 +293,10 @@ describe("导出导入与快捷键接线", () => {
     expect(app).toContain("service.exportTodosFile()");
     expect(app).toContain(".exportTodosMarkdown({ start, end })");
     expect(app).toContain("service.exportTodosMarkdown(null)");
-    expect(app).toContain("service.importTodosFile()");
+    expect(app).toContain("service.readTodosImport()");
+    expect(app).toContain("service.commitTodosImport(");
+    expect(app).toContain("service.restoreTodosSnapshot()");
+    expect(app).toContain("确认导入待办");
     expect(app).toContain("导出待办");
     expect(app).toContain("导出 Markdown");
     expect(app).toContain("导出 JSON");

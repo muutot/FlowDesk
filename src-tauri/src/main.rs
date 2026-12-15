@@ -7,7 +7,9 @@ mod toast_identity;
 mod ui_events;
 use desktop_actions::{dispatch, DesktopAction, DesktopActions};
 use flowdesk::runtime::Runtime;
-use flowdesk::todo::{TodoDoneResult, TodoInput, TodoItem, TodoPatch, TodoStore};
+use flowdesk::todo::{
+    TodoDoneResult, TodoImportPreview, TodoInput, TodoItem, TodoPatch, TodoStore,
+};
 use flowdesk::todo_reminder;
 use serde_json::Value;
 use std::sync::{
@@ -352,9 +354,22 @@ fn reorder_todo_children(
 fn export_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<String, String> {
     state.export_json()
 }
+/// Count what a todo import would replace. Read-only: the live list and its
+/// snapshot are untouched until the user confirms the import.
+#[tauri::command]
+fn preview_todo_import(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    text: String,
+) -> Result<TodoImportPreview, String> {
+    state.preview_import_json(&text)
+}
 #[tauri::command]
 fn import_todos(state: tauri::State<'_, Arc<TodoStore>>, text: String) -> Result<usize, String> {
-    state.import_json(&text)
+    state.import_json_with_snapshot(&text)
+}
+#[tauri::command]
+fn restore_todos_snapshot(state: tauri::State<'_, Arc<TodoStore>>) -> Result<usize, String> {
+    state.restore_todos_snapshot()
 }
 
 /// Desktop reminder settings, persisted in `reminders.json` next to the other
@@ -1022,6 +1037,8 @@ fn main() {
             reorder_todo_children,
         export_todos,
         import_todos,
+        preview_todo_import,
+        restore_todos_snapshot,
             add_todo_progress,
             update_todo_progress,
             delete_todo_progress,

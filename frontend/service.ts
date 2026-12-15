@@ -10,7 +10,14 @@ import type {
 } from "./types";
 import { demoReport, dateKey, reportCSV } from "./lib";
 import type { WeeklyListKind } from "./todos";
-import { formatTodosMarkdown, formatWeeklyList, selectWeeklyTodos } from "./todos";
+import {
+  formatTodosMarkdown,
+  formatWeeklyList,
+  selectWeeklyTodos,
+} from "./todos";
+import { previewTodoImportText } from "./todoImport";
+import type { TodoImportPreview } from "./todoImport";
+export type { TodoImportPreview } from "./todoImport";
 import { IconCache, MAX_ICON_CACHE_ENTRIES, mergeIconState } from "./iconCache";
 export const desktop = isTauri();
 export const initialDemo =
@@ -44,10 +51,7 @@ function fgSeedRandom(seed: string): () => number {
 /// a plausible workday shape — IDE after breakfast, meetings midday, browser
 /// throughout, some game at night. Same seed for a date always yields the
 /// same shape, so switching ranges stays stable.
-function demoForeground(
-  start: string,
-  end: string,
-): ForegroundReport {
+function demoForeground(start: string, end: string): ForegroundReport {
   const dayMs = (d: string) => new Date(d + "T12:00:00").getTime();
   const shiftDate = (d: string, days: number) =>
     dateKey(new Date(dayMs(d) + days * 86400000));
@@ -72,11 +76,7 @@ function demoForeground(
   };
   const byDate: ForegroundReport["by_date"] = [];
   const perApp = new Map<string, number>();
-  for (
-    let d = start;
-    d <= end;
-    d = shiftDate(d, 1)
-  ) {
+  for (let d = start; d <= end; d = shiftDate(d, 1)) {
     const wd = weekdayOf(d);
     const isWeekend = wd === 0 || wd === 6;
     const dayRand = fgSeedRandom("fg-day-" + d);
@@ -90,12 +90,11 @@ function demoForeground(
       );
       for (const app of apps) {
         const profile = PROFILE.find((pr) => pr.app === app)!;
-        const secs = Math.round(slot * profile.weight * 2 * (0.7 + dayRand() * 0.6));
-        if (secs <= 0) continue;
-        cats.set(
-          profile.category,
-          (cats.get(profile.category) ?? 0) + secs,
+        const secs = Math.round(
+          slot * profile.weight * 2 * (0.7 + dayRand() * 0.6),
         );
+        if (secs <= 0) continue;
+        cats.set(profile.category, (cats.get(profile.category) ?? 0) + secs);
         perApp.set(app, (perApp.get(app) ?? 0) + secs);
       }
     }
@@ -111,18 +110,14 @@ function demoForeground(
   const categories = new Map<string, number>();
   for (const day of byDate) {
     for (const c of day.categories) {
-      categories.set(
-        c.category,
-        (categories.get(c.category) ?? 0) + c.seconds,
-      );
+      categories.set(c.category, (categories.get(c.category) ?? 0) + c.seconds);
     }
   }
   const apps = [...perApp]
     .map(([app, seconds]) => ({
       app,
       seconds,
-      category:
-        PROFILE.find((pr) => pr.app === app)?.category ?? "other",
+      category: PROFILE.find((pr) => pr.app === app)?.category ?? "other",
     }))
     .sort((a, b) => b.seconds - a.seconds);
   const byHour = Array.from({ length: 24 }, (_, hour) => {
@@ -261,7 +256,9 @@ export async function getStatus(demo: boolean): Promise<Status> {
 /// Display icons for foreground apps (exe name -> PNG data URL). Running apps
 /// resolve fresh from their process; apps that are merely closed come back
 /// from the persistent icons/ disk cache; never-seen apps come back absent.
-export async function getAppIcons(apps: string[]): Promise<Record<string, string>> {
+export async function getAppIcons(
+  apps: string[],
+): Promise<Record<string, string>> {
   if (!desktop || apps.length === 0) return {};
   return invoke<Record<string, string>>("get_app_icons", { apps });
 }
@@ -412,13 +409,17 @@ export async function selectImport(): Promise<string | null> {
 }
 /** Export todos as Markdown: one item per line, completion time only, with
  *  children/progress nested. An optional date range filters by activity. */
-export async function exportTodosMarkdown(range: {
-  start: string;
-  end: string;
-} | null): Promise<boolean> {
+export async function exportTodosMarkdown(
+  range: {
+    start: string;
+    end: string;
+  } | null,
+): Promise<boolean> {
   const name =
     "flowdesk-todos-" +
-    (range ? `${range.start}-${range.end}` : new Date().toISOString().slice(0, 10)) +
+    (range
+      ? `${range.start}-${range.end}`
+      : new Date().toISOString().slice(0, 10)) +
     ".md";
   const text = formatTodosMarkdown(await listTodos(), range);
   if (!desktop) {
@@ -439,7 +440,8 @@ export async function exportTodosMarkdown(range: {
 /** Export the whole todo list to a user-chosen JSON file (desktop) or a
  * browser download. The text is the same v4 file format used on disk. */
 export async function exportTodosFile(): Promise<boolean> {
-  const name = "flowdesk-todos-" + new Date().toISOString().slice(0, 10) + ".json";
+  const name =
+    "flowdesk-todos-" + new Date().toISOString().slice(0, 10) + ".json";
   const text = desktop
     ? await invoke<string>("export_todos")
     : JSON.stringify({ version: 4, items: await listTodos() }, null, 2);
@@ -458,10 +460,15 @@ export async function exportTodosFile(): Promise<boolean> {
   return true;
 }
 
-/** Pick a JSON file, replace the whole list, return the imported row count.
- * null means the user cancelled. Desktop uses the native dialog; the browser
- * uses a hidden file input for the demo preview. */
-export async function importTodosFile(): Promise<number | null> {
+/**
+ * Pick a todo JSON without changing anything. Desktop previews through the
+ * backend (which applies the same validation as import); the browser demo only
+ * counts rows locally and never calls Tauri. `null` means the user cancelled.
+ */
+export async function readTodosImport(): Promise<{
+  text: string;
+  preview: TodoImportPreview;
+} | null> {
   let text: string | null;
   if (desktop) {
     const { open } = await import("@tauri-apps/plugin-dialog");
@@ -489,6 +496,16 @@ export async function importTodosFile(): Promise<number | null> {
     });
   }
   if (text === null) return null;
+  const preview = desktop
+    ? await invoke<TodoImportPreview>("preview_todo_import", { text })
+    : previewTodoImportText(text);
+  return { text, preview };
+}
+
+/** Replace the whole todo list after an explicit confirmation. The backend
+ *  takes a recoverable snapshot of the previous list first; browser demo only
+ *  swaps the local fixture and persists nothing. */
+export async function commitTodosImport(text: string): Promise<number> {
   if (todosDemoNow()) {
     const parsed = JSON.parse(text);
     const items = Array.isArray(parsed?.items) ? parsed.items : [];
@@ -496,6 +513,13 @@ export async function importTodosFile(): Promise<number | null> {
     return items.length;
   }
   return invoke<number>("import_todos", { text });
+}
+
+/** Restore the snapshot taken before the last todo import. Desktop only: the
+ *  browser demo has no on-disk list to recover. */
+export async function restoreTodosSnapshot(): Promise<number> {
+  if (!desktop) throw new Error("演示模式不访问本地待办数据");
+  return invoke<number>("restore_todos_snapshot");
 }
 
 export type ReminderSettings = { enabled: boolean; lead_minutes: number };
@@ -537,10 +561,15 @@ export async function resetPanelPlacement(): Promise<void> {
 const todosDemoNow = () =>
   !desktop &&
   (new URLSearchParams(location.search).get("todos-demo") === "1" ||
-    (typeof window !== "undefined" && window.localStorage.getItem("todos-demo") === "1"));
+    (typeof window !== "undefined" &&
+      window.localStorage.getItem("todos-demo") === "1"));
 // Debug/inspection hook: set window.__TODO_FIXTURE__ before the app loads to
 // supply exact items for visual verification. Never read in desktop mode.
-declare global { interface Window { __TODO_FIXTURE__?: TodoItem[] } }
+declare global {
+  interface Window {
+    __TODO_FIXTURE__?: TodoItem[];
+  }
+}
 export const todosDemo = todosDemoNow();
 
 let demoItems: TodoItem[] | null = null;
@@ -550,11 +579,22 @@ function demoItem(
   extra: Partial<TodoItem> = {},
 ): TodoItem {
   return {
-    id, title, notes: "", done: false,
-    created_at: new Date().toISOString(), done_at: null,
-    due_date: null, due_time: null, repeat_rule: null,
-    duration_minutes: null, reminder_lead_seconds: null,
-    priority: 0, tags: [], parent_id: null, progress: [], ...extra,
+    id,
+    title,
+    notes: "",
+    done: false,
+    created_at: new Date().toISOString(),
+    done_at: null,
+    due_date: null,
+    due_time: null,
+    repeat_rule: null,
+    duration_minutes: null,
+    reminder_lead_seconds: null,
+    priority: 0,
+    tags: [],
+    parent_id: null,
+    progress: [],
+    ...extra,
   };
 }
 /**
@@ -565,7 +605,8 @@ function demoItem(
 function demoFixtures(): TodoItem[] {
   if (demoItems) return demoItems;
   const now = Date.now();
-  const hoursAgo = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
+  const hoursAgo = (hours: number) =>
+    new Date(now - hours * 3_600_000).toISOString();
   demoItems = [
     demoItem("demo-paper", "论文阅读", {
       progress: [{ at: hoursAgo(2), text: "梳理完引言与相关工作" }],
@@ -580,10 +621,22 @@ function demoFixtures(): TodoItem[] {
       sort_order: 0,
       progress: [{ at: hoursAgo(5), text: "读完摘要，整理三条结论" }],
     }),
-    demoItem("demo-paper-minimax", "Minimax M4", { parent_id: "demo-paper", sort_order: 1 }),
-    demoItem("demo-paper-attention", "Attention", { parent_id: "demo-paper", sort_order: 2 }),
-    demoItem("demo-paper-megamoe", "MegaMoe", { parent_id: "demo-paper", sort_order: 3 }),
-    demoItem("demo-paper-kvu", "KVU", { parent_id: "demo-paper", sort_order: 4 }),
+    demoItem("demo-paper-minimax", "Minimax M4", {
+      parent_id: "demo-paper",
+      sort_order: 1,
+    }),
+    demoItem("demo-paper-attention", "Attention", {
+      parent_id: "demo-paper",
+      sort_order: 2,
+    }),
+    demoItem("demo-paper-megamoe", "MegaMoe", {
+      parent_id: "demo-paper",
+      sort_order: 3,
+    }),
+    demoItem("demo-paper-kvu", "KVU", {
+      parent_id: "demo-paper",
+      sort_order: 4,
+    }),
     demoItem("demo-torch-hif8", "deepseek v4.1 HiF8", {
       parent_id: "demo-torch",
       sort_order: 0,
@@ -600,15 +653,25 @@ function demoFixtures(): TodoItem[] {
       done_at: new Date().toISOString(),
       progress: [{ at: hoursAgo(26), text: "确认精度达标并归档结果" }],
     }),
-    demoItem("demo-torch-w4a8", "deepseek v4.1 W4a8", { parent_id: "demo-torch", sort_order: 2 }),
-    demoItem("demo-profile-deepseek", "Deepseek 4P", { parent_id: "demo-profile", sort_order: 0 }),
-    demoItem("demo-review-gemm", "custom_gemm", { parent_id: "demo-review", sort_order: 0 }),
+    demoItem("demo-torch-w4a8", "deepseek v4.1 W4a8", {
+      parent_id: "demo-torch",
+      sort_order: 2,
+    }),
+    demoItem("demo-profile-deepseek", "Deepseek 4P", {
+      parent_id: "demo-profile",
+      sort_order: 0,
+    }),
+    demoItem("demo-review-gemm", "custom_gemm", {
+      parent_id: "demo-review",
+      sort_order: 0,
+    }),
   ];
   return demoItems;
 }
 
 export async function listTodos(): Promise<TodoItem[]> {
-  if (!desktop) return todosDemoNow() ? (window.__TODO_FIXTURE__ ?? demoFixtures()) : [];
+  if (!desktop)
+    return todosDemoNow() ? (window.__TODO_FIXTURE__ ?? demoFixtures()) : [];
   return invoke<TodoItem[]>("list_todos");
 }
 export async function createTodo(input: TodoInput): Promise<TodoItem> {
@@ -617,7 +680,11 @@ export async function createTodo(input: TodoInput): Promise<TodoItem> {
     // A fixture supplied through __TODO_FIXTURE__ is read-only by design: don't
     // silently mutate a caller-owned array; take a local copy first.
     if (fixtures === window.__TODO_FIXTURE__) demoItems = [...fixtures];
-    const item = demoItem("demo-" + Date.now(), input.title, input as Partial<TodoItem>);
+    const item = demoItem(
+      "demo-" + Date.now(),
+      input.title,
+      input as Partial<TodoItem>,
+    );
     demoItems!.push(item);
     return item;
   }
@@ -640,7 +707,10 @@ export async function setTodoDone(
 ): Promise<TodoDoneResult> {
   if (todosDemoNow()) {
     const item = demoFixtures().find((i) => i.id === id);
-    if (item) { item.done = done; item.done_at = done ? new Date().toISOString() : null; }
+    if (item) {
+      item.done = done;
+      item.done_at = done ? new Date().toISOString() : null;
+    }
     return { item: item as TodoItem, cascaded: [] };
   }
   return invoke<TodoDoneResult>("set_todo_done", { id, done });
@@ -649,7 +719,10 @@ export async function setTodoDone(
 export async function deleteTodo(id: string): Promise<number> {
   if (todosDemoNow()) {
     const items = demoFixtures();
-    const ids = new Set([id, ...items.filter((item) => item.parent_id === id).map((item) => item.id)]);
+    const ids = new Set([
+      id,
+      ...items.filter((item) => item.parent_id === id).map((item) => item.id),
+    ]);
     const before = items.length;
     const next = items.filter((item) => !ids.has(item.id));
     if (items === window.__TODO_FIXTURE__) demoItems = next;
@@ -681,13 +754,13 @@ export async function reorderTodoChildren(
     ) {
       throw new Error("子项顺序必须包含该父项下的全部子项，且不重复");
     }
-    for (const item of siblings) item.sort_order = position.get(item.id) ?? null;
+    for (const item of siblings)
+      item.sort_order = position.get(item.id) ?? null;
     // listTodos() returns the caller-owned fixture verbatim. Clone it so a
     // reorder mutates the same store the next reload reads.
-    if (items === window.__TODO_FIXTURE__) demoItems = items.map((item) => ({ ...item }));
-    return siblings.sort(
-      (a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0),
-    );
+    if (items === window.__TODO_FIXTURE__)
+      demoItems = items.map((item) => ({ ...item }));
+    return siblings.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
   }
   return invoke<TodoItem[]>("reorder_todo_children", { parentId, orderedIds });
 }

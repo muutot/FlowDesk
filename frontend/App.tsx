@@ -185,7 +185,10 @@ function Dialog({
   );
 }
 function stored(key: string): string | null {
-  return localStorage.getItem("flowdesk-" + key) ?? localStorage.getItem("keymouse-" + key);
+  return (
+    localStorage.getItem("flowdesk-" + key) ??
+    localStorage.getItem("keymouse-" + key)
+  );
 }
 
 const EMPTY_ASSIGNMENTS: { app: string; category: string }[] = [];
@@ -241,30 +244,37 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<
-    "date" | "export" | "todos-export" | "import" | "quit" | null
+    | "date"
+    | "export"
+    | "todos-export"
+    | "todos-import"
+    | "todos-restore"
+    | "import"
+    | "quit"
+    | null
   >(null);
   const [custom, setCustom] = useState({ start: range.start, end: range.end });
   const [todoExportRange, setTodoExportRange] = useState({
     start: range.start,
     end: range.end,
   });
+  const [todoImportDraft, setTodoImportDraft] = useState<{
+    text: string;
+    preview: service.TodoImportPreview;
+  } | null>(null);
   const [importText, setImportText] = useState("");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState<SortKey>("total");
   const [limit, setLimit] = useState<LimitValue>(5);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
-  const [theme, setTheme] = useState(
-    () => stored("theme-v3") ?? "dark",
-  );
+  const [theme, setTheme] = useState(() => stored("theme-v3") ?? "dark");
   const [glass, setGlass] = useState(() => {
     const raw = stored("glass");
     if (raw === null) return 70;
     const saved = Number(raw);
     return Number.isFinite(saved) ? Math.min(90, Math.max(0, saved)) : 70;
   });
-  const [still, setStill] = useState(
-    () => stored("still") === "true",
-  );
+  const [still, setStill] = useState(() => stored("still") === "true");
   const [keyAnimation, setKeyAnimation] = useState(
     () => stored("key-animation") !== "false",
   );
@@ -1328,7 +1338,8 @@ export default function App() {
                       <div>
                         <b>桌面提醒</b>
                         <p>
-                          截止时间临近时弹出 Windows 通知。窗口收进托盘时同样会提醒；
+                          截止时间临近时弹出 Windows
+                          通知。窗口收进托盘时同样会提醒；
                           没有窗口可见也不会有任何界面轮询，只在到点的那一刻被唤醒。
                         </p>
                       </div>
@@ -1347,7 +1358,9 @@ export default function App() {
                               );
                               setReminders(next);
                             },
-                            reminders.enabled ? "已关闭桌面提醒" : "已开启桌面提醒",
+                            reminders.enabled
+                              ? "已关闭桌面提醒"
+                              : "已开启桌面提醒",
                           )
                         }
                       >
@@ -1390,8 +1403,8 @@ export default function App() {
                       </div>
                     </div>
                     <Note>
-                      提醒按截止日期与时间计算；只填日期时算到当天 23:59。已完成的条目不提醒，
-                      重启后不再补发已错过的提醒。
+                      提醒按截止日期与时间计算；只填日期时算到当天
+                      23:59。已完成的条目不提醒， 重启后不再补发已错过的提醒。
                     </Note>
                   </Panel>
                 )}
@@ -1502,7 +1515,7 @@ export default function App() {
                         </h3>
                         <p className="backup-card-copy">
                           Markdown 按时间范围导出为可读清单；JSON
-                          导出完整待办数据，可重新导入。导入会用文件内容整体替换当前清单。
+                          导出完整待办数据，导入前先预览条数，确认后整体替换。桌面端导入会自动保存导入前快照，可随时恢复。
                         </p>
                         <div className="backup-card-actions">
                           <button
@@ -1528,17 +1541,26 @@ export default function App() {
                           </button>
                           <button
                             className="secondary-button"
-                            onClick={async () => {
-                              try {
-                                const count = await service.importTodosFile();
-                                if (count !== null) setToast("已导入 " + count + " 条待办");
-                              } catch (e) {
-                                setToast("导入失败：" + String(e));
-                              }
-                            }}
+                            disabled={busy}
+                            onClick={() =>
+                              void act(async () => {
+                                const draft = await service.readTodosImport();
+                                if (!draft) return;
+                                setTodoImportDraft(draft);
+                                setModal("todos-import");
+                              })
+                            }
                           >
                             <Upload size={15} />
                             导入 JSON
+                          </button>
+                          <button
+                            className="secondary-button"
+                            disabled={!service.desktop || busy}
+                            onClick={() => setModal("todos-restore")}
+                          >
+                            <RefreshCw size={15} />
+                            恢复导入前快照
                           </button>
                         </div>
                       </div>
@@ -1645,7 +1667,9 @@ export default function App() {
               <div className="button-row">
                 <button
                   className="primary-button"
-                  onClick={() => (service.desktop ? refreshData() : setDemo(true))}
+                  onClick={() =>
+                    service.desktop ? refreshData() : setDemo(true)
+                  }
                 >
                   {service.desktop ? "重试连接" : "打开演示预览"}
                   <ArrowRight size={16} />
@@ -2037,38 +2061,38 @@ export default function App() {
                               letterClass={"app-avatar app-" + (i % 5)}
                               iconClass="app-rank-icon"
                             />
-                              <div>
-                                <b>{appName(app.app)}</b>
-                                <small>{app.app}</small>
-                              </div>
+                            <div>
+                              <b>{appName(app.app)}</b>
+                              <small>{app.app}</small>
                             </div>
-                            <div className="app-rank-stat">
-                              <span>键盘输入</span>
-                              <b>{number(app.keys)}</b>
+                          </div>
+                          <div className="app-rank-stat">
+                            <span>键盘输入</span>
+                            <b>{number(app.keys)}</b>
+                          </div>
+                          <div className="app-rank-stat">
+                            <span>鼠标点击</span>
+                            <b>{number(app.clicks)}</b>
+                          </div>
+                          <div className="app-rank-share">
+                            <div>
+                              <span>输入占比</span>
+                              <b>{app.share.toFixed(1)}%</b>
                             </div>
-                            <div className="app-rank-stat">
-                              <span>鼠标点击</span>
-                              <b>{number(app.clicks)}</b>
+                            <div className="app-bar">
+                              <i style={{ width: app.share + "%" }} />
                             </div>
-                            <div className="app-rank-share">
-                              <div>
-                                <span>输入占比</span>
-                                <b>{app.share.toFixed(1)}%</b>
-                              </div>
-                              <div className="app-bar">
-                                <i style={{ width: app.share + "%" }} />
-                              </div>
-                            </div>
-                            <div className="app-rank-stat app-rank-time">
-                              <span>
-                                输入活跃 <b>{duration(app.active_seconds)}</b>
-                              </span>
-                              <small>
-                                {app.inputs_per_minute.toFixed(1)} 次/分
-                              </small>
-                            </div>
-                          </article>
-                        ))}
+                          </div>
+                          <div className="app-rank-stat app-rank-time">
+                            <span>
+                              输入活跃 <b>{duration(app.active_seconds)}</b>
+                            </span>
+                            <small>
+                              {app.inputs_per_minute.toFixed(1)} 次/分
+                            </small>
+                          </div>
+                        </article>
+                      ))}
                     </div>
                     {!visibleApps.length && <Empty text="没有匹配的应用记录" />}
                     <Note>
@@ -2096,7 +2120,11 @@ export default function App() {
                       <div className="fg-card-actions">
                         {fgPreset === "year" && <FgHeatLegend />}
                         {fgPreset !== "year" && (
-                          <div className="fg-view-toggle" role="group" aria-label="图表视图">
+                          <div
+                            className="fg-view-toggle"
+                            role="group"
+                            aria-label="图表视图"
+                          >
                             <button
                               className={fgView === "bars" ? "selected" : ""}
                               aria-pressed={fgView === "bars"}
@@ -2113,7 +2141,11 @@ export default function App() {
                             </button>
                           </div>
                         )}
-                        <div className="fg-range-control" role="group" aria-label="前台时长统计维度">
+                        <div
+                          className="fg-range-control"
+                          role="group"
+                          aria-label="前台时长统计维度"
+                        >
                           {FG_PRESETS.map((preset) => (
                             <button
                               key={preset}
@@ -2128,10 +2160,16 @@ export default function App() {
                             </button>
                           ))}
                         </div>
-                        <div className="fg-range-nav" role="group" aria-label="周期导航">
+                        <div
+                          className="fg-range-nav"
+                          role="group"
+                          aria-label="周期导航"
+                        >
                           <button
                             aria-label="上一时段"
-                            onClick={() => setFgAnchor((a) => shiftFgAnchor(fgPreset, a, -1))}
+                            onClick={() =>
+                              setFgAnchor((a) => shiftFgAnchor(fgPreset, a, -1))
+                            }
                           >
                             <ChevronLeft size={14} />
                           </button>
@@ -2146,7 +2184,9 @@ export default function App() {
                           <button
                             aria-label="下一时段"
                             disabled={fgIsCurrent}
-                            onClick={() => setFgAnchor((a) => shiftFgAnchor(fgPreset, a, 1))}
+                            onClick={() =>
+                              setFgAnchor((a) => shiftFgAnchor(fgPreset, a, 1))
+                            }
                           >
                             <ChevronRight size={14} />
                           </button>
@@ -2188,7 +2228,9 @@ export default function App() {
                           <div className="fg-legend" aria-label="分类图例">
                             {foreground.categories.map((cat) => (
                               <span key={cat.category}>
-                                <i style={{ background: fgColor(cat.category) }} />
+                                <i
+                                  style={{ background: fgColor(cat.category) }}
+                                />
                                 {fgLabel(cat.category)}
                               </span>
                             ))}
@@ -2204,7 +2246,9 @@ export default function App() {
                   <div className="fg-overview-cards">
                     <div className="fg-overview-card">
                       <span>前台总时长</span>
-                      <strong>{duration(foreground?.total_seconds ?? 0)}</strong>
+                      <strong>
+                        {duration(foreground?.total_seconds ?? 0)}
+                      </strong>
                     </div>
                     <div className="fg-overview-card">
                       <span>占用应用</span>
@@ -2268,7 +2312,8 @@ export default function App() {
                     分钟或系统睡眠不计入。与「应用洞察」页的输入活跃是两种口径，互不混用。仅记录进程名，不读取窗口标题。
                   </Note>
                 </>
-              )}              {page === "sessions" && (
+              )}{" "}
+              {page === "sessions" && (
                 <>
                   <div className="session-overview">
                     <div>
@@ -2436,14 +2481,20 @@ export default function App() {
       )}
       {modal === "todos-export" && (
         <Dialog title="导出待办清单" onClose={() => setModal(null)}>
-          <p>每行一项，仅保留完成时间；子项与进展按层级缩进。选择时间范围后只导出有活动的项目。</p>
+          <p>
+            每行一项，仅保留完成时间；子项与进展按层级缩进。选择时间范围后只导出有活动的项目。
+          </p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
               const start = String(data.get("start"));
               const end = String(data.get("end"));
-              if (!isValidDateKey(start) || !isValidDateKey(end) || start > end) {
+              if (
+                !isValidDateKey(start) ||
+                !isValidDateKey(end) ||
+                start > end
+              ) {
                 setToast("请选择有效的日期范围。");
                 return;
               }
@@ -2509,6 +2560,62 @@ export default function App() {
               </button>
             </div>
           </form>
+        </Dialog>
+      )}
+      {modal === "todos-import" && todoImportDraft && (
+        <Dialog title="确认导入待办" onClose={() => setModal(null)}>
+          <p>
+            文件版本 {todoImportDraft.preview.version} · 顶层{" "}
+            {todoImportDraft.preview.top_level} / 子项{" "}
+            {todoImportDraft.preview.children} / 共{" "}
+            {todoImportDraft.preview.total} 条
+          </p>
+          <Note>
+            导入会用文件内容整体替换当前清单。导入前会自动保存一份本地快照；如果结果不对，可以用“恢复导入前快照”撤销。浏览器演示只预览数量，不会写入本地数据。
+          </Note>
+          <div className="button-row">
+            <button className="secondary-button" onClick={() => setModal(null)}>
+              取消
+            </button>
+            <button
+              className="primary-button"
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  await service.commitTodosImport(todoImportDraft.text);
+                  setTodoImportDraft(null);
+                  setModal(null);
+                  return true;
+                }, "待办已导入")
+              }
+            >
+              确认导入
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {modal === "todos-restore" && (
+        <Dialog title="恢复导入前快照？" onClose={() => setModal(null)}>
+          <Note>
+            这会用上一次导入前的待办清单覆盖当前清单。如果导入后又添加了待办，先导出一份当前清单再继续。
+          </Note>
+          <div className="button-row">
+            <button className="secondary-button" onClick={() => setModal(null)}>
+              取消
+            </button>
+            <button
+              className="primary-button"
+              disabled={busy}
+              onClick={() =>
+                void act(async () => {
+                  await service.restoreTodosSnapshot();
+                  setModal(null);
+                }, "已恢复导入前快照")
+              }
+            >
+              确认恢复
+            </button>
+          </div>
         </Dialog>
       )}
       {modal === "export" && (

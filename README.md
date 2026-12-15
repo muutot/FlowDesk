@@ -68,15 +68,15 @@ WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免�
 
 ## 工作台与统计
 
-| 页面     | 能力                                                                        |
-| -------- | --------------------------------------------------------------------------- |
-| 总览     | 键盘 / 点击 / 输入活跃秒数 / 峰值速率，等长时段比较，趋势与常用键、应用排行 |
-| 趋势分析 | 日趋势、24 小时分布、输入结构、覆盖日期、活跃分钟、会话数量                 |
-| 键鼠热力 | 全键盘、F 区、功能/导航区、数字小键盘、鼠标轮廓热区及完整键位排行        |
-| 应用洞察 | 前三大应用集中度、搜索与多指标排序、输入构成、活跃投入对比与每应用输入强度  |
-| 活动会话 | 会话时长分布、开始时段分布、平均/最长活跃时长及最近会话时间线              |
+| 页面     | 能力                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 总览     | 键盘 / 点击 / 输入活跃秒数 / 峰值速率，等长时段比较，趋势与常用键、应用排行                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 趋势分析 | 日趋势、24 小时分布、输入结构、覆盖日期、活跃分钟、会话数量                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| 键鼠热力 | 全键盘、F 区、功能/导航区、数字小键盘、鼠标轮廓热区及完整键位排行                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| 应用洞察 | 前三大应用集中度、搜索与多指标排序、输入构成、活跃投入对比与每应用输入强度                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| 活动会话 | 会话时长分布、开始时段分布、平均/最长活跃时长及最近会话时间线                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | 待办清单 | 四个子页签：工作台（今日输入+到期/逾期+接下来）、日历（日/周/月/日程，日程按截止时刻小时排列且未设时间单独显示）、四象限、清单（双击父条目行或点箭头展开/折叠子项、父子项/搜索/清空已完成）；清单新增框支持本地自然语言解析“明天 15:00 !高 #工作”“每周一”“每月”并在保存前显示字段预览；清单可保存本地筛选条件（标题/备注/标签/优先级/日期/状态）并只写入 localStorage，支持 A 聚焦新增、/ 聚焦搜索、J/K 切换任务、0 清除筛选的快捷键；工作台提供手动五步周回顾（整理、逾期、停滞、估时负荷、下周重点），按本地日期统计并只记录本轮决定；条目支持子项编辑与手动排序、折叠/前 N 项/隐藏/全部四种清单显示方式、截止日期与时间、优先级、标签、备注、进展记录；本周已完成/进行中清单按层级与缩进导出为文本 |
-| 偏好设置 | 应用分类（含把旧名称合并到新名称，历史使用时长一并归入）、开机自启动、深浅色、减少透明度与动态、立即保存、完整 JSON 备份 / 恢复、CSV 报表 |
+| 偏好设置 | 应用分类（含把旧名称合并到新名称，历史使用时长一并归入）、开机自启动、深浅色、减少透明度与动态、立即保存、完整 JSON 备份 / 恢复、CSV 报表；待办 JSON 导入前显示版本与顶层/子项/总条数，确认后整体替换，桌面端自动保留导入前快照并可手动恢复                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 
 ### 悬浮总览
 
@@ -100,7 +100,7 @@ WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免�
 原有 MongoDB / 加密 / fallback 配置继续可用。**新增 activity.sqlite 仅本机保存，暂不参与 MongoDB 同步**；完整 JSON 备份包含日统计和活动明细。导入只替换文件中包含的日期/分钟-应用记录，不清空其他历史；重复恢复同一文件不累加计数。恢复前需要明确确认，并建议先备份。
 
 桌面端只通过受限 Tauri IPC 访问统计，不启动 HTTP API。文件读写权限只由用户打开/保存对话框选择的路径授权，不授予整盘权限。
-待办清单是内置页面，不是可安装扩展：Tauri 2 的插件在编译期静态链接进 exe，运行时无法加载第三方扩展，所以「插件化」需要另建清单格式、页面注入点、沙箱与 CSP 放宽。待办条目单独保存在 exe 同级的 `todos.json`（schema v2；先写 `.tmp` 再 rename 原子替换，损坏文件改名为 `.bad` 保留现场，版本号高于本程序的文件一律不改动），不进入键鼠统计与 JSON 备份。旧版 v1–v5 文件在读取时补默认值；v6 新增 `sort_order` 保存手动排列的子项顺序，旧文件按原有顺序编号，下一次写入落盘为 v6。子项只允许一层，一个父项最多 100 个子项；顶层上限 500 条；标题 200 字符、备注 2000 字符、单个标签 24 字符且最多 8 个、进展单条 500 字符且最多 200 条，前后端用同一套字符计数规则校验。
+待办清单是内置页面，不是可安装扩展：Tauri 2 的插件在编译期静态链接进 exe，运行时无法加载第三方扩展，所以「插件化」需要另建清单格式、页面注入点、沙箱与 CSP 放宽。待办 JSON 导入先在桌面端预览版本和顶层/子项/总条数，确认后才整体替换；桌面端导入前会在本机保存一份可恢复快照，误导入后可用「恢复导入前快照」撤销，浏览器演示模式只预览计数、不会写入本地数据，也不涉及云同步。待办条目单独保存在 exe 同级的 `todos.json`（schema v2；先写 `.tmp` 再 rename 原子替换，损坏文件改名为 `.bad` 保留现场，版本号高于本程序的文件一律不改动），不进入键鼠统计与 JSON 备份。旧版 v1–v5 文件在读取时补默认值；v6 新增 `sort_order` 保存手动排列的子项顺序，旧文件按原有顺序编号，下一次写入落盘为 v6。子项只允许一层，一个父项最多 100 个子项；顶层上限 500 条；标题 200 字符、备注 2000 字符、单个标签 24 字符且最多 8 个、进展单条 500 字符且最多 200 条，前后端用同一套字符计数规则校验。
 
 桌面提醒：截止日期/时间临近时弹出 Windows 通知。调度是**到点唤醒**而不是轮询——每轮算出最近的一个将来时刻并精确 sleep 到那一刻（或等到待办列表变化），列表空闲时零唤醒，所以收进托盘、没有任何窗口时也能收到提醒。提前提醒分钟数可在「偏好设置 → 启动与系统」调整（5–120），到点本身会再提醒一次。已过的时刻不会在启动或重新开启提醒时补发。
 
@@ -177,20 +177,20 @@ cargo run -p flowdesk --bin flowdesk-service
 
 #### `database.mongodb` fields
 
-| Key                        | Type                    | Default              | Description                              |
-| -------------------------- | ----------------------- | -------------------- | ---------------------------------------- |
-| `protocol`                 | string                  | `"mongodb"`          | URI protocol (`mongodb` / `mongodb+srv`) |
-| `database`                 | string                  | `"input_core"` | Database name                            |
-| `username`                 | string (nullable)       | `null`               | Auth username                            |
-| `password`                 | string (nullable)       | `null`               | Auth password                            |
-| `authSource`               | string                  | `"admin"`            | Auth source database                     |
-| `ssl`                      | bool                    | `true`               | Use TLS                                  |
-| `replicaSet`               | string (nullable)       | `null`               | Replica set name                         |
-| `appName`                  | string (nullable)       | `null`               | Application name                         |
-| `hosts`                    | string array (nullable) | `null`               | Host list, e.g. `["host:27017"]`         |
-| `connectTimeoutMs`         | number                  | `15000`              | Connection timeout                       |
-| `serverSelectionTimeoutMs` | number                  | `30000`              | Server selection timeout                 |
-| `collection`               | string                  | `"daily_stats"`      | Collection name                          |
+| Key                        | Type                    | Default         | Description                              |
+| -------------------------- | ----------------------- | --------------- | ---------------------------------------- |
+| `protocol`                 | string                  | `"mongodb"`     | URI protocol (`mongodb` / `mongodb+srv`) |
+| `database`                 | string                  | `"input_core"`  | Database name                            |
+| `username`                 | string (nullable)       | `null`          | Auth username                            |
+| `password`                 | string (nullable)       | `null`          | Auth password                            |
+| `authSource`               | string                  | `"admin"`       | Auth source database                     |
+| `ssl`                      | bool                    | `true`          | Use TLS                                  |
+| `replicaSet`               | string (nullable)       | `null`          | Replica set name                         |
+| `appName`                  | string (nullable)       | `null`          | Application name                         |
+| `hosts`                    | string array (nullable) | `null`          | Host list, e.g. `["host:27017"]`         |
+| `connectTimeoutMs`         | number                  | `15000`         | Connection timeout                       |
+| `serverSelectionTimeoutMs` | number                  | `30000`         | Server selection timeout                 |
+| `collection`               | string                  | `"daily_stats"` | Collection name                          |
 
 ### Other top-level fields
 
@@ -202,7 +202,7 @@ cargo run -p flowdesk --bin flowdesk-service
 | `update_mode`        | string | `"diff"`                                   | DB save mode: `"diff"` (only changed keys) or `"full"` (snapshot)               |
 | `save_interval_secs` | number | `60`                                       | Periodic DB save interval                                                       |
 | `log`                | object | (see below)                                | Logging configuration                                                           |
-| `activity_archive`   | object | `{enabled: false, keep_days: 180}`          | Optional lossless compression of old minute activity                            |
+| `activity_archive`   | object | `{enabled: false, keep_days: 180}`         | Optional lossless compression of old minute activity                            |
 
 ### 可选历史活动压缩归档
 
@@ -214,22 +214,22 @@ cargo run -p flowdesk --bin flowdesk-service
 
 Backs the local SQLite database up to MongoDB on every write.
 
-| Key             | Type   | Default       | Description                                               |
-| --------------- | ------ | ------------- | --------------------------------------------------------- |
-| `enable`        | bool   | `true`        | Enable MongoDB backup                                     |
-| `target`        | string | `"mongodb"`   | Backup backend (only `"mongodb"` supported)               |
-| `sync_on_start` | bool   | `false`       | Full sync of all SQLite data to backup at startup         |
+| Key             | Type   | Default       | Description                                                    |
+| --------------- | ------ | ------------- | -------------------------------------------------------------- |
+| `enable`        | bool   | `true`        | Enable MongoDB backup                                          |
+| `target`        | string | `"mongodb"`   | Backup backend (only `"mongodb"` supported)                    |
+| `sync_on_start` | bool   | `false`       | Full sync of all SQLite data to backup at startup              |
 | `sync_mode`     | string | `"immediate"` | `"immediate"` or `"tick"`; both flush dirty dates on reconnect |
 
 ### `database.mongodb.fallback` fields
 
 Local SQLite fallback used when MongoDB (as primary) is unreachable.
 
-| Key         | Type   | Default             | Description                                     |
-| ----------- | ------ | ------------------- | ----------------------------------------------- |
-| `enable`    | bool   | `true`              | Enable SQLite fallback                          |
-| `path`      | string | `"fallback.sqlite"` | Fallback database file                          |
-| `table`     | string | `"daily_stats"`     | Fallback table name                             |
+| Key         | Type   | Default             | Description                                                                                                   |
+| ----------- | ------ | ------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `enable`    | bool   | `true`              | Enable SQLite fallback                                                                                        |
+| `path`      | string | `"fallback.sqlite"` | Fallback database file                                                                                        |
+| `table`     | string | `"daily_stats"`     | Fallback table name                                                                                           |
 | `sync_mode` | string | `"immediate"`       | Sync fallback data back to primary on reconnect (`"tick"` is accepted for compatibility and behaves the same) |
 
 ### `database.mongodb.sync` fields (E2E encryption)
@@ -239,22 +239,22 @@ AES-256-GCM; the server only ever stores ciphertext. If encryption is
 unavailable or the passphrase cannot derive a key, the backup backend refuses
 to start rather than falling back to plaintext.
 
-| Key          | Type              | Default | Description                                                               |
-| ------------ | ----------------- | ------- | ------------------------------------------------------------------------- |
-| `passphrase` | string (nullable) | `null`  | E2E encryption passphrase (empty = plaintext storage). Windows only.      |
+| Key          | Type              | Default | Description                                                                                                                |
+| ------------ | ----------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `passphrase` | string (nullable) | `null`  | E2E encryption passphrase (empty = plaintext storage). Windows only.                                                       |
 | `device_id`  | string (nullable) | auto    | Stable per-device id stored in the app data directory (`.device_id`), isolating each machine's data in a shared collection |
 
 ### `log` fields
 
-| Key        | Type   | Default              | Description                                                |
-| ---------- | ------ | -------------------- | ---------------------------------------------------------- |
-| `level`    | string | `"info"`             | Log level (`trace`, `debug`, `info`, `warn`, `error`)      |
-| `file`     | string | `"logs/monitor.log"` | Log file path (relative to exe)                            |
-| `rotation` | string | `"daily"`            | Log rotation: `"daily"`, `"hourly"`, `"never"`             |
-| `console`  | bool   | `true`               | Whether to also log to terminal when `--console` is passed |
-| `retention_days` | number | `30` | 保留本应用日志的最近天数 |
-| `max_file_bytes` | number | `10485760` | 每个日志文件的轮换容量，默认 10 MiB |
-| `max_total_bytes` | number | `52428800` | 本应用日志文件总容量，默认 50 MiB |
+| Key               | Type   | Default              | Description                                                |
+| ----------------- | ------ | -------------------- | ---------------------------------------------------------- |
+| `level`           | string | `"info"`             | Log level (`trace`, `debug`, `info`, `warn`, `error`)      |
+| `file`            | string | `"logs/monitor.log"` | Log file path (relative to exe)                            |
+| `rotation`        | string | `"daily"`            | Log rotation: `"daily"`, `"hourly"`, `"never"`             |
+| `console`         | bool   | `true`               | Whether to also log to terminal when `--console` is passed |
+| `retention_days`  | number | `30`                 | 保留本应用日志的最近天数                                   |
+| `max_file_bytes`  | number | `10485760`           | 每个日志文件的轮换容量，默认 10 MiB                        |
+| `max_total_bytes` | number | `52428800`           | 本应用日志文件总容量，默认 50 MiB                          |
 
 日志在启动、实际写入及轮换时清理，只处理严格匹配本日志名称的普通文件。文件日志在 60 秒内合并相同 ERROR 的重复记录，首条立即保存，后续在到期、轮换或退出时记录抑制数量；不同错误完整保留，控制台照常输出。单条超大事件仍完整保存，或无法删除旧文件时，容量可能暂时超过限制。日志维护不新增轮询定时器。
 
@@ -282,7 +282,7 @@ On non-Windows only `"rdev"` is available and selected automatically. Unknown va
 | `GET`  | `/api/export/progress?session=<id>`                                            | Polling endpoint: `{"current":N,"total":M,"done":bool}`                                                |
 | `GET`  | `/api/export/progress/stream?session=<id>`                                     | SSE stream of export progress for the given session                                                    |
 | `POST` | `/api/import?mode=overwrite\|merge`                                            | Import JSON data from export format                                                                    |
-| `GET`  | `/api/version`                                                                 | `{"version": "3.5.3", "name": "flowdesk"}`                                                     |
+| `GET`  | `/api/version`                                                                 | `{"version": "3.5.3", "name": "flowdesk"}`                                                             |
 
 The server binds to `127.0.0.1` by default and has **no authentication** — set
 `"host"` in `config.json` only if you intentionally want LAN access.

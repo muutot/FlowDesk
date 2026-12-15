@@ -11,6 +11,7 @@
 //! finishing the last child finishes the parent.
 
 use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
@@ -22,6 +23,9 @@ use tokio::sync::watch;
 
 /// Hard cap on top-level items; keeps the JSON rewrite cost bounded.
 pub const MAX_ITEMS: usize = 500;
+/// One top-level row plus a full set of children each: the whole-list cap that
+/// create, import, restore and recurrence all share.
+pub const MAX_TOTAL_ITEMS: usize = MAX_ITEMS * (MAX_CHILDREN + 1);
 /// `char`-based (not byte) caps so CJK text counts the way the user sees it.
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_NOTES_CHARS: usize = 2000;
@@ -184,6 +188,15 @@ pub struct TodoDoneResult {
     pub cascaded: Vec<TodoItem>,
 }
 
+/// Read-only counts shown before an import is committed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TodoImportPreview {
+    pub version: u32,
+    pub top_level: usize,
+    pub children: usize,
+    pub total: usize,
+}
+
 #[derive(Deserialize)]
 struct TodoFileIn {
     version: u32,
@@ -261,44 +274,56 @@ impl TodoStore {
     pub fn export_json(&self) -> Result<String, String> {
         let mut items = self.items.lock().clone();
         sort_items(&mut items);
-        serde_json::to_string_pretty(&TodoFileOut {
-            version: TODO_SCHEMA_VERSION,
-            items: &items,
-        })
-        .map_err(|e| e.to_string())
+        TodoFileOut { version: TODO_SCHEMA_VERSION, items: &items }.to_json()
     }
 
     /// Replace the current list from an exported JSON text. Validates version,
-    /// count and parent references before touching the live list, so a bad file
-    /// leaves the existing todos untouched.
+    /// fields, structure and capacity before touching the live list, so a bad
+    /// file leaves the existing todos untouched.
     pub fn import_json(&self, text: &str) -> Result<usize, String> {
-        let mut parsed: TodoFileIn = serde_json::from_str(text)
-            .map_err(|_| "待办文件格式不正确".to_string())?;
-        if !version_supported(parsed.version) {
-            return Err("待办文件版本不支持".to_string());
-        }
-        if parsed.items.len() > MAX_ITEMS {
-            return Err(ERR_FULL.to_string());
-        }
-        let ids: std::collections::HashSet<&str> =
-            parsed.items.iter().map(|i| i.id.as_str()).collect();
-        if ids.len() != parsed.items.len() {
-            return Err("待办文件包含重复 ID".to_string());
-        }
-        for item in &parsed.items {
-            if let Some(parent) = item.parent_id.as_deref() {
-                if !ids.contains(parent) {
-                    return Err("待办文件的子项引用了不存在的父项".to_string());
-                }
-            }
-        }
-        repair_loaded_items(&mut parsed.items);
-        let mut items = parsed.items;
+        let mut items = validated_items(text)?;
         sort_items(&mut items);
         let count = items.len();
         let mut current = self.items.lock();
         self.commit(&mut current, items)?;
         Ok(count)
+    }
+
+    /// Inspect an export without committing it: no file writes, no memory
+    /// changes and no subscriber notification. Repairs legacy fields on its
+    /// private copy so the reported shape matches a successful import.
+    pub fn preview_import_json(&self, text: &str) -> Result<TodoImportPreview, String> {
+        let (version, items) = validated_items_with_version(text)?;
+        let top_level = items.iter().filter(|item| !item.is_child()).count();
+        let total = items.len();
+        Ok(TodoImportPreview {
+            version,
+            top_level,
+            children: total - top_level,
+            total,
+        })
+    }
+
+    /// Replace the list after saving an exact recovery point beside todos.json.
+    /// The snapshot is written before the commit, so any validation or snapshot
+    /// failure leaves both the live list and the current file untouched.
+    pub fn import_json_with_snapshot(&self, text: &str) -> Result<usize, String> {
+        let mut items = validated_items(text)?;
+        self.write_import_snapshot()?;
+        sort_items(&mut items);
+        let count = items.len();
+        let mut current = self.items.lock();
+        self.commit(&mut current, items)?;
+        Ok(count)
+    }
+
+    /// Restore the most recent import snapshot. The snapshot is deliberately
+    /// retained so a repeated restore is idempotent; it never snapshots itself.
+    pub fn restore_todos_snapshot(&self) -> Result<usize, String> {
+        let snapshot = sibling(&self.file, ".import-snapshot");
+        let text = fs::read_to_string(&snapshot)
+            .map_err(|_| "没有可恢复的待办导入快照".to_string())?;
+        self.import_json(&text)
     }
 
     pub fn list(&self) -> Vec<TodoItem> {
@@ -369,6 +394,7 @@ impl TodoStore {
         };
         let mut next = items.clone();
         next.push(item.clone());
+        check_limits(&next)?;
         sort_items(&mut next);
         self.commit(&mut items, next)?;
         Ok(item)
@@ -515,6 +541,7 @@ impl TodoStore {
                     occurrence.due_date = Some(next_date.clone());
                     occurrence.progress = Vec::new();
                     next.push(occurrence);
+                    check_limits(&next)?;
                 }
             }
         }
@@ -557,13 +584,7 @@ impl TodoStore {
     }
 
     pub fn add_progress(&self, id: &str, text: &str) -> Result<TodoItem, String> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Err(ERR_EMPTY_PROGRESS.to_string());
-        }
-        if trimmed.chars().count() > MAX_PROGRESS_CHARS {
-            return Err(ERR_PROGRESS_TOO_LONG.to_string());
-        }
+        let trimmed = clean_progress_text(text)?;
         let mut items = self.items.lock();
         let mut next = items.clone();
         let item = next
@@ -590,13 +611,7 @@ impl TodoStore {
         index: usize,
         text: &str,
     ) -> Result<TodoItem, String> {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return Err(ERR_EMPTY_PROGRESS.to_string());
-        }
-        if trimmed.chars().count() > MAX_PROGRESS_CHARS {
-            return Err(ERR_PROGRESS_TOO_LONG.to_string());
-        }
+        let trimmed = clean_progress_text(text)?;
         let mut items = self.items.lock();
         let mut next = items.clone();
         let item = next
@@ -639,7 +654,7 @@ impl TodoStore {
         if !next.iter().any(|item| item.id == parent_id) {
             return Err(ERR_MISSING_PARENT.to_string());
         }
-        let ids: std::collections::HashSet<&str> =
+        let ids: HashSet<&str> =
             ordered_ids.iter().map(String::as_str).collect();
         let children: Vec<&TodoItem> = next
             .iter()
@@ -682,15 +697,41 @@ impl TodoStore {
         if let Some(parent) = self.file.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let text = serde_json::to_string_pretty(&TodoFileOut {
-            version: TODO_SCHEMA_VERSION,
-            items,
-        })
-        .map_err(|e| e.to_string())?;
+        let text = TodoFileOut { version: TODO_SCHEMA_VERSION, items }.to_json()?;
         let tmp = sibling(&self.file, ".tmp");
         fs::write(&tmp, text).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &self.file).map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Capture the current list exactly as it is on disk before an import
+    /// replaces it. A missing file still gets a canonical empty-list snapshot.
+    /// Written under the list lock via a distinct temp name and an atomic
+    /// rename; any failure aborts the import before it commits.
+    fn write_import_snapshot(&self) -> Result<(), String> {
+        let guard = self.items.lock();
+        let current: &[TodoItem] = &guard;
+        let text = match fs::read(&self.file) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                TodoFileOut { version: TODO_SCHEMA_VERSION, items: &current }.to_json()?.into_bytes()
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        if let Some(parent) = self.file.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let tmp = sibling(&self.file, ".import-snapshot.tmp");
+        fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, sibling(&self.file, ".import-snapshot"))
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+impl TodoFileOut<'_> {
+    fn to_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| e.to_string())
     }
 }
 
@@ -712,6 +753,17 @@ fn clean_title(title: &str) -> Result<String, String> {
     }
     if trimmed.chars().count() > MAX_TITLE_CHARS {
         return Err(ERR_TITLE_TOO_LONG.to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn clean_progress_text(text: &str) -> Result<String, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(ERR_EMPTY_PROGRESS.to_string());
+    }
+    if trimmed.chars().count() > MAX_PROGRESS_CHARS {
+        return Err(ERR_PROGRESS_TOO_LONG.to_string());
     }
     Ok(trimmed.to_string())
 }
@@ -774,6 +826,110 @@ fn clean_reminder_lead(value: Option<u32>) -> Result<Option<u32>, String> {
         }
         Some(seconds) => Ok(Some(seconds)),
     }
+}
+
+/// Shared import/restore validation. Parse, check the version, repair legacy
+/// fields, then validate every repaired value and the resulting structure and
+/// capacity before a single byte of the live list is touched.
+fn validate_import_items(items: &[TodoItem]) -> Result<(), String> {
+    check_limits(items)?;
+    let ids: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+    if ids.len() != items.len() {
+        return Err("待办文件包含重复 ID".to_string());
+    }
+    for item in items {
+        clean_title(&item.title)?;
+        clean_notes(&item.notes)?;
+        check_priority(item.priority)?;
+        clean_tags(item.tags.clone())?;
+        clean_repeat_rule(item.repeat_rule.as_deref())?;
+        clean_duration(item.duration_minutes)?;
+        if let Some(seconds) = item.reminder_lead_seconds {
+            if seconds > MAX_REMINDER_LEAD_SECONDS {
+                return Err("提前提醒不能超过 1 天".to_string());
+            }
+        }
+        clean_due_date(item.due_date.as_deref())?;
+        clean_due_time(item.due_time.as_deref(), item.due_date.as_deref())?;
+        if item.progress.len() > MAX_PROGRESS_ENTRIES {
+            return Err(ERR_TOO_MANY_PROGRESS.to_string());
+        }
+        for entry in &item.progress {
+            clean_progress_text(&entry.text)?;
+        }
+        if let Some(parent) = item.parent_id.as_deref() {
+            if !ids.contains(parent) {
+                return Err("待办文件的子项引用了不存在的父项".to_string());
+            }
+            if items
+                .iter()
+                .find(|other| other.id == parent)
+                .is_some_and(|parent| parent.is_child())
+            {
+                return Err(ERR_TOO_DEEP.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Parse and fully validate an export, returning a private, repaired copy.
+fn validated_items(text: &str) -> Result<Vec<TodoItem>, String> {
+    validated_items_with_version(text).map(|(_, items)| items)
+}
+
+fn validated_items_with_version(text: &str) -> Result<(u32, Vec<TodoItem>), String> {
+    let mut parsed: TodoFileIn = serde_json::from_str(text)
+        .map_err(|_| "待办文件格式不正确".to_string())?;
+    if !version_supported(parsed.version) {
+        return Err("待办文件版本不支持".to_string());
+    }
+    repair_loaded_items(&mut parsed.items);
+    validate_import_items(&parsed.items)?;
+    Ok((parsed.version, parsed.items))
+}
+
+/// Shared structural/capacity check for every path that can grow the list.
+/// A flat table may hold at most `MAX_ITEMS` top-level rows, `MAX_CHILDREN`
+/// under each parent and `MAX_TOTAL_ITEMS` rows in total.
+fn check_limits(items: &[TodoItem]) -> Result<(), String> {
+    let top_level = items.iter().filter(|item| !item.is_child()).count();
+    if top_level > MAX_ITEMS {
+        return Err(ERR_FULL.to_string());
+    }
+    if items.len() > MAX_TOTAL_ITEMS {
+        return Err(format!("待办总数已达上限 {MAX_TOTAL_ITEMS} 条"));
+    }
+    let mut counters: HashMap<&str, usize> = HashMap::new();
+    let ids: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+    let parents: HashMap<&str, Option<&str>> = items
+        .iter()
+        .map(|item| (item.id.as_str(), item.parent_id.as_deref()))
+        .collect();
+    for item in items {
+        if let Some(parent) = item.parent_id.as_deref() {
+            if !ids.contains(parent) {
+                return Err(ERR_MISSING_PARENT.to_string());
+            }
+            // Walk to the root: a child-of-a-child is never valid, including
+            // cycles (which are rejected as too deep here rather than looping).
+            let mut node = Some(parent);
+            let mut depth = 0;
+            while let Some(id) = node {
+                depth += 1;
+                if depth > 1 {
+                    return Err(ERR_TOO_DEEP.to_string());
+                }
+                node = parents.get(id).copied().flatten();
+            }
+            let count = counters.entry(parent).or_insert(0);
+            *count += 1;
+            if *count > MAX_CHILDREN {
+                return Err(ERR_TOO_MANY_CHILDREN.to_string());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every version stamp a released build has written. v1–v5 are the on-disk
@@ -932,6 +1088,10 @@ fn quarantine(file: &Path) {
 mod tests {
     use super::*;
 
+    /// Workspace tests run in many processes and threads: make each helper
+    /// directory unique process-wide so no two workers share a Windows file.
+    static TEST_UNIQUE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     /// Own temp dir per test: unique by name so parallel test threads never
     /// share a todos.json, and removed when the test ends (also on panic).
     struct TempDir(PathBuf);
@@ -978,6 +1138,247 @@ mod tests {
                 ..Default::default()
             })
             .unwrap()
+    }
+
+    /// Build an export whose rows are already repaired, then check it against
+    /// a store that is left untouched.
+    fn export_of(count: usize) -> String {
+        let dir = TempDir::new(&format!("export-source-{}-{}", count, TEST_UNIQUE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        for i in 0..count {
+            child(&s, &parent, &format!("子 {i}"));
+        }
+        let text = s.export_json().unwrap();
+        drop(s);
+        // Drop the store before the directory so Windows can remove todos.json.
+        text
+    }
+
+    /// A row with only the fields required by the v6 schema, used for boundary
+    /// payloads that must be imported in one shot.
+    fn row(id: &str, title: &str, parent_id: Option<&str>) -> TodoItem {
+        TodoItem {
+            id: id.into(),
+            title: title.into(),
+            notes: String::new(),
+            done: false,
+            created_at: "2026-12-15T09:00:00+08:00".into(),
+            done_at: None,
+            due_date: None,
+            due_time: None,
+            repeat_rule: None,
+            duration_minutes: None,
+            reminder_lead_seconds: None,
+            priority: 0,
+            tags: Vec::new(),
+            parent_id: parent_id.map(str::to_string),
+            sort_order: None,
+            progress: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn full_top_level_plus_children_roundtrips() {
+        let dir = TempDir::new("full-with-children");
+        let s = store(&dir);
+        let mut payload = export_of(MAX_CHILDREN);
+        let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        let parent: TodoItem = serde_json::from_value(parsed["items"][0].clone()).unwrap();
+        let mut rows: Vec<TodoItem> = parsed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .cloned()
+            .map(|row| serde_json::from_value(row).unwrap())
+            .collect();
+        for i in 0..MAX_ITEMS - 1 {
+            rows.push(row(&format!("top-{i}"), &format!("顶层 {i}"), None));
+        }
+        payload = serde_json::to_string(&serde_json::json!({
+            "version": TODO_SCHEMA_VERSION,
+            "items": rows,
+        })).unwrap();
+
+        let preview = s.preview_import_json(&payload).unwrap();
+        assert_eq!(preview.top_level, MAX_ITEMS);
+        assert_eq!(preview.total, MAX_ITEMS + MAX_CHILDREN);
+        assert_eq!(s.import_json(&payload).unwrap(), MAX_ITEMS + MAX_CHILDREN);
+        assert_eq!(s.list().len(), MAX_ITEMS + MAX_CHILDREN);
+        assert_eq!(store(&dir).list().len(), MAX_ITEMS + MAX_CHILDREN);
+        assert!(parent.id.starts_with('t'));
+    }
+
+    #[test]
+    fn import_rejects_invalid_rows_without_touching_live_list() {
+        let dir = TempDir::new("invalid-import");
+        let s = store(&dir);
+        let original = s.create(input("原样保留")).unwrap();
+        let original_file = fs::read(dir.file()).unwrap();
+        let base: serde_json::Value = serde_json::from_str(&s.export_json().unwrap()).unwrap();
+        let row: TodoItem = serde_json::from_value(base["items"][0].clone()).unwrap();
+        let bad_row = |change: serde_json::Value| -> String {
+            let mut bad = serde_json::to_value(&row).unwrap();
+            for (key, value) in change.as_object().unwrap() {
+                bad[key] = value.clone();
+            }
+            serde_json::json!({ "version": TODO_SCHEMA_VERSION, "items": [bad] }).to_string()
+        };
+        let bad_payloads = [
+            bad_row(serde_json::json!({ "title": "  " })),
+            bad_row(serde_json::json!({ "priority": 4 })),
+            bad_row(serde_json::json!({ "due_date": "2026-02-30" })),
+            bad_row(serde_json::json!({ "due_time": "44:00" })),
+            bad_row(serde_json::json!({ "tags": ["标".repeat(MAX_TAG_CHARS + 1)] })),
+            bad_row(serde_json::json!({ "repeat_rule": "yearly" })),
+            bad_row(serde_json::json!({ "duration_minutes": 1441 })),
+            format!(
+                r#"{{"version":{TODO_SCHEMA_VERSION},"items":[{},{}]}}"#,
+                base["items"][0], base["items"][0]
+            ),
+            bad_row(serde_json::json!({ "parent_id": "missing" })),
+            format!(
+                r#"{{"version":{TODO_SCHEMA_VERSION},"items":[{},{}]}}"#,
+                serde_json::json!({
+                    "id": "a", "title": "A", "done": false,
+                    "created_at": "2026-12-15T09:00:00+08:00", "parent_id": "b"
+                }),
+                serde_json::json!({
+                    "id": "b", "title": "B", "done": false,
+                    "created_at": "2026-12-15T09:00:00+08:00", "parent_id": "a"
+                })
+            ),
+        ];
+        for payload in bad_payloads {
+            assert!(s.import_json(&payload).is_err(), "应整份拒绝: {payload}");
+            assert!(s.import_json_with_snapshot(&payload).is_err());
+            assert!(s.preview_import_json(&payload).is_err());
+            assert_eq!(s.list().len(), 1);
+            assert_eq!(fs::read(dir.file()).unwrap(), original_file);
+        }
+        assert_eq!(s.list()[0].id, original.id);
+
+        // Repairable legacy values are repaired, not rejected.
+        let legacy = serde_json::json!({
+            "version": 4,
+            "items": [{
+                "id": "l1", "title": "旧", "done": false,
+                "created_at": "2026-12-15T09:00:00+08:00",
+                "reminder_lead_seconds": 108000,
+                "parent_id": null,
+            }, {
+                "id": "l2", "title": "旧子", "done": false,
+                "created_at": "2026-12-15T09:00:00+08:00",
+                "reminder_lead_seconds": 6480000,
+                "parent_id": "l1",
+            }]
+        });
+        assert_eq!(s.import_json(&legacy.to_string()).unwrap(), 2);
+        let leads: Vec<_> = s.list().into_iter().map(|i| i.reminder_lead_seconds).collect();
+        assert!(leads.contains(&Some(1800)));
+        assert!(s.list().iter().filter(|i| i.is_child()).all(|i| i.sort_order.is_some()));
+    }
+
+    #[test]
+    fn import_snapshot_and_restore_are_exact_and_idempotent() {
+        let dir = TempDir::new("snapshot-restore");
+        let s = store(&dir);
+        let a = s.create(input("A")).unwrap();
+        let snapshot_file = dir.0.join("todos.json.import-snapshot");
+        let incoming = export_of(2);
+        assert_eq!(s.import_json_with_snapshot(&incoming).unwrap(), 3);
+        let before_import = fs::read(&snapshot_file).unwrap();
+        let after_import = fs::read(dir.file()).unwrap();
+        assert_eq!(fs::read(&snapshot_file).unwrap(), before_import);
+        assert_eq!(s.restore_todos_snapshot().unwrap(), 1);
+        let restored = s.list();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, a.id);
+        assert_eq!(fs::read(&snapshot_file).unwrap(), fs::read(dir.file()).unwrap());
+        let after_restore = fs::read(dir.file()).unwrap();
+        assert_eq!(s.restore_todos_snapshot().unwrap(), 1);
+        assert_eq!(s.list(), restored);
+        assert_eq!(fs::read(dir.file()).unwrap(), after_restore);
+        assert_ne!(after_import, after_restore);
+    }
+
+    #[test]
+    fn preview_import_reports_counts_and_writes_nothing() {
+        let dir = TempDir::new("preview-readonly");
+        let s = store(&dir);
+        let existing = s.create(input("现有")).unwrap();
+        let before = fs::read(dir.file()).unwrap();
+        let rx = s.subscribe();
+        let incoming = export_of(2);
+        let preview = s.preview_import_json(&incoming).unwrap();
+        assert_eq!(preview.version, TODO_SCHEMA_VERSION);
+        assert_eq!(preview.top_level, 1);
+        assert_eq!(preview.children, 2);
+        assert_eq!(preview.total, 3);
+        assert_eq!(s.list().len(), 1);
+        assert_eq!(fs::read(dir.file()).unwrap(), before);
+        assert!(!dir.0.join("todos.json.import-snapshot").exists());
+        assert!(!rx.has_changed().unwrap());
+
+        let too_many_children = format!(
+            r#"{{"version":{TODO_SCHEMA_VERSION},"items":[{},{}]}}"#,
+            serde_json::json!({
+                "id": "p", "title": "P", "done": false,
+                "created_at": "2026-12-15T09:00:00+08:00"
+            }),
+            serde_json::json!({
+                "id": "c", "title": "C", "done": false,
+                "created_at": "2026-12-15T09:00:00+08:00", "parent_id": "p"
+            })
+        );
+        assert!(s.preview_import_json(&too_many_children).is_ok());
+        assert_eq!(existing.title, "现有");
+    }
+
+    #[test]
+    fn total_cap_derived_from_top_level_and_child_limits() {
+        assert_eq!(MAX_TOTAL_ITEMS, MAX_ITEMS * (MAX_CHILDREN + 1));
+    }
+
+    #[test]
+    fn check_limits_boundary() {
+        let dir = TempDir::new("limits-boundary");
+        let s = store(&dir);
+        let mut rows: Vec<TodoItem> = (0..MAX_ITEMS - 1)
+            .map(|i| row(&format!("top-{i}"), &format!("T{i}"), None))
+            .collect();
+        let mut repeating = row("repeat", "重复", None);
+        repeating.due_date = Some("2026-12-09".into());
+        repeating.repeat_rule = Some("daily".into());
+        rows.push(repeating);
+        let mut children = Vec::new();
+        for i in 0..MAX_CHILDREN {
+            children.push(row(&format!("child-{i}"), &format!("C{i}"), Some("top-0")));
+        }
+        rows.extend(children.iter().cloned());
+        let payload = |rows: &[TodoItem]| -> String {
+            serde_json::json!({ "version": TODO_SCHEMA_VERSION, "items": rows }).to_string()
+        };
+        assert_eq!(s.import_json(&payload(&rows)).unwrap(), MAX_ITEMS + MAX_CHILDREN);
+        let before = s.list();
+        let mut full = rows.clone();
+        full.push(row("extra-top", "多余", None));
+        assert_eq!(s.import_json(&payload(&full)).unwrap_err(), ERR_FULL);
+        assert_eq!(s.list(), before);
+        *full.last_mut().unwrap() = row("extra-child", "多余", Some("top-0"));
+        assert_eq!(s.import_json(&payload(&full)).unwrap_err(), ERR_TOO_MANY_CHILDREN);
+        assert_eq!(s.list(), before);
+        assert_eq!(
+            s.set_done("repeat", true).unwrap_err(),
+            ERR_FULL
+        );
+        assert_eq!(s.list(), before);
+
+        let mut too_many = rows.clone();
+        too_many.push(row("extra", "多余", None));
+        assert_eq!(s.import_json(&payload(&too_many)).unwrap_err(), ERR_FULL);
+        *too_many.last_mut().unwrap() = row("extra", "多余", Some("top-0"));
+        assert_eq!(s.import_json(&payload(&too_many)).unwrap_err(), ERR_TOO_MANY_CHILDREN);
     }
 
     #[test]
@@ -1545,11 +1946,11 @@ mod tests {
     fn subscribers_are_notified_only_by_committed_mutations() {
         let dir = TempDir::new("subscribe");
         let s = store(&dir);
-        let mut rx = s.subscribe();
+        let rx = s.subscribe();
         assert!(!rx.has_changed().unwrap(), "空闲列表不应唤醒订阅者");
         let item = s.create(input("新建")).unwrap();
         assert!(rx.has_changed().unwrap());
-        rx.borrow_and_update();
+        let rx = s.subscribe();
         // A rejected mutation changes nothing and must stay silent.
         assert!(s.update("missing", TodoPatch::default()).is_err());
         assert!(!rx.has_changed().unwrap());
