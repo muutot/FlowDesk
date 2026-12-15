@@ -848,6 +848,16 @@ fn clean_due_date(date: Option<&str>) -> Result<Option<String>, String> {
     }
 }
 
+fn days_in_month(year: i32, month: u32) -> u32 {
+    if month == 12 {
+        NaiveDate::from_ymd_opt(year + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(year, month + 1, 1)
+    }
+    .and_then(|next| next.pred_opt())
+    .map_or(28, |last| last.day())
+}
+
 /// `HH:MM` only makes sense next to a date, so the pair is validated together.
 fn next_occurrence(date: &str, rule: &str) -> Option<String> {
     let d = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
@@ -856,7 +866,10 @@ fn next_occurrence(date: &str, rule: &str) -> Option<String> {
         "weekly" => d.succ_opt()?.checked_add_signed(chrono::Duration::days(6))?,
         "monthly" => {
             let (y, m) = if d.month() == 12 { (d.year() + 1, 1) } else { (d.year(), d.month() + 1) };
-            let day = d.day().min(28); // clamp to avoid Feb 30 style invalid dates
+            // Keep the original day when the next month has it; only short
+            // months fall back to their last day. The starting date remains
+            // the anchor: 31 Jan -> 28 Feb -> 31 Mar, not 28 Mar.
+            let day = d.day().min(days_in_month(y, m));
             NaiveDate::from_ymd_opt(y, m, day)?
         }
         _ => return None,
@@ -2195,6 +2208,26 @@ mod tests {
         fs::create_dir(dir.file()).unwrap();
         let s = store(&dir);
         assert_eq!(s.create(input("新待办")).unwrap_err(), ERR_READ_ONLY);
+    }
+
+    #[test]
+    fn next_occurrence_keeps_monthly_anchor_and_short_month_end() {
+        assert_eq!(
+            next_occurrence("2026-01-31", "monthly"),
+            Some("2026-02-28".to_string())
+        );
+        assert_eq!(
+            next_occurrence("2024-01-31", "monthly"),
+            Some("2024-02-29".to_string())
+        );
+        assert_eq!(
+            next_occurrence("2026-11-30", "monthly"),
+            Some("2026-12-30".to_string())
+        );
+        assert_eq!(
+            next_occurrence("2026-12-31", "monthly"),
+            Some("2027-01-31".to_string())
+        );
     }
 
     #[test]
