@@ -244,6 +244,7 @@ export default function TodoPage() {
   >([]);
   const [reviewNote, setReviewNote] = useState("");
   const [reviewChoice, setReviewChoice] = useState("");
+  const [reviewTargetId, setReviewTargetId] = useState<string | null>(null);
   const [filterDraft, setFilterDraft] = useState<TodoSavedFilter>({
     id: "",
     name: "",
@@ -753,6 +754,27 @@ export default function TodoPage() {
       (item) => !item.parent_id && isImportantTodo(item) && !item.done,
     ),
   };
+  const reviewTargetButton = (target: TodoItem) => {
+    const selected = reviewTargetId === target.id;
+    return (
+      <li key={target.id}>
+        <button
+          type="button"
+          className="todo-review-target"
+          aria-pressed={selected}
+          aria-label={`${selected ? "取消选择" : "选择"}回顾对象：${target.title}`}
+          onClick={() => setReviewTargetId(selected ? null : target.id)}
+        >
+          <span className="todo-body">
+            <b>{target.title}</b>
+            {target.due_date && <small>{formatDueLabel(target)}</small>}
+          </span>
+          {selected && <span className="todo-review-selected">已选择</span>}
+        </button>
+      </li>
+    );
+  };
+
   const recordReviewDecision = () => {
     if (!reviewChoice) return;
     setReviewDecisions((prev) => [
@@ -761,11 +783,12 @@ export default function TodoPage() {
         id: `${Date.now()}-${prev.length}`,
         at: new Date().toISOString(),
         step: reviewStep,
-        targetId: null,
+        targetId: reviewTargetId,
         decision: reviewChoice,
         note: reviewNote.trim(),
       },
     ]);
+    setReviewTargetId(null);
     setReviewNote("");
     setReviewChoice("");
   };
@@ -1327,6 +1350,7 @@ export default function TodoPage() {
                       onClick={() => {
                         setReviewStep(step.key);
                         setReviewChoice("");
+                        setReviewTargetId(null);
                       }}
                     >
                       {step.label}
@@ -1357,6 +1381,17 @@ export default function TodoPage() {
                           </span>
                         ))}
                       </div>
+                      <div
+                        className="todo-review-targets"
+                        role="group"
+                        aria-label="选择本周估时任务"
+                      >
+                        <ul className="todo-list">
+                          {reviewTargets.load
+                            .slice(0, 8)
+                            .map(reviewTargetButton)}
+                        </ul>
+                      </div>
                     </>
                   ) : (
                     <>
@@ -1370,16 +1405,9 @@ export default function TodoPage() {
                               : `${reviewTargets.next_week.length} 项高优先级任务可成为下周重点。`}
                       </p>
                       <ul className="todo-list">
-                        {reviewTargets[reviewStep].slice(0, 8).map((target) => (
-                          <li key={target.id} className="todo-review-row">
-                            <div className="todo-body">
-                              <b>{target.title}</b>
-                              {target.due_date && (
-                                <small>{formatDueLabel(target)}</small>
-                              )}
-                            </div>
-                          </li>
-                        ))}
+                        {reviewTargets[reviewStep]
+                          .slice(0, 8)
+                          .map(reviewTargetButton)}
                       </ul>
                     </>
                   )}
@@ -1425,6 +1453,12 @@ export default function TodoPage() {
                             ?.label
                         }{" "}
                         · {decision.decision}
+                        <span className="todo-review-decision-target">
+                          {decision.targetId
+                            ? (byId.get(decision.targetId)?.title ??
+                              "已移除的对象")
+                            : "未选择对象"}
+                        </span>
                         {decision.note ? ` · ${decision.note}` : ""}
                       </span>
                     ))}

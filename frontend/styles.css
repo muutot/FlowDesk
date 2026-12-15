@@ -4331,6 +4331,14 @@ textarea { font-size: inherit; }
 .todo-review-body { display: flex; flex-direction: column; gap: 9px; }
 .todo-review-row { display: flex; align-items: center; gap: 10px; min-height: 28px; padding: 3px 7px; }
 .todo-review-row .todo-body { flex: 1; min-width: 0; }
+.todo-review-target {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  min-height: 28px; padding: 3px 7px; text-align: left;
+}
+.todo-review-target[aria-pressed="true"] { border-color: var(--accent-mint); }
+.todo-review-target .todo-body { flex: 1; min-width: 0; }
+.todo-review-selected { color: var(--accent-mint); font-size: var(--font-caption); }
+.todo-review-decision-target { margin-left: 5px; color: var(--text); }
 .todo-review-load { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; height: 110px; }
 .todo-review-load span { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 3px; }
 .todo-review-load i { color: var(--faint); font-size: var(--font-caption); font-style: normal; }

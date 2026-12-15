@@ -17,4 +17,17 @@ describe("周回顾接线", () => {
     expect(css).toContain(".todo-review-dialog {");
     expect(css).toContain(".todo-review-load {");
   });
+
+  it("每步决定可绑定所选待办对象", () => {
+    expect(page).toContain("const [reviewTargetId, setReviewTargetId]");
+    expect(page).toContain("targetId: reviewTargetId");
+    expect(page).toContain("setReviewTargetId(null)");
+    expect(page).toContain("const reviewTargetButton = (target: TodoItem)");
+    expect(page).toContain("aria-pressed={selected}");
+    expect(page).toContain("回顾对象：${target.title}");
+    expect(page).toContain('aria-label="选择本周估时任务"');
+    expect(page).toContain("reviewTargets.load");
+    expect(page).toContain("todo-review-decision-target");
+    expect(css).toContain('.todo-review-target[aria-pressed="true"] {');
+  });
 });
