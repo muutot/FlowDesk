@@ -17,4 +17,21 @@ describe("快速添加接线", () => {
     expect(css).toContain(".todo-compose-field {");
     expect(css).toContain(".todo-quick-hint {");
   });
+
+  it("识别字段可在保存前逐项取消", () => {
+    expect(page).toContain("cancelledQuickAddTokens");
+    expect(page).toContain(
+      "parseQuickAdd(draft, new Date(), cancelledQuickAddTokens)",
+    );
+    expect(page).toContain("quickAddTokens.map((token)");
+    expect(page).toContain("aria-pressed={!token.cancelled}");
+    expect(page).toContain("取消识别${token.label}");
+    expect(page).toContain("恢复识别${token.label}");
+    expect(page).toContain("setCancelledQuickAddTokens([])");
+    expect(page).toContain(
+      "setCancelledQuickAddTokens([]);\n                  if (error)",
+    );
+    expect(css).toContain(".todo-quick-tokens {");
+    expect(css).toContain('.todo-quick-token[aria-pressed="false"] {');
+  });
 });

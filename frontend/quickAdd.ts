@@ -21,10 +21,14 @@ export type QuickAddPatch = Pick<
 export type QuickAddTokenKind = "repeat" | "date" | "time" | "priority" | "tag";
 
 export type QuickAddToken = {
+  /** Stable within one unchanged draft: normalized kind/start/end. */
+  id: string;
   kind: QuickAddTokenKind;
   start: number;
   end: number;
   label: string;
+  /** True when this span was recognized but the user turned it off. */
+  cancelled: boolean;
 };
 
 export type QuickAddPreview = {
@@ -37,11 +41,17 @@ export type QuickAddPreview = {
 };
 
 export type QuickAddResult =
-  | { ok: true; patch: QuickAddPatch; preview: QuickAddPreview }
+  | {
+      ok: true;
+      patch: QuickAddPatch;
+      preview: QuickAddPreview;
+      /** Only recognized spans in the original order; duplicates are excluded. */
+      tokens: QuickAddToken[];
+    }
   | { ok: false; error: string; preview: null };
 
 type Span = { start: number; end: number };
-type Candidate = QuickAddToken & {
+type Candidate = Omit<QuickAddToken, "id" | "cancelled"> & {
   rank: number;
   patch: Partial<QuickAddPatch>;
   warning?: string;
@@ -157,6 +167,10 @@ const weekdayDate = (now: Date, target: number, nextWeek: boolean) => {
 function at(text: string, i: number, needle: string): boolean {
   return text.startsWith(needle, i);
 }
+
+/** IDs stay stable for an unchanged draft, so the UI can toggle by ID. */
+const tokenId = (kind: QuickAddTokenKind, start: number, end: number): string =>
+  `${kind}:${start}:${end}`;
 
 function matchWord(text: string, i: number, word: string): boolean {
   if (text.toLowerCase().slice(i).indexOf(word.toLowerCase()) !== 0)
@@ -490,11 +504,38 @@ export function formatQuickAddPreview(preview: QuickAddPreview): string {
   return parts.join(" · ");
 }
 
+/** Map normalized indices back to the original string so cancelled tokens can
+ *  be restored exactly as typed (including full-width punctuation). NFKC can
+ *  change code-point counts; unmapped positions fall back to normalized text. */
+function normalizedSourceMap(raw: string, normalized: string): number[] {
+  const map: number[] = [];
+  let cursor = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    const char = normalized[i];
+    while (cursor < raw.length) {
+      const source = raw[cursor];
+      if (
+        source === char ||
+        (/\s/.test(source) && char === " ") ||
+        source.normalize("NFKC") === char
+      )
+        break;
+      cursor++;
+    }
+    if (cursor >= raw.length) return [];
+    map.push(cursor++);
+  }
+  return map;
+}
+
 export function parseQuickAdd(
   raw: string,
   now: Date = new Date(),
+  cancelledIds: readonly string[] = [],
 ): QuickAddResult {
   const text = raw.normalize("NFKC").replace(/\s+/g, " ").trim();
+  const sourceMap = normalizedSourceMap(raw, text);
+  const disabled = new Set(cancelledIds);
   const state: ScanState = {
     date: null,
     time: null,
@@ -508,6 +549,14 @@ export function parseQuickAdd(
     if (!state.warnings.includes(message)) state.warnings.push(message);
   };
   const keptSpans: Span[] = [];
+  const disabledSpans: (Span & { original: string })[] = [];
+  const tokens: QuickAddToken[] = [];
+  let disabledRepeat = false;
+  let disabledDate = false;
+  const restoreOriginal = (span: Span): string =>
+    sourceMap.length && span.end <= sourceMap.length
+      ? raw.slice(sourceMap[span.start], sourceMap[span.end - 1] + 1)
+      : "";
 
   for (let i = 0; i < text.length;) {
     const repeat = repeatCandidate(text, i, now);
@@ -536,6 +585,7 @@ export function parseQuickAdd(
       i++;
       continue;
     }
+    const id = tokenId(best.kind, best.start, best.end);
     const patch = best.patch;
     const accepted =
       best.kind === "date"
@@ -547,56 +597,96 @@ export function parseQuickAdd(
             : best.kind === "priority"
               ? !state.seen.has("priority") && patch.priority !== undefined
               : !best.warning && state.tags.length < TODO_TAGS_MAX;
+    if (disabled.has(id)) {
+      if (!tokens.some((token) => token.id === id)) {
+        tokens.push({
+          id,
+          kind: best.kind,
+          start: best.start,
+          end: best.end,
+          label: best.label,
+          cancelled: true,
+        });
+      }
+      if (best.kind === "repeat") disabledRepeat = true;
+      if (best.kind === "date") disabledDate = true;
+      disabledSpans.push({
+        start: best.start,
+        end: best.end,
+        original: restoreOriginal({ start: best.start, end: best.end }),
+      });
+      // Keep the whole canceled span as text. Skipping only its first character
+      // would recognize nested words such as 周一 inside 每周一 again.
+      i = best.end;
+      continue;
+    }
+    if (!tokens.some((token) => token.id === id)) {
+      tokens.push({
+        id,
+        kind: best.kind,
+        start: best.start,
+        end: best.end,
+        label: best.label,
+        cancelled: false,
+      });
+    }
     if (accepted) keptSpans.push({ start: best.start, end: best.end });
-    switch (best.kind) {
-      case "date":
-        if (state.seen.has("date")) warning("已忽略额外的日期");
-        if (accepted && patch.due_date) state.date = patch.due_date;
-        state.seen.add("date");
-        if (best.warning) warning(best.warning);
-        break;
-      case "time":
-        if (state.seen.has("time")) warning("已忽略额外的时间");
-        if (accepted && patch.due_time) state.time = patch.due_time;
-        state.seen.add("time");
-        if (best.warning) warning(best.warning);
-        break;
-      case "repeat":
-        if (state.seen.has("repeat")) warning("已忽略额外的重复规则");
-        if (accepted && patch.repeat_rule)
-          state.repeat = patch.repeat_rule as "daily" | "weekly" | "monthly";
-        if (accepted && patch.due_date && !state.date)
-          state.date = patch.due_date;
-        state.seen.add("repeat");
-        break;
-      case "priority":
-        if (state.seen.has("priority")) warning("已忽略额外的优先级");
-        if (accepted && patch.priority !== undefined)
-          state.priority = patch.priority;
-        state.seen.add("priority");
-        break;
-      case "tag":
-        if (accepted) {
-          const value = patch.tags?.[0];
-          if (
-            value &&
-            !state.tags.some((t) => t.toLowerCase() === value.toLowerCase())
-          )
-            state.tags.push(value);
-        } else if (best.warning) warning(best.warning);
-        else if (state.tags.length >= TODO_TAGS_MAX) warning("标签超过 8 个");
-        state.seen.add("tag");
-        break;
+    if (!disabled.has(id)) {
+      switch (best.kind) {
+        case "date":
+          if (state.seen.has("date")) warning("已忽略额外的日期");
+          if (accepted && patch.due_date) state.date = patch.due_date;
+          state.seen.add("date");
+          if (best.warning) warning(best.warning);
+          break;
+        case "time":
+          if (state.seen.has("time")) warning("已忽略额外的时间");
+          if (accepted && patch.due_time) state.time = patch.due_time;
+          state.seen.add("time");
+          if (best.warning) warning(best.warning);
+          break;
+        case "repeat":
+          if (state.seen.has("repeat")) warning("已忽略额外的重复规则");
+          if (accepted && patch.repeat_rule)
+            state.repeat = patch.repeat_rule as "daily" | "weekly" | "monthly";
+          if (accepted && patch.due_date && !state.date)
+            state.date = patch.due_date;
+          state.seen.add("repeat");
+          break;
+        case "priority":
+          if (state.seen.has("priority")) warning("已忽略额外的优先级");
+          if (accepted && patch.priority !== undefined)
+            state.priority = patch.priority;
+          state.seen.add("priority");
+          break;
+        case "tag":
+          if (accepted) {
+            const value = patch.tags?.[0];
+            if (
+              value &&
+              !state.tags.some((t) => t.toLowerCase() === value.toLowerCase())
+            )
+              state.tags.push(value);
+          } else if (best.warning) warning(best.warning);
+          else if (state.tags.length >= TODO_TAGS_MAX) warning("标签超过 8 个");
+          state.seen.add("tag");
+          break;
+      }
     }
     i = best.end;
   }
 
-  if (state.repeat && !state.date) {
+  if (state.repeat && !state.date && !disabledRepeat) {
     state.date = todayKeyOf(now);
     warning("重复任务从今天开始");
   }
-  if (state.time && !state.date) state.date = todayKeyOf(now);
-  if (state.time && state.date) {
+  if (state.time && !state.date && !disabledDate) state.date = todayKeyOf(now);
+  if (
+    state.time &&
+    state.date &&
+    !disabledDate &&
+    (state.date !== todayKeyOf(now) || !disabledRepeat)
+  ) {
     const [h, m] = state.time.split(":").map(Number);
     const due = new Date(
       now.getFullYear(),
@@ -607,13 +697,22 @@ export function parseQuickAdd(
     );
     if (due.getTime() < now.getTime()) warning("时间已过，仍按今天设置");
   }
+  const keptRawSpans: Span[] = sourceMap.length
+    ? keptSpans
+        .filter((span) => span.end <= sourceMap.length)
+        .map((span) => ({
+          start: sourceMap[span.start],
+          end: sourceMap[span.end - 1] + 1,
+        }))
+    : keptSpans;
   let cleaned = "";
   let cursor = 0;
-  for (const span of [...keptSpans].sort((a, b) => a.start - b.start)) {
-    cleaned += text.slice(cursor, span.start) + " ";
+  for (const span of keptRawSpans.sort((a, b) => a.start - b.start)) {
+    if (span.start < cursor) continue;
+    cleaned += (sourceMap.length ? raw : text).slice(cursor, span.start) + " ";
     cursor = span.end;
   }
-  cleaned += text.slice(cursor);
+  cleaned += (sourceMap.length ? raw : text).slice(cursor);
   cleaned = cleaned
     .replace(/\s+/g, " ")
     .trim()
@@ -664,7 +763,7 @@ export function parseQuickAdd(
     tags: state.tags,
     warnings: state.warnings,
   };
-  return { ok: true, patch, preview };
+  return { ok: true, patch, preview, tokens };
 }
 
 export function quickAddToTodoInput(

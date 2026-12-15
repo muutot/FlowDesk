@@ -29,6 +29,7 @@ import {
   formatQuickAddPreview,
   parseQuickAdd,
   quickAddToTodoInput,
+  type QuickAddToken,
 } from "./quickAdd";
 import {
   TODO_FILTER_CONDITIONS_MAX,
@@ -159,6 +160,9 @@ export default function TodoPage() {
   const [items, setItems] = useState<TodoItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState("");
+  const [cancelledQuickAddTokens, setCancelledQuickAddTokens] = useState<
+    string[]
+  >([]);
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -356,7 +360,14 @@ export default function TodoPage() {
     }
   };
 
-  const quickAdd = useMemo(() => parseQuickAdd(draft), [draft]);
+  const quickAdd = useMemo(
+    () =>
+      cancelledQuickAddTokens.length
+        ? parseQuickAdd(draft, new Date(), cancelledQuickAddTokens)
+        : parseQuickAdd(draft),
+    [draft, cancelledQuickAddTokens],
+  );
+  const quickAddTokens: QuickAddToken[] = quickAdd.ok ? quickAdd.tokens : [];
   const quickAddHint =
     draft.trim() && quickAdd.ok
       ? formatQuickAddPreview(quickAdd.preview)
@@ -375,6 +386,7 @@ export default function TodoPage() {
       .createTodo(quickAddToTodoInput(quickAdd.patch))
       .then(() => {
         setDraft("");
+        setCancelledQuickAddTokens([]);
         return reload();
       })
       .catch((e) => setError(String(e)))
@@ -999,6 +1011,7 @@ export default function TodoPage() {
                 disabled={!service.desktop && !service.todosDemo}
                 onChange={(e) => {
                   setDraft(e.target.value);
+                  setCancelledQuickAddTokens([]);
                   if (error) setError("");
                 }}
               />
@@ -1009,6 +1022,35 @@ export default function TodoPage() {
               >
                 {quickAddHint}
               </div>
+              {quickAddTokens.length > 0 && (
+                <div
+                  className="todo-quick-tokens"
+                  aria-label="快速添加识别字段"
+                >
+                  {quickAddTokens.map((token) => (
+                    <button
+                      key={token.id}
+                      type="button"
+                      className="todo-quick-token"
+                      aria-pressed={!token.cancelled}
+                      aria-label={
+                        token.cancelled
+                          ? `恢复识别${token.label}`
+                          : `取消识别${token.label}`
+                      }
+                      onClick={() =>
+                        setCancelledQuickAddTokens((current) =>
+                          current.includes(token.id)
+                            ? current.filter((id) => id !== token.id)
+                            : [...current, token.id],
+                        )
+                      }
+                    >
+                      {token.cancelled ? `恢复 ${token.label}` : token.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
             <button
               type="submit"

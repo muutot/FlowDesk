@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TodoInput } from "./types";
 import {
+  type QuickAddToken,
   formatQuickAddPreview,
   parseQuickAdd,
   quickAddToTodoInput,
@@ -12,6 +13,7 @@ import {
   validateDueDate,
   validateDueTime,
   validateTags,
+  validateTodoTitle,
 } from "./todos";
 
 const now = new Date(2026, 11, 9, 10, 30); // Wednesday, local time
@@ -219,5 +221,89 @@ describe("本地自然语言快速添加", () => {
         now,
       ),
     );
+  });
+});
+
+describe("快速添加识别结果可逐项取消", () => {
+  const cancel = (raw: string, kind: QuickAddToken["kind"]) => {
+    const first = parseQuickAdd(raw, now);
+    if (!first.ok) throw new Error(`expected ok for ${raw}: ${first.error}`);
+    const token = first.tokens.find((item) => item.kind === kind);
+    if (!token) throw new Error(`missing ${kind} token for ${raw}`);
+    const result = parseQuickAdd(raw, now, [token.id]);
+    if (!result.ok)
+      throw new Error(`expected ok after cancel: ${result.error}`);
+    return result;
+  };
+
+  it("暴露识别片段及稳定 ID", () => {
+    const result = ok("明天下午3点提交 !高 #工作");
+    expect(result.tokens.map((token) => token.kind)).toEqual([
+      "date",
+      "time",
+      "priority",
+      "tag",
+    ]);
+    expect(
+      result.tokens.every((token) => token.id.startsWith(`${token.kind}:`)),
+    ).toBe(true);
+    expect(result.tokens.every((token) => !token.cancelled)).toBe(true);
+  });
+
+  it("取消日期与时间后字段不再写入且原文回到标题", () => {
+    const date = cancel("明天下午3点提交", "date");
+    expect(date.patch.due_date).toBeUndefined();
+    expect(date.patch.due_time).toBe("15:00");
+    expect(date.patch.title).toContain("明天");
+    expect(date.tokens.find((token) => token.kind === "date")?.cancelled).toBe(
+      true,
+    );
+    expect(date.preview.warnings).not.toContain("已忽略额外的日期");
+
+    const time = cancel("明天下午3点提交", "time");
+    expect(time.patch.due_time).toBeUndefined();
+    expect(time.patch.title).toContain("下午3点");
+  });
+
+  it("取消优先级与标签保留用户原始字形", () => {
+    const priority = cancel("明天提交 ！高", "priority");
+    expect(priority.patch.priority).toBeUndefined();
+    expect(priority.patch.title).toContain("！高");
+    expect(priority.patch.title).not.toContain("!高");
+
+    const tag = cancel("写周报 #工作 #本周", "tag");
+    expect(tag.patch.tags).toEqual(["本周"]);
+    expect(tag.patch.title).toContain("#工作");
+    expect(tag.patch.title).not.toContain("#本周");
+  });
+
+  it("取消每周一不会再次识别其中的周一", () => {
+    const result = cancel("每周一开会", "repeat");
+    expect(result.patch.repeat_rule).toBeUndefined();
+    expect(result.patch.due_date).toBeUndefined();
+    expect(result.patch.title).toBe("每周一开会");
+    expect(result.preview.warnings).toEqual([]);
+  });
+
+  it("取消后仍遵守标题校验和 TodoInput 契约", () => {
+    const first = parseQuickAdd("明天写周报 !高", now);
+    if (!first.ok) throw new Error("expected ok before cancel");
+    const result = parseQuickAdd(
+      "明天写周报 !高",
+      now,
+      first.tokens.map((token) => token.id),
+    );
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.patch.title).toContain("明天写周报");
+      expect(result.patch.priority).toBeUndefined();
+    }
+
+    const patch = cancel("明天下午3点提交 !高 #工作", "tag").patch;
+    const input: TodoInput = quickAddToTodoInput(patch);
+    expect(validateTodoTitle(input.title)).toBeNull();
+    expect(
+      Object.keys(input).every((key) => key in patch || key === "parent_id"),
+    ).toBe(true);
   });
 });

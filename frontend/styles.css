@@ -4271,6 +4271,17 @@ textarea { font-size: inherit; }
   margin-top: 3px;
   color: var(--faint); font-size: var(--font-caption); line-height: 1.35;
 }
+.todo-quick-tokens { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.todo-quick-token {
+  min-height: 22px; padding: 0 7px;
+  border: 1px solid rgb(var(--accent-blue-rgb) / .4); border-radius: 999px;
+  background: rgb(var(--accent-blue-rgb) / .12); color: var(--accent-blue);
+  font-size: var(--font-caption); line-height: 1;
+}
+.todo-quick-token[aria-pressed="false"] {
+  border-color: var(--glass-edge); background: transparent; color: var(--faint);
+  text-decoration: line-through;
+}
 .todo-filter-edit { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
 .todo-review-open { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
 .todo-workbench-review { margin: 4px 0 12px; }
