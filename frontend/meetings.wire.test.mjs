@@ -32,7 +32,10 @@ describe("会议页签与日历视图接线", () => {
     );
     expect(page).toContain('from "./TodoMeetings"');
     expect(page).toContain("service.listMeetings()");
-    expect(page).toContain("<TodoMeetings meetings={meetings} todos={items} onChanged={reload} />");
+    expect(page).toContain("<TodoMeetings");
+    expect(page).toContain("meetings={meetings}");
+    expect(page).toContain("todos={items}");
+    expect(page).toContain("onChanged={reload}");
   });
 
   it("会议页是日/周/月日历，右上角提供「增加会议」", () => {
@@ -301,7 +304,8 @@ describe("待办与会议双向关联", () => {
   });
 
   it("待办详情「关联会议」只列已关联会议，并通过搜索弹窗添加关联", () => {
-    expect(page).toContain("<TodoMeetings meetings={meetings} todos={items} onChanged={reload} />");
+    expect(page).toContain("<TodoMeetings");
+    expect(page).toContain("onChanged={reload}");
     expect(page).toContain("meetings={meetings}");
     expect(detail).toContain("meetings: MeetingItem[]");
     expect(detail).toContain('tab === "meetings"');
@@ -340,5 +344,43 @@ describe("待办与会议双向关联", () => {
     expect(meetingRs).toContain("fn clean_todo_ids(");
     expect(meetingRs).toContain("MAX_LINKED_TODOS");
     expect(meetingRs).toContain("fn v1_file_loads_and_is_upgraded_to_v2_on_next_write");
+  });
+});
+
+describe("关联项双向跳转", () => {
+  const detail = read("./TodoDetail.tsx");
+
+  it("待办详情点击关联会议跳转到会议页并打开对应编辑弹窗", () => {
+    expect(detail).toContain("onOpenMeeting: (meeting: MeetingItem) => void");
+    expect(detail).toContain('className="meeting-linked-main meeting-linked-jump"');
+    expect(detail).toContain('aria-label={`打开会议：${meeting.title}`}');
+    expect(detail).toContain("onClick={() => onOpenMeeting(meeting)}");
+    expect(detail).toContain("点击会议可打开编辑");
+    expect(page).toContain("onOpenMeeting={openMeeting}");
+    expect(page).toContain("const openMeeting = (meeting: MeetingItem) => {");
+    expect(page).toContain("setDetailId(null);");
+    expect(page).toContain("setOpenMeetingId(meeting.id);");
+    expect(page).toContain('setTab("meetings");');
+    expect(page).toContain("openMeetingId={openMeetingId}");
+    expect(page).toContain("onOpenMeetingHandled={clearOpenMeeting}");
+    expect(component).toContain("openMeetingId?: string | null");
+    expect(component).toContain("meetings.find((meeting) => meeting.id === openMeetingId)");
+    expect(component).toContain("if (target) openEdit(target);");
+    expect(component).toContain("onOpenMeetingHandled?.();");
+  });
+
+  it("会议编辑弹窗点击关联待办跳转到对应待办详情", () => {
+    expect(component).toContain("onOpenTodo: (todo: TodoItem) => void");
+    expect(component).toContain('className="meeting-linked-main meeting-linked-jump"');
+    expect(component).toContain('aria-label={`打开待办：${todo.title}`}');
+    expect(component).toContain("onClick={() => onOpenTodo(todo)}");
+    expect(component).toContain("const openTodoFromEditor = (todo: TodoItem) => {");
+    expect(component).toContain("setEditor(null);");
+    expect(component).toContain("onOpenTodo={openTodoFromEditor}");
+    expect(component).toContain("点击待办可打开详情");
+    expect(page).toContain("onOpenTodo={(todo) => openDetail(todo.id)}");
+    expect(css).toContain(".meeting-linked-jump {");
+    expect(css).toContain(".meeting-link-jump-icon {");
+    expect(css).toContain(".meeting-linked-item:has(.meeting-linked-jump:hover:not(:disabled)) {");
   });
 });

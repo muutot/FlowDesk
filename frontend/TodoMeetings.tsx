@@ -111,11 +111,14 @@ function MeetingEditor({
   todos,
   onClose,
   onChanged,
+  onOpenTodo,
 }: {
   editor: MeetingEditorState;
   todos: TodoItem[];
   onClose: () => void;
   onChanged: () => Promise<void>;
+  /** Jump to a linked todo's detail panel (closes this editor first). */
+  onOpenTodo: (todo: TodoItem) => void;
 }) {
   const editing = editor.mode === "edit" ? editor.meeting : null;
   const [draft, setDraft] = useState<MeetingDraft>(() => initialDraft(editor));
@@ -669,9 +672,21 @@ function MeetingEditor({
                   <ul className="meeting-linked-list" aria-label="已关联待办">
                     {linkedTodos.map((todo) => (
                       <li key={todo.id} className="meeting-linked-item">
-                        <div className="meeting-linked-main">
+                        <button
+                          type="button"
+                          className="meeting-linked-main meeting-linked-jump"
+                          disabled={busy}
+                          title={`打开待办：${todo.title}`}
+                          aria-label={`打开待办：${todo.title}`}
+                          onClick={() => onOpenTodo(todo)}
+                        >
                           <span className="meeting-link-row-title">
                             {todo.title}
+                            <ChevronRight
+                              size={13}
+                              className="meeting-link-jump-icon"
+                              aria-hidden="true"
+                            />
                           </span>
                           {(todo.done || todo.due_date || todo.parent_id) && (
                             <span className="meeting-link-row-sub">
@@ -695,7 +710,7 @@ function MeetingEditor({
                               )}
                             </span>
                           )}
-                        </div>
+                        </button>
                         <button
                           type="button"
                           className="text-button meeting-unlink-button"
@@ -712,7 +727,7 @@ function MeetingEditor({
                 )}
                 <div className="meeting-link-foot">
                   <p className="meeting-field-hint">
-                    只显示已关联的待办；添加或取消关联会先更新当前草稿，保存会议后生效，在待办详情里也能查看关联。
+                    只显示已关联的待办；点击待办可打开详情，当前弹窗未保存的修改不会保留。添加或取消关联会先更新当前草稿，保存会议后生效，在待办详情里也能查看关联。
                   </p>
                   {staleTodoCount > 0 && (
                     <button
@@ -1171,10 +1186,18 @@ export default function TodoMeetings({
   meetings,
   todos,
   onChanged,
+  onOpenTodo,
+  openMeetingId = null,
+  onOpenMeetingHandled,
 }: {
   meetings: MeetingItem[];
   todos: TodoItem[];
   onChanged: () => Promise<void>;
+  /** Open a linked todo's detail panel (closes the meeting editor first). */
+  onOpenTodo: (todo: TodoItem) => void;
+  /** One-shot meeting id requested by a jump from the todo detail. */
+  openMeetingId?: string | null;
+  onOpenMeetingHandled?: () => void;
 }) {
   const [now, setNow] = useState(() => new Date());
   const today = dateKey(now);
@@ -1226,6 +1249,19 @@ export default function TodoMeetings({
     const fresh = new Date();
     setNow(fresh);
     setAnchor(dateKey(fresh));
+  };
+  // A jump from the todo detail's linked meetings asks this tab to open one
+  // meeting's editor. It is one-shot: acknowledge immediately so closing the
+  // editor afterwards does not reopen it.
+  useEffect(() => {
+    if (!openMeetingId) return;
+    const target = meetings.find((meeting) => meeting.id === openMeetingId);
+    if (target) openEdit(target);
+    onOpenMeetingHandled?.();
+  }, [openMeetingId, meetings, onOpenMeetingHandled]);
+  const openTodoFromEditor = (todo: TodoItem) => {
+    setEditor(null);
+    onOpenTodo(todo);
   };
 
   const entriesFor = (day: string) => buckets.get(day) ?? [];
@@ -1546,6 +1582,7 @@ export default function TodoMeetings({
             }
             editor={editor}
             todos={todos}
+            onOpenTodo={openTodoFromEditor}
             onClose={() => setEditor(null)}
             onChanged={onChanged}
           />,

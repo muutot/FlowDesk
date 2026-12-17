@@ -67,6 +67,7 @@ export default function TodoDetail({
   children,
   onClose,
   onChanged,
+  onOpenMeeting,
   onOpenParent,
   onDelete,
   onNavigate,
@@ -88,6 +89,8 @@ export default function TodoDetail({
   onOpenParent: (parent: TodoItem) => void;
   /** Open a sub-task's own detail panel. */
   onOpenChild: (child: TodoItem) => void;
+  /** Jump to a linked meeting's editor in the meetings tab. */
+  onOpenMeeting: (meeting: MeetingItem) => void;
   /** Shared delete guard; asks for confirmation when children exist. */
   onDelete: (item: TodoItem) => void;
   /** Move to the previous/next task in the current list. */
@@ -1260,9 +1263,21 @@ export default function TodoDetail({
                     key={meeting.id}
                     className={`meeting-linked-item meeting-kind-${kind}`}
                   >
-                    <div className="meeting-linked-main">
+                    <button
+                      type="button"
+                      className="meeting-linked-main meeting-linked-jump"
+                      disabled={busy}
+                      title={`打开会议：${meeting.title}`}
+                      aria-label={`打开会议：${meeting.title}`}
+                      onClick={() => onOpenMeeting(meeting)}
+                    >
                       <span className="meeting-link-row-title">
                         {meeting.title}
+                        <ChevronRight
+                          size={13}
+                          className="meeting-link-jump-icon"
+                          aria-hidden="true"
+                        />
                       </span>
                       <span className="meeting-link-row-meta">
                         <span className="meeting-kind-badge">
@@ -1278,7 +1293,7 @@ export default function TodoDetail({
                           </span>
                         )}
                       </span>
-                    </div>
+                    </button>
                     <button
                       type="button"
                       className="text-button meeting-unlink-button"
@@ -1295,7 +1310,7 @@ export default function TodoDetail({
             </ul>
           )}
           <p className="meeting-field-hint">
-            这里只显示已关联的会议；取消关联会立即保存，会议弹窗里也会同步更新。
+            这里只显示已关联的会议；点击会议可打开编辑，取消关联会立即保存，会议弹窗里也会同步更新。
           </p>
         </section>
       )}

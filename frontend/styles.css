@@ -5555,6 +5555,30 @@ textarea { font-size: inherit; }
 .meeting-linked-main {
   display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0;
 }
+/* Linked rows in both directions are buttons: clicking jumps to the meeting
+   editor or the todo detail. Reset the button box back to the text layout. */
+.meeting-linked-jump {
+  padding: 0; border-radius: var(--radius-xs);
+  align-items: stretch; text-align: left;
+}
+.meeting-linked-jump:active:not(:disabled) { transform: none; }
+.meeting-linked-jump:disabled { opacity: .5; cursor: default; }
+.meeting-linked-jump:focus-visible {
+  outline: 2px solid var(--accent-blue); outline-offset: 2px;
+}
+.meeting-link-jump-icon {
+  display: inline-block; margin-left: 4px; vertical-align: -2px;
+  color: var(--faint);
+  transition: color .15s ease, transform .15s ease;
+}
+.meeting-linked-jump:hover:not(:disabled) .meeting-link-row-title { color: var(--accent-blue); }
+.meeting-linked-jump:hover:not(:disabled) .meeting-link-jump-icon {
+  color: var(--accent-blue); transform: translateX(2px);
+}
+.meeting-linked-item:has(.meeting-linked-jump:hover:not(:disabled)) {
+  border-color: rgba(152,198,229,.28);
+  background: rgba(255,255,255,.055);
+}
 .meeting-unlink-button {
   flex: 0 0 auto; min-height: 26px; height: 26px; padding: 0 7px;
   border-radius: var(--radius-xs); white-space: nowrap;
@@ -5628,6 +5652,9 @@ textarea { font-size: inherit; }
 :root[data-theme="light"] .meeting-link-empty-card,
 :root[data-theme="light"] .meeting-linked-item {
   border-color: rgba(39,43,48,.1); background: rgba(39,43,48,.025);
+}
+:root[data-theme="light"] .meeting-linked-item:has(.meeting-linked-jump:hover:not(:disabled)) {
+  border-color: rgba(39,43,48,.18); background: rgba(39,43,48,.06);
 }
 :root[data-theme="light"] .meeting-link-overlay { background: rgba(120,128,136,.35); }
 :root[data-theme="light"] .meeting-link-dialog {

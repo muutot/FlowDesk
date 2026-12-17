@@ -268,6 +268,9 @@ export default function TodoPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [detailId, setDetailId] = useState<string | null>(null);
+  // Set when the todo detail jumps to a linked meeting: the meetings tab opens
+  // that meeting's editor once and then clears the request.
+  const [openMeetingId, setOpenMeetingId] = useState<string | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [clearDoneOpen, setClearDoneOpen] = useState(false);
   const [smartView, setSmartView] = useState<
@@ -462,6 +465,14 @@ export default function TodoPage() {
     setDetailTab(tab);
     setDetailId(id);
   };
+  // Jumping from a todo's linked meeting closes the todo detail, switches to
+  // the meetings tab and hands that meeting id to TodoMeetings (one-shot).
+  const openMeeting = (meeting: MeetingItem) => {
+    setDetailId(null);
+    setOpenMeetingId(meeting.id);
+    setTab("meetings");
+  };
+  const clearOpenMeeting = useCallback(() => setOpenMeetingId(null), []);
 
   const reload = useCallback(async () => {
     // Browser preview calls listTodos too: it returns deterministic fixtures
@@ -1141,7 +1152,14 @@ export default function TodoPage() {
       ) : tab === "quadrants" ? (
         <TodoQuadrants items={items} onOpen={(item) => openDetail(item.id)} />
       ) : tab === "meetings" ? (
-        <TodoMeetings meetings={meetings} todos={items} onChanged={reload} />
+        <TodoMeetings
+          meetings={meetings}
+          todos={items}
+          onChanged={reload}
+          onOpenTodo={(todo) => openDetail(todo.id)}
+          openMeetingId={openMeetingId}
+          onOpenMeetingHandled={clearOpenMeeting}
+        />
       ) : (
         <Panel
           className="todo-list-tab"
@@ -1853,6 +1871,7 @@ export default function TodoPage() {
                 onChanged={reload}
                 onOpenParent={(next) => openDetail(next.id)}
                 onOpenChild={(next) => openDetail(next.id, "detail")}
+                onOpenMeeting={openMeeting}
                 onNavigate={(delta) => {
                   const ids = ordered
                     .filter((i) => !i.parent_id)
