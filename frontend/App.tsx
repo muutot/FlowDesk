@@ -222,15 +222,24 @@ export default function App() {
   }, []);
   const [demo, setDemo] = useState(service.initialDemo);
   // Keep ?demo=1 in step with the demo state: feature-level demo gates (todo
-  // fixtures) re-read the URL on every service call, so toggling from the
-  // top-bar button must land in the URL too, not just in this state.
+  // and meeting fixtures) re-read the URL on every service call, so toggling
+  // from the top-bar button must land in the URL too, not just in this state.
+  const syncDemoUrl = (value: boolean) => {
+    const url = new URL(window.location.href);
+    if (value) url.searchParams.set("demo", "1");
+    else url.searchParams.delete("demo");
+    window.history.replaceState(null, "", url.toString());
+    service.syncTodosDemoMode();
+  };
+  const applyDemo = (value: boolean) => {
+    syncDemoUrl(value);
+    setDemo(value);
+  };
   useEffect(() => {
     const url = new URL(window.location.href);
     const has = url.searchParams.get("demo") === "1";
     if (demo === has) return;
-    if (demo) url.searchParams.set("demo", "1");
-    else url.searchParams.delete("demo");
-    window.history.replaceState(null, "", url.toString());
+    syncDemoUrl(demo);
   }, [demo]);
   const [page, setPage] = useState<Page>("overview");
   const [range, setRange] = useState<{
@@ -1049,7 +1058,7 @@ export default function App() {
                 <b>演示预览</b> ·
                 以下为示例数据，浏览器不会采集全局键鼠，也不会访问你的数据库。
               </span>
-              <button onClick={() => setDemo(false)}>
+              <button onClick={() => applyDemo(false)}>
                 退出演示 <X size={14} />
               </button>
             </div>
@@ -1662,7 +1671,7 @@ export default function App() {
               </div>
             </>
           ) : page === "todos" ? (
-            <TodoPage />
+            <TodoPage key={demo ? "todos-demo" : "todos-live"} />
           ) : loading && !report ? (
             <div className="loading-state">
               <RefreshCw size={24} className="spinning" />
@@ -1684,7 +1693,7 @@ export default function App() {
                 <button
                   className="primary-button"
                   onClick={() =>
-                    service.desktop ? refreshData() : setDemo(true)
+                    service.desktop ? refreshData() : applyDemo(true)
                   }
                 >
                   {service.desktop ? "重试连接" : "打开演示预览"}

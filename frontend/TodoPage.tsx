@@ -204,13 +204,13 @@ export default function TodoPage() {
   >("detail");
   const [childView, setChildView] = useState(() =>
     service.todosDemo
-      ? { mode: "collapsed" as const }
+      ? { mode: "all" as const }
       : parseChildView(localStorage.getItem(TODO_CHILD_VIEW_KEY)),
   );
   const [expandedParents, setExpandedParents] = useState<string[]>([]);
   const [savedFilters, setSavedFilters] = useState<TodoSavedFilter[]>(() =>
     service.todosDemo
-      ? []
+      ? service.demoSavedFilters()
       : parseSavedFilters(localStorage.getItem(TODO_FILTER_KEY)),
   );
   const [filterView, setFilterView] = useState(() =>
@@ -218,7 +218,7 @@ export default function TodoPage() {
   );
   const [myDay, setMyDay] = useState<MyDayState>(() =>
     service.todosDemo
-      ? emptyMyDayState()
+      ? service.demoMyDayState()
       : (parseMyDayState(localStorage.getItem(TODO_MY_DAY_KEY)) ??
         emptyMyDayState()),
   );
@@ -388,8 +388,9 @@ export default function TodoPage() {
 
   const reload = useCallback(async () => {
     // Browser preview calls listTodos too: it returns deterministic fixtures
-    // under ?todos-demo=1 (or localStorage), otherwise [] — so the same render
-    // path is exercised for visual verification without touching desktop data.
+    // under ?demo=1, ?todos-demo=1 (or the todos-demo localStorage flag),
+    // otherwise [] — so the same render path is exercised for visual
+    // verification without touching desktop data.
     try {
       const [todoResult, meetingResult] = await Promise.allSettled([
         service.listTodos(),
@@ -983,7 +984,9 @@ export default function TodoPage() {
           <ListTodo size={15} />
           <span>
             <b>演示预览</b> ·
-            待办与会议只保存在桌面端的本机文件里，浏览器预览不读写本机数据。
+            {service.todosDemo
+              ? "演示数据只保存在内存中，可以新增、编辑和删除；刷新页面后恢复初始示例，不会写入本机数据。"
+              : "待办与会议只保存在桌面端的本机文件里，浏览器预览不读写本机数据。"}
           </span>
         </div>
       )}
