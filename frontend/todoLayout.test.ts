@@ -57,4 +57,11 @@ describe("待办页布局约束", () => {
     expect(css).toMatch(/:root\[data-theme="light"\] \.todo-row \{/);
     expect(css).toMatch(/:root\[data-theme="light"\] \.todo-check \{/);
   });
+
+  it("主标签页的图标与文字垂直对齐（行高收紧到 1）", () => {
+    const button = css.match(/\.todo-tabs button\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(button).toContain("display: inline-flex");
+    expect(button).toContain("align-items: center");
+    expect(button).toMatch(/line-height:\s*1\b/);
+  });
 });

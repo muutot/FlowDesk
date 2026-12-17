@@ -4515,7 +4515,9 @@ textarea { font-size: inherit; }
 }
 
 /* ---- 待办 v2：子页签 / 工作台 / 日历 / 详情 ---------------------------- */
-.todo-tabs button { display: inline-flex; align-items: center; gap: 6px; }
+/* flex 居中的是 1.6 倍行盒，CJK 文字墨迹会落在行盒上半部，图标显得比文字低约 1px；
+   收紧到行高 1，和详情操作按钮（.todo-detail-actions）保持同一套对齐方式。 */
+.todo-tabs button { display: inline-flex; align-items: center; gap: 6px; line-height: 1; }
 .todo-hint { position: relative; z-index: 2; color: var(--faint); font-size: var(--font-caption); line-height: 1.6; }
 .todo-stat-grid { position: relative; z-index: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .todo-stat-grid > div {
