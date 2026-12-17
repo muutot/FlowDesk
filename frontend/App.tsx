@@ -1498,11 +1498,11 @@ export default function App() {
                       <div>
                         <h3 className="backup-card-title">
                           <HardDrive size={16} aria-hidden="true" />
-                          完整数据备份
+                          键鼠统计备份
                         </h3>
                         <p className="backup-card-copy">
                           JSON
-                          完整备份包含历史记录与尚未保存的内存数据，数据库保存失败时仍可导出；CSV
+                          备份包含日统计、应用统计、分钟活动明细、前台时长与尚未保存的内存数据，数据库保存失败时仍可导出；不包含待办清单、应用分类与偏好设置。CSV
                           导出当前所选时段的日总量与键位计数。
                         </p>
                         <div className="backup-card-actions">
@@ -2650,11 +2650,11 @@ export default function App() {
           >
             <span className="file-icon">JSON</span>
             <div>
-              <b>{demo ? "演示数据快照" : "完整数据备份"}</b>
+              <b>{demo ? "演示数据快照" : "键鼠统计备份"}</b>
               <small>
                 {demo
                   ? "仅示例数据，不可导入真实数据库"
-                  : "历史日统计 + 未保存数据 + 分钟活动明细，可恢复"}
+                  : "历史日统计 + 分钟活动明细 + 前台时长 + 未保存数据，可恢复"}
               </small>
             </div>
             <ArrowUpRight size={18} />
@@ -2684,7 +2684,7 @@ export default function App() {
       {modal === "import" && (
         <Dialog title="确认恢复备份" onClose={() => setModal(null)}>
           <Note>
-            导入将替换文件中所含日期的日统计，以及相同分钟、相同应用的活动记录。文件以外的记录不会删除。请先导出一份当前完整备份。
+            导入将替换文件中所含日期的日统计，以及相同分钟、相同应用的活动记录。文件以外的记录不会删除。请先导出一份当前的键鼠统计备份。
           </Note>
           <p>
             重复恢复同一备份不会叠加计数。旧格式备份没有分钟活动记录，不会凭空补齐活跃时长。

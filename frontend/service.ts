@@ -388,7 +388,7 @@ export async function exportFile(
     defaultPath: name,
     filters: [
       {
-        name: format === "csv" ? "CSV 统计报表" : "JSON 完整备份",
+        name: format === "csv" ? "CSV 统计报表" : "JSON 键鼠统计备份",
         extensions: [format],
       },
     ],
