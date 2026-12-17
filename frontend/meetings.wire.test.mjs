@@ -5,9 +5,11 @@ const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
 const page = read("./TodoPage.tsx");
 const component = read("./TodoMeetings.tsx");
+const calendar = read("./TodoCalendar.tsx");
 const service = read("./service.ts");
 const types = read("./types.ts");
 const meetings = read("./meetings.ts");
+const todosTs = read("./todos.ts");
 const dateTimeFields = read("./DateTimeFields.tsx");
 const css = read("./styles.css");
 const mainRs = fs.readFileSync(
@@ -46,6 +48,53 @@ describe("会议页签与日历视图接线", () => {
     expect(component).toContain("meeting-day-view");
     expect(component).toContain("meeting-week-grid");
     expect(component).toContain("meeting-month-view");
+  });
+
+  it("日历与会议周视图都改为四列：周一单列，其余两天一列", () => {
+    expect(component).toContain("calendarWeekColumns(start)");
+    expect(component).toContain("meeting-week-pair");
+    expect(component).toContain("data-week-column={columnIndex}");
+    expect(calendar).toContain("calendarWeekColumns(start)");
+    expect(calendar).toContain("meeting-week-pair");
+    expect(calendar).toContain("data-week-column={columnIndex}");
+    expect(css).toMatch(
+      /\.meeting-week-grid \{[^}]*grid-template-columns: repeat\(4, minmax\(0, 1fr\)\)/,
+    );
+    expect(css).toContain(".meeting-week-pair {");
+  });
+
+  it("待办日历接入会议日历的视图外观并保留待办交互", () => {
+    expect(calendar).toContain('title="待办日历"');
+    expect(calendar).toContain('eyebrow="CALENDAR"');
+    expect(calendar).toContain("meeting-calendar-panel todo-calendar-panel");
+    expect(calendar).toContain("meeting-calendar-bar");
+    expect(calendar).toContain("meeting-event-chip todo-cal-chip");
+    expect(calendar).toContain("meeting-day-card todo-cal-day-card");
+    expect(calendar).toContain("meeting-week-grid todo-cal-week-grid");
+    expect(calendar).toContain("todo-month-grid meeting-month-grid");
+    expect(calendar).toContain("todo-calendar-legend");
+    expect(calendar).toContain("onClick={() => onOpen(item)}");
+    expect(calendar).toContain("onDrop={(e) => onDropDay(day, e)}");
+    expect(css).toContain(".todo-cal-chip,");
+    expect(css).toContain(".todo-cal-day-card");
+    expect(css).toContain(".todo-legend-overdue");
+  });
+
+  it("待办日历日视图卡片不把截止标签单独占一行", () => {
+    // 左栏已显示时间与状态（今天/逾期/已完成/无截止），卡片正文不再重复一行。
+    expect(calendar).not.toContain("meeting-day-meta");
+    expect(calendar).not.toContain("未设截止日期");
+    expect(calendar).toContain(
+      'title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}',
+    );
+  });
+
+  it("待办日历已移除无用的日程尺度", () => {
+    expect(todosTs).toContain('CalendarScale = "day" | "week" | "month"');
+    expect(todosTs).not.toContain('"agenda"');
+    expect(calendar).not.toContain("agenda");
+    expect(calendar).not.toContain('title="日程"');
+    expect(css).not.toContain(".todo-agenda-");
   });
 
   it("用蓝色周期会议与金色一次性会议区分，并提供文字图例", () => {

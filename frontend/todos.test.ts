@@ -3,10 +3,11 @@ import {
   TODO_DEPTH_ERROR,
   TODO_MAX_DEPTH,
   TODO_TITLE_MAX,
+  CALENDAR_SCALES,
   bucketByDay,
-  bucketByHour,
   buildTodoTree,
   buildTodoTreeNested,
+  calendarWeekColumns,
   calendarWindow,
   canToggleTodoChildren,
   childProgress,
@@ -620,6 +621,21 @@ describe("日历分桶", () => {
     });
   });
 
+  it("周视图分为四列：周一单列，周二三、周四五、周六日各占一列", () => {
+    expect(calendarWeekColumns("2026-12-07")).toEqual([
+      ["2026-12-07"],
+      ["2026-12-08", "2026-12-09"],
+      ["2026-12-10", "2026-12-11"],
+      ["2026-12-12", "2026-12-13"],
+    ]);
+    expect(calendarWeekColumns("2026-12-28")).toEqual([
+      ["2026-12-28"],
+      ["2026-12-29", "2026-12-30"],
+      ["2026-12-31", "2027-01-01"],
+      ["2027-01-02", "2027-01-03"],
+    ]);
+  });
+
   it("月窗口覆盖整月", () => {
     expect(calendarWindow("month", "2026-12-09")).toEqual({
       start: "2026-12-01",
@@ -652,23 +668,12 @@ describe("日历分桶", () => {
     expect(buckets.get("2026-12-10")?.map((i) => i.id)).toEqual(["b"]);
   });
 
-  it("日程按本地截止时间排列，日期项不伪装成具体小时", () => {
-    const buckets = bucketByHour(
-      [
-        item({ id: "a", due_date: "2026-12-09", due_time: "09:05" }),
-        item({ id: "b", due_date: "2026-12-09", due_time: "15:30:00" }),
-        item({ id: "c", due_date: "2026-12-09" }),
-        item({ id: "d", due_date: "2026-12-10", due_time: "08:00" }),
-      ],
-      "2026-12-09",
-    );
-    expect([...buckets.keys()].sort()).toEqual([
-      "09:00",
-      "15:00",
-      "全天/未设时间",
+  it("日历只保留日/周/月三个尺度，不再提供日程尺度", () => {
+    expect(CALENDAR_SCALES).toEqual([
+      { value: "day", label: "日" },
+      { value: "week", label: "周" },
+      { value: "month", label: "月" },
     ]);
-    expect(buckets.get("09:00")?.map((i) => i.id)).toEqual(["a"]);
-    expect(buckets.get("全天/未设时间")?.map((i) => i.id)).toEqual(["c"]);
   });
 
   it("月网格是整周对齐的格子", () => {

@@ -573,13 +573,12 @@ export function childProgress(children: TodoItem[]): number {
 
 // ---- Calendar bucketing ----------------------------------------------------
 
-export type CalendarScale = "day" | "week" | "month" | "agenda";
+export type CalendarScale = "day" | "week" | "month";
 
 export const CALENDAR_SCALES: { value: CalendarScale; label: string }[] = [
   { value: "day", label: "日" },
   { value: "week", label: "周" },
   { value: "month", label: "月" },
-  { value: "agenda", label: "日程" },
 ];
 
 /** Monday-based week start, matching the app's other date math. */
@@ -596,13 +595,27 @@ export function shiftDay(date: string, days: number): string {
   return todayKey(d);
 }
 
+/** Week view column groups: Monday alone, then Tue/Wed, Thu/Fri and Sat/Sun.
+ *  `start` is the Monday from `weekStart`; each inner array is one column. */
+export const CALENDAR_WEEK_GROUPS = [
+  [0],
+  [1, 2],
+  [3, 4],
+  [5, 6],
+] as const;
+
+export function calendarWeekColumns(start: string): string[][] {
+  return CALENDAR_WEEK_GROUPS.map((offsets) =>
+    offsets.map((offset) => shiftDay(start, offset)),
+  );
+}
+
 /** Inclusive [start, end] window the calendar shows for a scale + anchor. */
 export function calendarWindow(
   scale: CalendarScale,
   anchor: string,
 ): { start: string; end: string } {
-  if (scale === "day" || scale === "agenda")
-    return { start: anchor, end: anchor };
+  if (scale === "day") return { start: anchor, end: anchor };
   if (scale === "week") {
     const start = weekStart(anchor);
     return { start, end: shiftDay(start, 6) };
@@ -620,7 +633,7 @@ export function shiftAnchor(
   anchor: string,
   step: number,
 ): string {
-  if (scale === "day" || scale === "agenda") return shiftDay(anchor, step);
+  if (scale === "day") return shiftDay(anchor, step);
   if (scale === "week") return shiftDay(anchor, step * 7);
   // Keep the day-of-month so paging months does not silently reset the
   // anchor to the 1st; a day the target month lacks clamps to its last day.
@@ -636,7 +649,7 @@ export function calendarTitle(
   anchor: string,
   now: Date = new Date(),
 ): string {
-  if (scale === "day" || scale === "agenda") {
+  if (scale === "day") {
     const { start } = calendarWindow(scale, anchor);
     return start === todayKey(now)
       ? `今天 · ${start.replaceAll("-", ".")}`
@@ -664,25 +677,6 @@ export function bucketByDay(
     const bucket = buckets.get(day);
     if (bucket) bucket.push(item);
     else buckets.set(day, [item]);
-  }
-  return buckets;
-}
-
-/** Hour rows for the read-only agenda view. `due_time` is a local wall-clock
- *  value from the backend (HH:MM or legacy HH:MM:SS). Date-only items are not
- *  assigned a fake hour: they belong to the explicit 未设时间 group. */
-export function bucketByHour(
-  items: TodoItem[],
-  day: string,
-): Map<string, TodoItem[]> {
-  const buckets = new Map<string, TodoItem[]>();
-  for (const item of items) {
-    if (item.due_date !== day) continue;
-    const match = item.due_time?.match(/^(\d{2}):/);
-    const key = match ? `${match[1]}:00` : "全天/未设时间";
-    const bucket = buckets.get(key);
-    if (bucket) bucket.push(item);
-    else buckets.set(key, [item]);
   }
   return buckets;
 }

@@ -18,6 +18,7 @@ import { Note, Panel } from "./components";
 import * as service from "./service";
 import type { MeetingItem, MeetingRepeat } from "./types";
 import { dateKey, isValidDateKey } from "./lib";
+import { calendarWeekColumns } from "./todos";
 import {
   MEETING_CALENDAR_SCALES,
   MEETING_DURATION_MAX,
@@ -57,16 +58,6 @@ const MONTH_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 type MeetingEditorState =
   | { mode: "create"; date: string }
   | { mode: "edit"; meeting: MeetingItem };
-
-function weekDates(start: string): string[] {
-  const out: string[] = [];
-  for (let index = 0; index < 7; index += 1) {
-    const date = new Date(start + "T12:00:00");
-    date.setDate(date.getDate() + index);
-    out.push(dateKey(date));
-  }
-  return out;
-}
 
 function KindIcon({ kind }: { kind: "recurring" | "once" }) {
   return kind === "recurring" ? (
@@ -797,14 +788,17 @@ export default function TodoMeetings({
   };
 
   const dayEntries = entriesFor(anchor);
-  const weekDays = scale === "week" ? weekDates(start) : [];
+  const weekColumns = scale === "week" ? calendarWeekColumns(start) : [];
   const monthCells = scale === "month" ? meetingMonthGrid(anchor) : [];
   const todayLabel =
     scale === "day" ? "回到今天" : scale === "week" ? "回到本周" : "回到本月";
 
   return (
     <Panel
-      className="meeting-calendar-panel"
+      className={
+        "meeting-calendar-panel" +
+        (scale === "week" || scale === "month" ? " calendar-fill" : "")
+      }
       title="会议日历"
       eyebrow="MEETINGS"
       action={
@@ -866,12 +860,6 @@ export default function TodoMeetings({
             <ChevronRight size={15} />
           </button>
         </div>
-        <span className="todo-calendar-title meeting-calendar-title">
-          {meetingCalendarTitle(scale, anchor, now)}
-        </span>
-      </div>
-
-      <div className="meeting-calendar-meta">
         <div className="meeting-legend" aria-label="会议类型图例">
           <span className="meeting-legend-item meeting-kind-recurring">
             <i className="meeting-kind-dot" aria-hidden="true" />
@@ -883,6 +871,9 @@ export default function TodoMeetings({
             一次性会议
           </span>
         </div>
+        <span className="todo-calendar-title meeting-calendar-title">
+          {meetingCalendarTitle(scale, anchor, now)}
+        </span>
         <span className="panel-tag">本视图 {visibleCount} 场</span>
       </div>
 
@@ -908,42 +899,52 @@ export default function TodoMeetings({
         </div>
       ) : scale === "week" ? (
         <div className="meeting-week-grid" role="group" aria-label="周视图会议">
-          {weekDays.map((day) => {
-            const entries = entriesFor(day);
-            const isToday = day === today;
-            return (
-              <div
-                key={day}
-                className={
-                  "meeting-week-col" +
-                  (isToday ? " today" : "") +
-                  (day === anchor ? " anchor" : "")
-                }
-                data-date={day}
-              >
-                <button
-                  type="button"
-                  className="meeting-week-head"
-                  aria-label={`查看 ${day} 的日视图`}
-                  title={`查看 ${day} 的日视图`}
-                  onClick={() => jumpToDay(day)}
-                >
-                  <span>{meetingWeekdayLabel(day)}</span>
-                  <b>{Number(day.slice(8))}</b>
-                  {isToday && <small>今天</small>}
-                </button>
-                <div className="meeting-week-items">
-                  {entries.length === 0 ? (
-                    <span className="meeting-week-empty" aria-hidden="true">
-                      —
-                    </span>
-                  ) : (
-                    entries.map(eventChip)
-                  )}
-                </div>
-              </div>
-            );
-          })}
+          {weekColumns.map((days, columnIndex) => (
+            <div
+              key={days[0]}
+              className={
+                "meeting-week-pair" + (days.length === 1 ? " single" : "")
+              }
+              data-week-column={columnIndex}
+            >
+              {days.map((day) => {
+                const entries = entriesFor(day);
+                const isToday = day === today;
+                return (
+                  <div
+                    key={day}
+                    className={
+                      "meeting-week-col" +
+                      (isToday ? " today" : "") +
+                      (day === anchor ? " anchor" : "")
+                    }
+                    data-date={day}
+                  >
+                    <button
+                      type="button"
+                      className="meeting-week-head"
+                      aria-label={`查看 ${day} 的日视图`}
+                      title={`查看 ${day} 的日视图`}
+                      onClick={() => jumpToDay(day)}
+                    >
+                      <span>{meetingWeekdayLabel(day)}</span>
+                      <b>{Number(day.slice(8))}</b>
+                      {isToday && <small>今天</small>}
+                    </button>
+                    <div className="meeting-week-items">
+                      {entries.length === 0 ? (
+                        <span className="meeting-week-empty" aria-hidden="true">
+                          —
+                        </span>
+                      ) : (
+                        entries.map(eventChip)
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          ))}
         </div>
       ) : (
         <div className="meeting-month-view">

@@ -1,12 +1,14 @@
 import { useMemo, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import type { DragEvent } from "react";
+import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import type { TodoItem } from "./types";
 import { Panel, Note } from "./components";
 import {
   CALENDAR_SCALES,
+  PRIORITIES,
   bucketByDay,
-  bucketByHour,
   calendarTitle,
+  calendarWeekColumns,
   calendarWindow,
   formatDueLabel,
   monthGrid,
@@ -17,10 +19,17 @@ import {
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 
+function weekdayLabelOf(day: string): string {
+  const date = new Date(day + "T12:00:00");
+  return WEEKDAYS[(date.getDay() + 6) % 7];
+}
+
 /**
- * Day / week / month view over the same flat list. Every cell is derived from
- * the due date, falling back to the day it was created, so an undated item is
- * still findable in "what did I add that week" without inventing a due date.
+ * Day / week / month view over the same flat list. The calendar uses the same
+ * visual language as the meetings calendar, with todo state colors and
+ * drag-to-reschedule. Every cell is derived from the due date, falling back to
+ * the day it was created, so an undated item is still findable in "what did I
+ * add that week" without inventing a due date.
  */
 export default function TodoCalendar({
   items,
@@ -32,9 +41,7 @@ export default function TodoCalendar({
   onMove: (item: TodoItem, day: string) => void;
 }) {
   const today = todayKeyOf(new Date());
-  const [scale, setScale] = useState<"day" | "week" | "month" | "agenda">(
-    "week",
-  );
+  const [scale, setScale] = useState<"day" | "week" | "month">("week");
   const [anchor, setAnchor] = useState(today);
 
   const { start, end } = useMemo(
@@ -52,30 +59,28 @@ export default function TodoCalendar({
     [parents, start, end],
   );
 
-  const hourBuckets = useMemo(
-    () => (scale === "agenda" ? bucketByHour(parents, anchor) : new Map()),
-    [scale, parents, anchor],
-  );
-  const hourRows = [
-    ...Array.from(
-      { length: 24 },
-      (_, hour) => `${String(hour).padStart(2, "0")}:00`,
-    ),
-    "全天/未设时间",
-  ];
-  const chip = (item: TodoItem) => {
+  const visibleCount = useMemo(() => {
+    let count = 0;
+    for (const list of buckets.values()) count += list.length;
+    return count;
+  }, [buckets]);
+
+  const eventChip = (item: TodoItem) => {
     const state = dueState(item);
+    const time = item.due_time ? item.due_time.slice(0, 5) : "";
     return (
       <button
         key={item.id}
         type="button"
         className={
-          "todo-chip" +
+          "meeting-event-chip todo-cal-chip" +
           (item.done ? " done" : "") +
           (item.due_date ? " " + state : "") +
           (item.priority > 0 ? " p" + item.priority : "")
         }
+        data-todo-id={item.id}
         title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
+        aria-label={`打开待办：${item.title}`}
         draggable
         onDragStart={(e) => {
           e.dataTransfer.setData("text/plain", item.id);
@@ -83,205 +88,304 @@ export default function TodoCalendar({
         }}
         onClick={() => onOpen(item)}
       >
-        {item.done && <span aria-hidden="true">✓</span>}
-        {item.title}
+        <span className="meeting-chip-icon" aria-hidden="true">
+          {item.done ? <Check size={10} /> : <i className="meeting-kind-dot" />}
+        </span>
+        {time && <span className="meeting-chip-time">{time}</span>}
+        <span className="meeting-chip-title">{item.title}</span>
+      </button>
+    );
+  };
+
+  const dayCard = (item: TodoItem) => {
+    const state = dueState(item);
+    const time = item.due_time ? item.due_time.slice(0, 5) : "";
+    const stateLabel = item.done
+      ? "已完成"
+      : state === "overdue"
+        ? "逾期"
+        : state === "today"
+          ? "今天"
+          : item.due_date
+            ? "待办"
+            : "无截止";
+    const priorityLabel =
+      item.priority > 0 ? PRIORITIES[item.priority]?.label : "";
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className={
+          "meeting-day-card todo-cal-day-card" +
+          (item.done ? " done" : "") +
+          (item.due_date ? " " + state : "") +
+          (item.priority > 0 ? " p" + item.priority : "")
+        }
+        data-todo-id={item.id}
+        title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
+        aria-label={`打开待办：${item.title}`}
+        onClick={() => onOpen(item)}
+      >
+        <span className="meeting-day-time">
+          <b>{time || "全天"}</b>
+          <small>{stateLabel}</small>
+        </span>
+        <span className="meeting-day-body">
+          <span className="meeting-day-title-row">
+            <strong>{item.title}</strong>
+            {!item.done && priorityLabel && (
+              <span className={"todo-cal-priority p" + item.priority}>
+                优先级 {priorityLabel}
+              </span>
+            )}
+            {item.tags.map((tag) => (
+              <span key={tag} className="todo-cal-tag">
+                #{tag}
+              </span>
+            ))}
+          </span>
+          {/* The left column already carries the time and due state for this
+              day; repeating the deadline label here only added an empty line.
+              The full due text stays in the card's title tooltip. */}
+          {item.notes && (
+            <span className="meeting-day-notes">{item.notes}</span>
+          )}
+        </span>
       </button>
     );
   };
 
   const dayList = (day: string) => buckets.get(day) ?? [];
+  const dayEntries = dayList(anchor);
 
-  return (
-    <>
-      <div className="todo-calendar-bar">
-        <div className="range-control">
-          {CALENDAR_SCALES.map((option) => (
-            <button
-              key={option.value}
-              className={scale === option.value ? "selected" : ""}
-              aria-pressed={scale === option.value}
-              onClick={() => setScale(option.value)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-        <div className="todo-calendar-nav">
+  const onDragOverDay = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "move";
+  };
+  const onDropDay = (day: string, e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const id = e.dataTransfer.getData("text/plain");
+    const item = parents.find((i) => i.id === id);
+    if (item) onMove(item, day);
+  };
+
+  const calendarBar = (
+    <div className="todo-calendar-bar meeting-calendar-bar">
+      <div className="range-control" role="group" aria-label="日历视图">
+        {CALENDAR_SCALES.map((option) => (
           <button
-            type="button"
-            className="icon-button"
-            aria-label="上一段"
-            onClick={() => setAnchor(shiftAnchor(scale, anchor, -1))}
+            key={option.value}
+            className={scale === option.value ? "selected" : ""}
+            aria-pressed={scale === option.value}
+            onClick={() => setScale(option.value)}
           >
-            <ChevronLeft size={15} />
+            {option.label}
           </button>
-          {/* The target is the current window, so the label follows the scale:
-              "today" would be wrong in week/month, where the window is a range
-              and the anchor must jump back to *this* week or *this* month. */}
-          <button
-            type="button"
-            className="text-button"
-            onClick={() => setAnchor(today)}
-          >
-            {scale === "day" || scale === "agenda"
-              ? "回到今天"
-              : scale === "week"
-                ? "回到本周"
-                : "回到本月"}
-          </button>
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="下一段"
-            onClick={() => setAnchor(shiftAnchor(scale, anchor, 1))}
-          >
-            <ChevronRight size={15} />
-          </button>
-        </div>
-        <span className="todo-calendar-title">
-          {calendarTitle(scale, anchor)}
+        ))}
+      </div>
+      <div className="todo-calendar-nav">
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="上一段"
+          onClick={() => setAnchor(shiftAnchor(scale, anchor, -1))}
+        >
+          <ChevronLeft size={15} />
+        </button>
+        {/* The target is the current window, so the label follows the scale:
+            "today" would be wrong in week/month, where the window is a range
+            and the anchor must jump back to *this* week or *this* month. */}
+        <button
+          type="button"
+          className="text-button"
+          onClick={() => setAnchor(today)}
+        >
+          {scale === "day"
+            ? "回到今天"
+            : scale === "week"
+              ? "回到本周"
+              : "回到本月"}
+        </button>
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="下一段"
+          onClick={() => setAnchor(shiftAnchor(scale, anchor, 1))}
+        >
+          <ChevronRight size={15} />
+        </button>
+      </div>
+      <div
+        className="meeting-legend todo-calendar-legend"
+        aria-label="待办状态图例"
+      >
+        <span className="meeting-legend-item todo-legend-normal">
+          <i className="meeting-kind-dot" aria-hidden="true" />
+          普通
+        </span>
+        <span className="meeting-legend-item todo-legend-today">
+          <i className="meeting-kind-dot" aria-hidden="true" />
+          今天
+        </span>
+        <span className="meeting-legend-item todo-legend-overdue">
+          <i className="meeting-kind-dot" aria-hidden="true" />
+          逾期
+        </span>
+        <span className="meeting-legend-item todo-legend-done">
+          <i className="meeting-kind-dot" aria-hidden="true" />
+          已完成
         </span>
       </div>
+      <span className="todo-calendar-title">{calendarTitle(scale, anchor)}</span>
+      <span className="panel-tag">本视图 {visibleCount} 条</span>
+    </div>
+  );
 
-      {scale === "agenda" ? (
-        <Panel
-          title="日程"
-          eyebrow="AGENDA"
-          action={
-            <span className="panel-tag">{anchor.replaceAll("-", ".")}</span>
-          }
+  return (
+    <Panel
+      className={
+        "meeting-calendar-panel todo-calendar-panel" +
+        (scale === "week" || scale === "month" ? " calendar-fill" : "")
+      }
+      title="待办日历"
+      eyebrow="CALENDAR"
+    >
+      {calendarBar}
+
+      {parents.length === 0 && (
+        <p className="meeting-empty-hint">
+          还没有待办；先在清单页添加一条，它会按截止日期出现在日历里。
+        </p>
+      )}
+
+      {scale === "day" ? (
+        <div className="meeting-day-view todo-cal-day-view">
+          {dayEntries.length === 0 ? (
+            <p className="todo-hint meeting-empty">这一天还没有待办安排。</p>
+          ) : (
+            <div className="meeting-day-timeline">
+              {dayEntries.map(dayCard)}
+            </div>
+          )}
+        </div>
+      ) : scale === "week" ? (
+        <div
+          className="meeting-week-grid todo-cal-week-grid"
+          role="group"
+          aria-label="周视图待办"
         >
-          <div className="todo-agenda-list">
-            {hourRows.map((hour) => {
-              const list = hourBuckets.get(hour) ?? [];
-              return (
-                <div key={hour} className="todo-agenda-row">
-                  <time>{hour === "全天/未设时间" ? "未设时间" : hour}</time>
-                  <div className="todo-agenda-items">
-                    {list.length === 0 ? (
-                      <span className="todo-hint">—</span>
-                    ) : (
-                      list.map(chip)
-                    )}
+          {calendarWeekColumns(start).map((days, columnIndex) => (
+            <div
+              key={days[0]}
+              className={
+                "meeting-week-pair" + (days.length === 1 ? " single" : "")
+              }
+              data-week-column={columnIndex}
+            >
+              {days.map((day) => {
+                const list = dayList(day);
+                const isToday = day === today;
+                return (
+                  <div
+                    key={day}
+                    className={
+                      "meeting-week-col todo-day-drop" +
+                      (isToday ? " today" : "") +
+                      (day === anchor ? " anchor" : "")
+                    }
+                    data-date={day}
+                    onDragOver={onDragOverDay}
+                    onDrop={(e) => onDropDay(day, e)}
+                  >
+                    <button
+                      type="button"
+                      className="meeting-week-head"
+                      aria-label={`查看 ${day} 的待办`}
+                      title={`查看 ${day} 的待办`}
+                      onClick={() => {
+                        setAnchor(day);
+                        setScale("day");
+                      }}
+                    >
+                      <span>周{weekdayLabelOf(day)}</span>
+                      <b>{Number(day.slice(8))}</b>
+                      {isToday && <small>今天</small>}
+                    </button>
+                    <div className="meeting-week-items">
+                      {list.length === 0 ? (
+                        <span className="meeting-week-empty" aria-hidden="true">
+                          —
+                        </span>
+                      ) : (
+                        list.map(eventChip)
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
-          </div>
-          <Note>
-            仅按已有的截止日期与时间展示；“未设时间”不会被当作 00:00 截止。
-          </Note>
-        </Panel>
-      ) : scale === "month" ? (
-        <Panel title="月视图" eyebrow="MONTH">
+                );
+              })}
+            </div>
+          ))}
+        </div>
+      ) : (
+        <div className="meeting-month-view todo-cal-month-view">
           <div className="todo-month-week" aria-hidden="true">
             {WEEKDAYS.map((day) => (
               <i key={day}>{day}</i>
             ))}
           </div>
-          <div className="todo-month-grid">
+          <div
+            className="todo-month-grid meeting-month-grid"
+            role="group"
+            aria-label="月视图待办"
+          >
             {monthGrid(anchor).map((day) => {
               const list = dayList(day);
               const inMonth = day.slice(0, 7) === anchor.slice(0, 7);
+              const isToday = day === today;
               return (
                 <div
                   key={day}
                   className={
-                    "todo-month-cell" +
+                    "todo-month-cell meeting-month-cell" +
                     (inMonth ? "" : " out") +
-                    (day === today ? " today" : "")
+                    (isToday ? " today" : "")
                   }
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.dataTransfer.dropEffect = "move";
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const id = e.dataTransfer.getData("text/plain");
-                    const item = parents.find((i) => i.id === id);
-                    if (item) onMove(item, day);
-                  }}
+                  data-date={day}
+                  onDragOver={onDragOverDay}
+                  onDrop={(e) => onDropDay(day, e)}
                 >
-                  <span className="todo-month-day">{Number(day.slice(8))}</span>
-                  <div className="todo-month-items">
-                    {list.slice(0, 3).map(chip)}
+                  <div className="meeting-month-head">
+                    <span className="todo-month-day">
+                      {Number(day.slice(8))}
+                    </span>
+                    {isToday && <span className="meeting-today-tag">今天</span>}
+                  </div>
+                  <div className="todo-month-items meeting-month-items">
+                    {list.slice(0, 3).map(eventChip)}
                     {list.length > 3 && (
-                      <span className="todo-more">
+                      <button
+                        type="button"
+                        className="todo-more meeting-more"
+                        aria-label={`查看 ${day} 的全部 ${list.length} 条待办`}
+                        onClick={() => {
+                          setAnchor(day);
+                          setScale("day");
+                        }}
+                      >
                         还有 {list.length - 3} 条
-                      </span>
+                      </button>
                     )}
                   </div>
                 </div>
               );
             })}
           </div>
-          <Note>
-            格子按截止日期落位；没有截止日期的条目落在创建当天，方便回看“那天加了什么”。
-          </Note>
-        </Panel>
-      ) : (
-        <div className={"todo-day-columns " + scale}>
-          {Array.from({ length: scale === "day" ? 1 : 7 }, (_, index) => {
-            const day = (() => {
-              const d = new Date(start + "T12:00:00");
-              d.setDate(d.getDate() + index);
-              return todayKeyOf(d);
-            })();
-            const list = dayList(day);
-            const weekday = WEEKDAYS[(index + 0) % 7];
-            return (
-              <div
-                key={day}
-                className="todo-day-drop"
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  e.dataTransfer.dropEffect = "move";
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  const id = e.dataTransfer.getData("text/plain");
-                  const item = parents.find((i) => i.id === id);
-                  if (item) onMove(item, day);
-                }}
-              >
-                <Panel
-                  className={"todo-day-panel" + (day === today ? " today" : "")}
-                  title={
-                    scale === "day"
-                      ? day.replaceAll("-", ".")
-                      : `周${weekday} ${day.slice(5).replace("-", ".")}`
-                  }
-                  eyebrow={day === today ? "TODAY" : undefined}
-                  action={
-                    scale === "day" ? (
-                      <span className="panel-tag">{list.length}</span>
-                    ) : (
-                      <button
-                        type="button"
-                        className="panel-tag panel-tag-link"
-                        aria-label={"查看 " + day + " 的待办"}
-                        title={"查看 " + day + " 的待办"}
-                        onClick={() => {
-                          setAnchor(day);
-                          setScale("day");
-                        }}
-                      >
-                        {list.length}
-                      </button>
-                    )
-                  }
-                >
-                  {list.length === 0 ? (
-                    <p className="todo-hint">—</p>
-                  ) : (
-                    <div className="todo-chip-list">{list.map(chip)}</div>
-                  )}
-                </Panel>
-              </div>
-            );
-          })}
         </div>
       )}
-    </>
+
+      <Note>
+        拖动条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。点击条目打开详情。
+      </Note>
+    </Panel>
   );
 }

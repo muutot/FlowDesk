@@ -4600,31 +4600,6 @@ textarea { font-size: inherit; }
 .todo-calendar-nav { display: flex; align-items: center; gap: 4px; }
 .todo-calendar-nav .icon-button { width: 32px; min-height: 32px; }
 .todo-calendar-title { margin-left: auto; color: var(--muted); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
-.todo-day-columns { display: grid; gap: 10px; }
-.todo-day-columns.week { grid-template-columns: repeat(7, minmax(0, 1fr)); }
-.todo-day-columns.day { grid-template-columns: 1fr; }
-.todo-day-panel .panel-heading { margin-bottom: 9px; }
-.todo-day-panel .panel-heading h2 { font-size: 13px; }
-.todo-day-panel.today { border-color: rgba(56,189,248,.3); }
-.todo-chip-list { position: relative; z-index: 2; display: flex; flex-direction: column; gap: 4px; }
-.todo-chip {
-  display: block; width: 100%; padding: 4px 7px;
-  overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap;
-  border: 1px solid rgba(220,232,235,.07); border-radius: var(--radius-xs);
-  background: rgba(255,255,255,.035); color: var(--text); font-size: var(--font-caption);
-}
-.todo-chip:hover { border-color: rgba(152,198,229,.2); background: rgba(255,255,255,.07); }
-.todo-chip.done { color: var(--faint); text-decoration: line-through; }
-.todo-chip.overdue { border-color: rgba(251,113,133,.32); }
-.todo-chip.today { border-color: rgba(251,146,60,.32); }
-.todo-chip.p3 { box-shadow: inset 2px 0 var(--accent-rose); }
-.todo-chip.p2 { box-shadow: inset 2px 0 var(--accent-peach); }
-.todo-chip.p1 { box-shadow: inset 2px 0 var(--accent-blue); }
-.todo-agenda-list { position: relative; z-index: 2; display: flex; flex-direction: column; }
-.todo-agenda-row { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; align-items: start; min-height: 34px; padding: 4px 0; border-bottom: 1px solid rgba(220,232,235,.05); }
-.todo-agenda-row:last-child { border-bottom: 0; }
-.todo-agenda-row time { padding-top: 3px; color: var(--faint); font-size: var(--font-caption); font-variant-numeric: tabular-nums; }
-.todo-agenda-items { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .todo-month-week { position: relative; z-index: 2; display: grid; grid-template-columns: repeat(7, 1fr); margin-bottom: 5px; color: var(--faint); font-size: var(--font-caption); text-align: center; }
 .todo-month-week i { font-style: normal; }
 .todo-month-grid { position: relative; z-index: 2; display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
@@ -4850,23 +4825,17 @@ textarea { font-size: inherit; }
 }
 :root[data-theme="light"] .todo-stat-grid > div,
 :root[data-theme="light"] .todo-month-cell { border-color: rgba(39,43,48,.09); background: rgba(39,43,48,.025); }
-:root[data-theme="light"] .todo-chip { border-color: rgba(39,43,48,.1); background: rgba(39,43,48,.035); }
-:root[data-theme="light"] .todo-chip:hover { background: rgba(39,43,48,.07); }
 :root[data-theme="light"] .todo-tag { border-color: rgba(39,43,48,.13); background: rgba(39,43,48,.04); }
 :root[data-theme="light"] .todo-expand:hover { background: rgba(39,43,48,.07); }
 :root[data-theme="light"] .todo-children { border-left-color: rgba(39,43,48,.1); }
 
 :root[data-theme="light"] .todo-progress-list li { background: rgba(39,43,48,.025); }
 :root[data-theme="light"] .todo-detail-overlay { background: rgba(120,128,136,.35); }
-@media (max-width: 1100px) {
-  .todo-day-columns.week { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
 /* Two columns keep the counters readable once four would each be under ~90px. */
 @media (max-width: 560px) {
   .todo-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 1px; }
 }
 @media (max-width: 760px) {
-  .todo-day-columns.week { grid-template-columns: 1fr; }
   .todo-field-row { grid-template-columns: 1fr; }
   .todo-month-cell { min-height: 64px; }
 }
@@ -5050,12 +5019,7 @@ textarea { font-size: inherit; }
   font-size: var(--font-caption); font-weight: 600; white-space: nowrap;
 }
 .meeting-add-button:disabled { opacity: .45; cursor: not-allowed; }
-.meeting-calendar-bar { margin-bottom: 8px; }
-.meeting-calendar-meta {
-  position: relative; z-index: 2;
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 10px; flex-wrap: wrap; margin-bottom: 12px;
-}
+.meeting-calendar-bar { margin-bottom: 12px; }
 .meeting-legend {
   display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
   color: var(--muted); font-size: var(--font-caption);
@@ -5102,11 +5066,15 @@ textarea { font-size: inherit; }
   font-weight: 500;
 }
 
-/* Week view */
+/* Week view: Monday alone, then Tue/Wed, Thu/Fri and Sat/Sun share one column */
 .meeting-week-grid {
   position: relative; z-index: 2;
-  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px;
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px;
 }
+.meeting-week-pair {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0;
+}
+.meeting-week-pair > .meeting-week-col { flex: 1; }
 .meeting-week-col {
   display: flex; flex-direction: column; gap: 6px;
   min-width: 0; min-height: 138px; padding: 7px;
@@ -5337,7 +5305,6 @@ textarea { font-size: inherit; }
   .meeting-week-grid { grid-template-columns: 1fr; }
   .meeting-month-cell { min-height: 70px; }
   .meeting-month-cell .meeting-chip-time { display: none; }
-  .meeting-calendar-meta { align-items: flex-start; }
   .meeting-repeat-summary { margin-left: 0; }
   .meeting-day-card { flex-direction: column; gap: 6px; }
   .meeting-day-time {
@@ -5347,3 +5314,69 @@ textarea { font-size: inherit; }
   }
   .meeting-until-input { flex: 1 1 100%; }
 }
+
+/* --- Todo calendar reuses the meetings calendar layout --- */
+/* Give each day cell more vertical room than the meetings week view. */
+.todo-cal-week-grid .meeting-week-col { min-height: 180px; }
+/* Week and month views stretch into the leftover viewport height so tall
+   windows don't leave a blank band below the calendar panel. */
+main:has(> .calendar-fill) {
+  display: flex; flex-direction: column; min-height: 100vh;
+}
+.calendar-fill {
+  display: flex; flex-direction: column; flex: 1 1 auto;
+}
+.calendar-fill .meeting-week-grid {
+  flex: 1 1 auto; grid-auto-rows: 1fr;
+}
+.calendar-fill .meeting-month-view {
+  flex: 1 1 auto; display: flex; flex-direction: column;
+}
+.calendar-fill .meeting-month-grid {
+  flex: 1 1 auto; grid-auto-rows: 1fr;
+}
+.todo-cal-chip,
+.todo-cal-day-card {
+  --meeting-color: var(--accent-blue);
+  --meeting-soft: rgba(56,189,248,.10);
+  --meeting-strong: rgba(56,189,248,.18);
+  --meeting-edge: rgba(56,189,248,.38);
+}
+.todo-cal-chip.today,
+.todo-cal-day-card.today {
+  --meeting-color: var(--accent-peach);
+  --meeting-soft: rgba(251,146,60,.10);
+  --meeting-strong: rgba(251,146,60,.18);
+  --meeting-edge: rgba(251,146,60,.40);
+}
+.todo-cal-chip.overdue,
+.todo-cal-day-card.overdue {
+  --meeting-color: var(--accent-rose);
+  --meeting-soft: rgba(251,113,133,.10);
+  --meeting-strong: rgba(251,113,133,.18);
+  --meeting-edge: rgba(251,113,133,.42);
+}
+.todo-cal-chip.done,
+.todo-cal-day-card.done {
+  --meeting-color: var(--muted);
+  --meeting-soft: rgba(148,163,184,.08);
+  --meeting-strong: rgba(148,163,184,.14);
+  --meeting-edge: rgba(148,163,184,.25);
+}
+.todo-cal-chip.done .meeting-chip-title { text-decoration: line-through; }
+.todo-cal-day-card.done .meeting-day-title-row strong {
+  color: var(--muted); text-decoration: line-through;
+}
+.todo-cal-priority {
+  display: inline-flex; align-items: center;
+  padding: 1px 6px; border: 1px solid rgba(220,232,235,.14); border-radius: 999px;
+  color: var(--muted); font-size: var(--font-caption); font-weight: 500; white-space: nowrap;
+}
+.todo-cal-priority.p3 { border-color: rgba(251,113,133,.4); background: rgba(251,113,133,.12); color: var(--accent-rose); }
+.todo-cal-priority.p2 { border-color: rgba(251,146,60,.4); background: rgba(251,146,60,.12); color: var(--accent-peach); }
+.todo-cal-priority.p1 { border-color: rgba(56,189,248,.38); background: rgba(56,189,248,.12); color: var(--accent-blue); }
+.todo-cal-tag { color: var(--muted); font-size: var(--font-caption); white-space: nowrap; }
+.todo-legend-normal { --meeting-color: var(--accent-blue); }
+.todo-legend-today { --meeting-color: var(--accent-peach); }
+.todo-legend-overdue { --meeting-color: var(--accent-rose); }
+.todo-legend-done { --meeting-color: var(--muted); }
