@@ -399,7 +399,7 @@ table { width:100%; border-collapse:collapse; font-size: var(--font-caption); } 
   --primary-bg: linear-gradient(145deg, #38bdf8, #0284c7);
   --primary-text: #ffffff;
   --selected-bg: rgba(2,132,199,.14);
-  --selected-text: #0369a1;
+  --selected-text: #075985;
   --selected-edge: rgba(2,132,199,.4);
   /* Scrollbars are hidden by design: wheel / trackpad / drag scrolling still works.
      Re-enable the block below if a visible scrollbar is ever wanted again. */
@@ -959,9 +959,8 @@ input.effect-range:focus-visible { outline: 2px solid var(--range-fill); outline
   --blue:#0ea5e9;
   --primary-bg:linear-gradient(145deg,#38bdf8,#0ea5e9);
   --primary-text:#ffffff;
-  --selected-bg:rgba(56,189,248,.2);
-  --selected-text:#7dd3fc;
-  --selected-edge:rgba(56,189,248,.5);
+  /* --selected-* 沿用上方浅色主题块的深蓝取值。这里曾误抄深色主题的 #7dd3fc，
+     浅蓝字压在浅蓝选中底上（对比度约 1.3:1），页签与主按钮几乎看不清。 */
 }
 :root[data-theme="dark"] .app-shell {
   background: linear-gradient(135deg,#141619 0%,#22252a 43%,#1a1d21 72%,#202328 100%);
