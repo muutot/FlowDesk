@@ -427,8 +427,14 @@ export default function App() {
           title: "子项 B",
           parent_id: cascadedParent.id,
         });
+        // A third level proves nested subtasks round-trip over real IPC too.
+        const grandchild = await service.createTodo({
+          title: "孙项",
+          parent_id: childA.id,
+        });
         // One child done is not enough: the parent must stay open until the
-        // last one closes, then close itself.
+        // last one closes, then close itself; finishing child A also closes
+        // its grandchild on the way down.
         const partial = await service.setTodoDone(childB.id, true);
         const parentOnPartial = (await service.listTodos()).find(
           (item) => item.id === cascadedParent.id,
@@ -436,6 +442,9 @@ export default function App() {
         const finalStep = await service.setTodoDone(childA.id, true);
         const parentAfterCascade = (await service.listTodos()).find(
           (item) => item.id === cascadedParent.id,
+        );
+        const grandchildAfterCascade = (await service.listTodos()).find(
+          (item) => item.id === grandchild.id,
         );
         const removedWithParent = await service.deleteTodo(cascadedParent.id);
         const afterDelete = await service.listTodos();
@@ -454,13 +463,19 @@ export default function App() {
             withProgress.progress[0].text === "写完一半" &&
             childDone.item.done &&
             childDone.item.done_at !== null &&
+            grandchild.parent_id === childA.id &&
             partial.cascaded.length === 0 &&
             parentOnPartial?.done === false &&
             finalStep.cascaded.some(
               (item) => item.id === cascadedParent.id && item.done,
             ) &&
+            finalStep.cascaded.some(
+              (item) => item.id === grandchild.id && item.done,
+            ) &&
             parentAfterCascade?.done === true &&
-            removedWithParent === 3 &&
+            grandchildAfterCascade?.done === true &&
+            removedWithParent === 4 &&
+            afterDelete.every((item) => item.id !== grandchild.id) &&
             afterDelete.length === 2 &&
             cleared === 1 &&
             afterClear.length === 1,
@@ -470,6 +485,7 @@ export default function App() {
           parentOnPartial: parentOnPartial?.done ?? null,
           cascadedOnFinal: finalStep.cascaded.length,
           parentDoneAfterCascade: parentAfterCascade?.done ?? null,
+          grandchildDoneAfterCascade: grandchildAfterCascade?.done ?? null,
           removedWithParent,
           afterDelete: afterDelete.length,
           cleared,

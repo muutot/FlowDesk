@@ -26,6 +26,24 @@ describe("待办导入预览", () => {
     expect(items).toHaveLength(5);
   });
 
+  it("多层子项一律计入子项数，只有无父项的计为顶层", () => {
+    const items = [
+      item("a"),
+      item("a-child", "a"),
+      item("a-grandchild", "a-child"),
+      item("a-great-grandchild", "a-grandchild"),
+    ];
+    const preview = previewTodoImportText(
+      JSON.stringify({ version: 6, items }),
+    );
+    expect(preview).toEqual({
+      version: 6,
+      top_level: 1,
+      children: 3,
+      total: 4,
+    });
+  });
+
   it("空清单与旧版本可以预览", () => {
     expect(previewTodoImportText('{"version":1,"items":[]}')).toEqual({
       version: 1,

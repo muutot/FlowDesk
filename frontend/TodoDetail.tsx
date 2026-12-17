@@ -19,17 +19,22 @@ import { PriorityPicker } from "./PriorityPicker";
 import * as service from "./service";
 import type { TodoItem, TodoPatch } from "./types";
 import {
+  TODO_DEPTH_ERROR,
+  TODO_MAX_DEPTH,
   TODO_NOTES_MAX,
   TODO_PROGRESS_MAX,
   TODO_TAGS_MAX,
   TODO_TITLE_MAX,
-  childProgress,
   compareTodoBySavedOrder,
+  descendantStats,
+  findTodoNode,
   formatTodoTime,
   leadToSeconds,
   leadUnitFor,
   type LeadUnit,
+  type TodoNode,
   todayKeyOf,
+  todoSubtree,
   reorderByTargetIndex,
   parseTags,
   validateDueDate,
@@ -47,6 +52,7 @@ import {
  */
 export default function TodoDetail({
   item,
+  items,
   parent,
   children,
   onClose,
@@ -60,6 +66,8 @@ export default function TodoDetail({
   onOpenChild,
 }: {
   item: TodoItem;
+  /** The whole list, so the subs tab can rebuild every nested level. */
+  items: TodoItem[];
   /** The parent when this item is a sub-task; null for a top-level todo. */
   parent: TodoItem | null;
   children: TodoItem[];
@@ -92,6 +100,8 @@ export default function TodoDetail({
   });
   const [progressDraft, setProgressDraft] = useState("");
   const [subDraft, setSubDraft] = useState("");
+  /** Row that the next sub-item should be attached to; null = this item. */
+  const [subTargetId, setSubTargetId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // The panel used to be one long column: fields, actions, sub-items, progress.
@@ -108,13 +118,82 @@ export default function TodoDetail({
   // track movement with a small threshold, and finish on release.
   const [dragOrder, setDragOrder] = useState<string[] | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  // Which sibling group (any parent id, at any level) the current drag moves.
+  const [dragParentId, setDragParentId] = useState<string | null>(null);
   const draggingId = useRef<string | null>(null);
   const dragOrderRef = useRef<string[] | null>(null);
   const dragPointerId = useRef<number | null>(null);
+  const dragParentIdRef = useRef<string | null>(null);
   const dragStartY = useRef(0);
   const dragActive = useRef(false);
   const listRef = useRef<HTMLUListElement | null>(null);
+  const subInputRef = useRef<HTMLInputElement | null>(null);
   const notesRef = useRef<HTMLTextAreaElement>(null);
+
+  // Nested subtree view of this item. `subtree` is the authoritative source
+  // when the whole list is passed; `children` remains a fallback for callers
+  // that only supply direct children.
+  const subtree = useMemo(() => todoSubtree(items, item.id), [items, item.id]);
+  const itemDepth = subtree?.depth ?? 1;
+  const rootChildren = useMemo<TodoNode[]>(() => {
+    if (subtree) return subtree.children;
+    return [...children]
+      .sort(compareTodoBySavedOrder)
+      .map((child) => ({ item: child, depth: 2, children: [] }));
+  }, [subtree, children]);
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, string[]>();
+    map.set(
+      item.id,
+      rootChildren.map((child) => child.item.id),
+    );
+    const walk = (nodes: TodoNode[]) => {
+      for (const node of nodes) {
+        map.set(
+          node.item.id,
+          node.children.map((child) => child.item.id),
+        );
+        walk(node.children);
+      }
+    };
+    walk(rootChildren);
+    return map;
+  }, [rootChildren, item.id]);
+  const parentById = useMemo(() => {
+    const map = new Map<string, string>();
+    const walk = (parentId: string, nodes: TodoNode[]) => {
+      for (const node of nodes) {
+        map.set(node.item.id, parentId);
+        walk(node.item.id, node.children);
+      }
+    };
+    walk(item.id, rootChildren);
+    return map;
+  }, [rootChildren, item.id]);
+  const stats = useMemo(() => {
+    if (subtree) return descendantStats(subtree);
+    let done = 0;
+    for (const child of children) if (child.done) done++;
+    return { total: children.length, done };
+  }, [subtree, children]);
+  const subTargetNode =
+    subTargetId && subTargetId !== item.id
+      ? findTodoNode(subtree ? [subtree] : [], subTargetId)
+      : null;
+  const effectiveSubTargetId = subTargetNode ? subTargetNode.item.id : item.id;
+  const subParentDepth =
+    effectiveSubTargetId === item.id
+      ? itemDepth
+      : (subTargetNode?.depth ?? itemDepth);
+  const subParentCanAdd = subParentDepth < TODO_MAX_DEPTH;
+  const subTargetTitle = subTargetNode?.item.title ?? null;
+  const orderedNodes = (nodes: TodoNode[], parentId: string): TodoNode[] => {
+    if (dragParentId !== parentId || !dragOrder) return nodes;
+    const rank = new Map(dragOrder.map((id, index) => [id, index]));
+    return [...nodes].sort(
+      (a, b) => (rank.get(a.item.id) ?? 0) - (rank.get(b.item.id) ?? 0),
+    );
+  };
 
   // Keyboard shortcuts while the detail panel is open: Esc closes, Up/Down
   // step through tasks. Skip when the focus is in a text field so typing is
@@ -236,6 +315,10 @@ export default function TodoDetail({
   };
 
   const addSub = () => {
+    if (!subParentCanAdd) {
+      setError(TODO_DEPTH_ERROR);
+      return;
+    }
     const bad = validateTodoTitle(subDraft);
     if (bad) {
       setError(bad);
@@ -243,7 +326,9 @@ export default function TodoDetail({
     }
     const title = subDraft.trim();
     setSubDraft("");
-    void run(() => service.createTodo({ title, parent_id: item.id }));
+    void run(() =>
+      service.createTodo({ title, parent_id: effectiveSubTargetId }),
+    );
   };
 
   const saveProgressEdit = (index: number) => {
@@ -270,30 +355,23 @@ export default function TodoDetail({
     void run(() => service.updateTodo(child.id, { title }));
   };
 
-  const orderedChildren = useMemo(() => {
-    const ordered = [...children].sort(compareTodoBySavedOrder);
-    if (!dragOrder) return ordered;
-    const rank = new Map(dragOrder.map((id, index) => [id, index]));
-    return ordered.sort((a, b) => (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0));
-  }, [children, dragOrder]);
-
   const savedChildOrderRef = useRef<string[]>([]);
-  savedChildOrderRef.current = [...children]
-    .sort(compareTodoBySavedOrder)
-    .map((child) => child.id);
 
   const finishDrag = (cancelled = false) => {
     const dragged = draggingId.current;
     const next = dragOrderRef.current;
     const list = listRef.current;
     const pointerId = dragPointerId.current;
+    const parentId = dragParentIdRef.current;
     if (dragged === null && pointerId === null) return;
     draggingId.current = null;
     dragOrderRef.current = null;
     dragPointerId.current = null;
+    dragParentIdRef.current = null;
     dragActive.current = false;
     setDropTargetId(null);
     setDragOrder(null);
+    setDragParentId(null);
     if (list && pointerId !== null) {
       try {
         if (list.hasPointerCapture(pointerId))
@@ -302,10 +380,17 @@ export default function TodoDetail({
         // Capture may already be released by the browser.
       }
     }
-    if (cancelled || !dragged || !next || next.length !== children.length) return;
+    if (
+      cancelled ||
+      !dragged ||
+      !next ||
+      !parentId ||
+      next.length !== savedChildOrderRef.current.length
+    )
+      return;
     const before = savedChildOrderRef.current;
     if (next.every((id, index) => id === before[index])) return;
-    void run(() => service.reorderTodoChildren(item.id, next));
+    void run(() => service.reorderTodoChildren(parentId, next));
   };
 
   const dragRowIndexAt = (clientY: number, rows: HTMLElement[]): number => {
@@ -320,10 +405,13 @@ export default function TodoDetail({
     event: ReactPointerEvent<HTMLButtonElement>,
     childId: string,
   ) => {
+    const parentId = parentById.get(childId);
+    const siblings = parentId ? (childrenByParent.get(parentId) ?? []) : [];
     if (
       event.button !== 0 ||
       busy ||
-      orderedChildren.length < 2 ||
+      !parentId ||
+      siblings.length < 2 ||
       draggingId.current
     )
       return;
@@ -336,6 +424,9 @@ export default function TodoDetail({
     dragStartY.current = event.clientY;
     dragActive.current = false;
     draggingId.current = childId;
+    dragParentIdRef.current = parentId;
+    savedChildOrderRef.current = siblings;
+    setDragParentId(parentId);
   };
 
   // Window listeners see the whole gesture even if the preview reorders rows
@@ -344,16 +435,22 @@ export default function TodoDetail({
     const onMove = (event: PointerEvent) => {
       const dragged = draggingId.current;
       const list = listRef.current;
+      const parentId = dragParentIdRef.current;
       if (
         !dragged ||
         !list ||
+        !parentId ||
         dragPointerId.current !== event.pointerId
       )
         return;
       if (!dragActive.current && Math.abs(event.clientY - dragStartY.current) < 4)
         return;
       dragActive.current = true;
-      const rows = Array.from(list.querySelectorAll<HTMLElement>("li.todo-row"));
+      // Only rows in the dragged sibling group take part; rows of other
+      // groups (ancestors, uncles, nested children) are ignored.
+      const rows = Array.from(
+        list.querySelectorAll<HTMLElement>("li.todo-row"),
+      ).filter((row) => row.dataset.todoParent === parentId);
       const targetIndex = dragRowIndexAt(event.clientY, rows);
       if (targetIndex < 0) return;
       const base = savedChildOrderRef.current;
@@ -386,9 +483,148 @@ export default function TodoDetail({
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("blur", onBlur);
     };
-  }, [children, item.id]);
+  }, [items, item.id]);
 
-  const doneChildren = orderedChildren.filter((child) => child.done).length;
+  // One row of the nested subs tree plus, when it has children, their own
+  // nested list. Each level keeps its own sibling drag group via data-todo-parent.
+  const renderChildBranch = (
+    childNode: TodoNode,
+    parentId: string,
+    siblingCount: number,
+  ) => {
+    const child = childNode.item;
+    const nested = orderedNodes(childNode.children, child.id);
+    const childDone = nested.filter((entry) => entry.item.done).length;
+    const canAddBelow = childNode.depth < TODO_MAX_DEPTH;
+    return (
+      <div key={child.id} className="todo-detail-branch">
+        <li
+          data-todo-id={child.id}
+          data-todo-parent={parentId}
+          data-window-drag-block
+          className={
+            "todo-row" +
+            (child.done ? " done" : "") +
+            (dropTargetId === child.id ? " drop-target" : "")
+          }
+        >
+          <button
+            type="button"
+            className="todo-drag-handle"
+            aria-label="拖动子项排序"
+            title="按住拖动排序"
+            data-window-drag-block
+            draggable={false}
+            disabled={busy || siblingCount < 2}
+            onPointerDown={(e) => onDragHandlePointerDown(e, child.id)}
+          >
+            <GripVertical size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="todo-check"
+            aria-pressed={child.done}
+            aria-label={child.done ? "标记为未完成" : "标记为已完成"}
+            disabled={busy}
+            onClick={() =>
+              void run(() => service.setTodoDone(child.id, !child.done))
+            }
+          >
+            {child.done && <Check size={12} />}
+          </button>
+          {editingChildId === child.id ? (
+            <form
+              className="todo-edit"
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveChildEdit(child);
+              }}
+            >
+              <input
+                autoFocus
+                aria-label="编辑子项标题"
+                maxLength={TODO_TITLE_MAX}
+                value={childEditDraft}
+                onChange={(e) => setChildEditDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setEditingChildId(null);
+                }}
+              />
+              <button type="submit" aria-label="保存子项标题" disabled={busy}>
+                <Check size={13} />
+              </button>
+            </form>
+          ) : (
+            <div
+              className="todo-body"
+              role="button"
+              tabIndex={0}
+              title="打开子项详情"
+              onClick={() => onOpenChild(child)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onOpenChild(child);
+                }
+              }}
+            >
+              <b>{child.title}</b>
+              {childNode.children.length > 0 && (
+                <small>
+                  <span className="todo-child-count">
+                    {childDone}/{nested.length} 子项
+                  </span>
+                </small>
+              )}
+            </div>
+          )}
+          <div className="todo-actions">
+            <button
+              type="button"
+              aria-label="添加子项"
+              title={canAddBelow ? "在这个子项下添加下级子项" : TODO_DEPTH_ERROR}
+              disabled={busy || !canAddBelow}
+              onClick={() => {
+                setSubTargetId(child.id);
+                setError("");
+                subInputRef.current?.focus();
+              }}
+            >
+              <Plus size={12} />
+            </button>
+            <button
+              type="button"
+              aria-label="编辑子项"
+              title="编辑子项"
+              disabled={busy}
+              onClick={() => {
+                setEditingChildId(child.id);
+                setChildEditDraft(child.title);
+                setError("");
+              }}
+            >
+              <Pencil size={12} />
+            </button>
+            <button
+              type="button"
+              aria-label="删除子项"
+              disabled={busy}
+              onClick={() => onDelete(child)}
+            >
+              <Trash2 size={12} />
+            </button>
+          </div>
+        </li>
+        {nested.length > 0 && (
+          <ul className="todo-list todo-children">
+            {nested.map((grandchild) =>
+              renderChildBranch(grandchild, child.id, nested.length),
+            )}
+          </ul>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="todo-detail">
@@ -470,7 +706,7 @@ export default function TodoDetail({
           onClick={() => setTab("subs")}
         >
           子项
-          <span className="todo-tab-count">{children.length}</span>
+          <span className="todo-tab-count">{stats.total}</span>
         </button>
         <button
           type="button"
@@ -655,116 +891,39 @@ export default function TodoDetail({
           {/* The tab already names the section, so this row carries only the
               status line instead of repeating "子项" as a bold heading. */}
           <div className="todo-tab-meta">
-            {orderedChildren.length > 0
-              ? `${doneChildren}/${orderedChildren.length} 完成 · ${Math.round(childProgress(orderedChildren) * 100)}%`
-              : "拆成可勾选的小步"}
+            {stats.total > 0
+              ? `${stats.done}/${stats.total} 完成 · ${Math.round((stats.done / stats.total) * 100)}%`
+              : itemDepth >= TODO_MAX_DEPTH
+                ? `已达最大层级（${TODO_MAX_DEPTH} 层），不能再添加子项`
+                : "拆成可勾选的小步"}
           </div>
-          {orderedChildren.length > 0 && (
+          {stats.total > 0 && (
             <div className="todo-subbar" aria-hidden="true">
-              <i style={{ width: `${childProgress(orderedChildren) * 100}%` }} />
+              <i style={{ width: `${(stats.done / stats.total) * 100}%` }} />
             </div>
           )}
           <ul className="todo-list" ref={listRef}>
-            {orderedChildren.map((child) => (
-              <li
-                key={child.id}
-                data-todo-id={child.id}
-                data-window-drag-block
-                className={
-                  "todo-row" +
-                  (child.done ? " done" : "") +
-                  (dropTargetId === child.id ? " drop-target" : "")
-                }
-              >
-                <button
-                  type="button"
-                  className="todo-drag-handle"
-                  aria-label="拖动子项排序"
-                  title="按住拖动排序"
-                  data-window-drag-block
-                  draggable={false}
-                  disabled={busy || orderedChildren.length < 2}
-                  onPointerDown={(e) => onDragHandlePointerDown(e, child.id)}
-                >
-                  <GripVertical size={13} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  className="todo-check"
-                  aria-pressed={child.done}
-                  aria-label={child.done ? "标记为未完成" : "标记为已完成"}
-                  disabled={busy}
-                  onClick={() =>
-                    void run(() => service.setTodoDone(child.id, !child.done))
-                  }
-                >
-                  {child.done && <Check size={12} />}
-                </button>
-                {editingChildId === child.id ? (
-                  <form
-                    className="todo-edit"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      saveChildEdit(child);
-                    }}
-                  >
-                    <input
-                      autoFocus
-                      aria-label="编辑子项标题"
-                      maxLength={TODO_TITLE_MAX}
-                      value={childEditDraft}
-                      onChange={(e) => setChildEditDraft(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Escape") setEditingChildId(null);
-                      }}
-                    />
-                    <button type="submit" aria-label="保存子项标题" disabled={busy}>
-                      <Check size={13} />
-                    </button>
-                  </form>
-                ) : (
-                  <div
-                    className="todo-body"
-                    role="button"
-                    tabIndex={0}
-                    title="打开子项详情"
-                    onClick={() => onOpenChild(child)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault();
-                        onOpenChild(child);
-                      }
-                    }}
-                  >
-                    <b>{child.title}</b>
-                  </div>
-                )}
-                <div className="todo-actions">
-                  <button
-                    type="button"
-                    aria-label="编辑子项"
-                    title="编辑子项"
-                    disabled={busy}
-                    onClick={() => {
-                      setEditingChildId(child.id);
-                      setChildEditDraft(child.title);
-                      setError("");
-                    }}
-                  >
-                    <Pencil size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="删除子项"
-                    disabled={busy}
-                    onClick={() => void run(() => service.deleteTodo(child.id))}
-                  >
-                    <Trash2 size={12} />
-                  </button>
-                </div>
-              </li>
-            ))}
+            {orderedNodes(rootChildren, item.id).map((childNode) =>
+              renderChildBranch(childNode, item.id, rootChildren.length),
+            )}
           </ul>
+          {subTargetTitle && (
+            <div className="todo-sub-target">
+              <span>
+                添加到「{subTargetTitle}」
+                <small>（第 {subTargetNode?.depth ?? itemDepth} 层）</small>
+              </span>
+              <button
+                type="button"
+                className="text-button"
+                aria-label="取消指定父项"
+                disabled={busy}
+                onClick={() => setSubTargetId(null)}
+              >
+                取消
+              </button>
+            </div>
+          )}
           <form
             className="todo-compose"
             onSubmit={(e) => {
@@ -773,18 +932,26 @@ export default function TodoDetail({
             }}
           >
             <input
+              ref={subInputRef}
               aria-label="新增子项"
-              placeholder="新增子项，回车添加"
+              placeholder={
+                subParentCanAdd
+                  ? subTargetTitle
+                    ? `添加到「${subTargetTitle}」，回车添加`
+                    : "新增子项，回车添加"
+                  : `已达最大层级（${TODO_MAX_DEPTH} 层）`
+              }
+              disabled={!subParentCanAdd}
               value={subDraft}
               onChange={(e) => setSubDraft(e.target.value)}
             />
             <button
               type="submit"
               className="secondary-button"
-              disabled={busy || !subDraft.trim()}
+              disabled={busy || !subDraft.trim() || !subParentCanAdd}
             >
               <Plus size={13} />
-              子项
+              {subTargetTitle ? "下级子项" : "子项"}
             </button>
           </form>
         </section>

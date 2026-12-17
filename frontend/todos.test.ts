@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
+  TODO_DEPTH_ERROR,
+  TODO_MAX_DEPTH,
   TODO_TITLE_MAX,
   bucketByDay,
   bucketByHour,
   buildTodoTree,
+  buildTodoTreeNested,
   calendarWindow,
   canToggleTodoChildren,
   childProgress,
+  descendantStats,
   dueState,
   filterTodos,
+  findTodoNode,
   formatDueLabel,
   formatTodoTime,
   formatTodosMarkdown,
@@ -20,7 +25,9 @@ import {
   shiftAnchor,
   splitTodos,
   selectWeeklyTodos,
+  todoDepthOf,
   todoStats,
+  todoSubtree,
   todayKeyOf,
   validateDueDate,
   validateDueTime,
@@ -311,6 +318,175 @@ describe("父子结构与统计", () => {
   });
 });
 
+describe("多层子项树", () => {
+  const root = item({ id: "r", title: "根" });
+  const a = item({ id: "a", parent_id: "r", sort_order: 1 });
+  const b = item({ id: "b", parent_id: "r", sort_order: 0 });
+  const a1 = item({ id: "a1", parent_id: "a", sort_order: 1 });
+  const a2 = item({ id: "a2", parent_id: "a", sort_order: 0 });
+  const a1x = item({ id: "a1x", parent_id: "a1", sort_order: 0 });
+  const all = [root, a, b, a1, a2, a1x];
+
+  it("按 parent_id 递归成树，各层按 sort_order 排序并记录层级", () => {
+    const forest = buildTodoTreeNested(all);
+    expect(forest).toHaveLength(1);
+    const rootNode = forest[0];
+    expect(rootNode.item.id).toBe("r");
+    expect(rootNode.depth).toBe(1);
+    expect(rootNode.children.map((n) => n.item.id)).toEqual(["b", "a"]);
+    const aNode = rootNode.children[1];
+    expect(aNode.depth).toBe(2);
+    expect(aNode.children.map((n) => n.item.id)).toEqual(["a2", "a1"]);
+    expect(aNode.children[1].depth).toBe(3);
+    expect(aNode.children[1].children[0].item.id).toBe("a1x");
+    expect(aNode.children[1].children[0].depth).toBe(4);
+  });
+
+  it("一层分组只返回直接子项，保持旧调用方形状", () => {
+    const tree = buildTodoTree(all);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].parent.id).toBe("r");
+    expect(tree[0].children.map((c) => c.id)).toEqual(["b", "a"]);
+  });
+
+  it("孤儿子项、自指与父链成环都提升为根，每条只出现一次", () => {
+    const orphan = item({ id: "o", parent_id: "gone" });
+    const self = item({ id: "s", parent_id: "s" });
+    const c1 = item({ id: "c1", parent_id: "c2" });
+    const c2 = item({ id: "c2", parent_id: "c1" });
+    const forest = buildTodoTreeNested([root, orphan, self, c1, c2]);
+    const ids: string[] = [];
+    const walk = (nodes: ReturnType<typeof buildTodoTreeNested>) => {
+      for (const node of nodes) {
+        ids.push(node.item.id);
+        walk(node.children);
+      }
+    };
+    walk(forest);
+    expect([...ids].sort()).toEqual(["c1", "c2", "o", "r", "s"]);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(
+      forest.some((node) => node.item.id === "c1" || node.item.id === "c2"),
+    ).toBe(true);
+  });
+
+  it("层级、子树与后代统计可按节点查询", () => {
+    expect(todoDepthOf(all, "r")).toBe(1);
+    expect(todoDepthOf(all, "a2")).toBe(3);
+    expect(todoDepthOf(all, "a1x")).toBe(4);
+    expect(todoDepthOf(all, "missing")).toBeNull();
+    expect(todoSubtree(all, "a")?.children.map((n) => n.item.id)).toEqual([
+      "a2",
+      "a1",
+    ]);
+    const rootNode = buildTodoTreeNested(all)[0];
+    expect(descendantStats(rootNode)).toEqual({ total: 5, done: 0 });
+    const doneForest = buildTodoTreeNested(
+      all.map((entry) =>
+        entry.id === "a1x" ? { ...entry, done: true } : entry,
+      ),
+    );
+    expect(descendantStats(doneForest[0])).toEqual({ total: 5, done: 1 });
+    expect(findTodoNode(doneForest, "a1x")?.item.title).toBe("a1x");
+    expect(findTodoNode(doneForest, "missing")).toBeNull();
+  });
+
+  it("深度上限常量与错误文案一致", () => {
+    expect(TODO_MAX_DEPTH).toBe(5);
+    expect(TODO_DEPTH_ERROR).toContain(String(TODO_MAX_DEPTH));
+  });
+
+  it("Markdown 导出按层级缩进，并保留匹配子项的祖先上下文", () => {
+    const range = { start: "2026-12-09", end: "2026-12-09" };
+    const nested = [
+      item({
+        id: "r",
+        title: "根",
+        created_at: "2026-12-01T09:00:00",
+        progress: [{ at: "2026-12-09T09:00:00", text: "根进展" }],
+      }),
+      item({
+        id: "a",
+        title: "子",
+        parent_id: "r",
+        created_at: "2026-12-01T09:00:00",
+      }),
+      item({
+        id: "a1",
+        title: "孙",
+        parent_id: "a",
+        created_at: "2026-12-09T09:00:00",
+      }),
+      item({
+        id: "quiet",
+        title: "上周的树",
+        created_at: "2026-12-01T09:00:00",
+      }),
+      item({
+        id: "quiet-kid",
+        title: "上周的子项",
+        parent_id: "quiet",
+        created_at: "2026-12-01T09:00:00",
+      }),
+    ];
+    const text = formatTodosMarkdown(nested, range);
+    expect(text).toContain("- 根\n");
+    expect(text).toContain("  - 子\n");
+    expect(text).toContain("    - 孙\n");
+    expect(text).toContain("  - 2026-12-09 09:00：根进展");
+    expect(text).not.toContain("上周的树");
+    expect(text).not.toContain("上周的子项");
+  });
+
+  it("周清单任一后代命中时整棵子树一起导出并按层缩进", () => {
+    const now = new Date(2026, 11, 9, 20, 0);
+    const nested: TodoItem[] = [
+      item({
+        id: "p",
+        title: "主项",
+        progress: [{ at: "2026-12-09T09:05:00", text: "主项今日进展" }],
+      }),
+      item({
+        id: "c",
+        title: "子项",
+        parent_id: "p",
+        progress: [{ at: "2026-12-09T10:00:00", text: "子项进展" }],
+      }),
+      item({
+        id: "g",
+        title: "孙项",
+        parent_id: "c",
+        progress: [{ at: "2026-12-09T11:30:00", text: "孙项进展" }],
+      }),
+      item({ id: "old", title: "过期主项", due_date: "2026-12-01" }),
+      item({ id: "old-kid", title: "过期主项的孩子", parent_id: "old" }),
+    ];
+    const doneNested = nested.map((entry) =>
+      entry.id === "g"
+        ? { ...entry, done: true, done_at: "2026-12-09T11:00:00" }
+        : entry,
+    );
+    // Only the grandchild finished this week; its whole subtree is exported.
+    expect(
+      selectWeeklyTodos(doneNested, "done", now).map((entry) => entry.id),
+    ).toEqual(["p", "c", "g"]);
+    // The overdue parent is inactive, but its open child pulls the pair in.
+    expect(
+      selectWeeklyTodos(nested, "active", now).map((entry) => entry.id),
+    ).toEqual(["p", "c", "g", "old", "old-kid"]);
+
+    const text = formatWeeklyList(nested.slice(0, 3), "active", now, 4);
+    const lines = text.split("\n");
+    expect(lines[1]).toContain("每层子项 4 空格");
+    expect(lines).toContain("- 主项");
+    expect(lines).toContain("    - 子项");
+    expect(lines).toContain("        - 孙项");
+    expect(lines).toContain("            (12-09 11:30) 孙项进展");
+    expect(lines).toContain("        (12-09 10:00) 子项进展");
+    expect(lines).toContain("    (12-09 09:05) 主项今日进展");
+  });
+});
+
 describe("子项显示方式", () => {
   const children = ["c1", "c2", "c3", "c4"].map((id) => item({ id }));
 
@@ -367,7 +543,7 @@ describe("条目行双击展开", () => {
   const parent = item({ id: "p" });
   const children = ["c1", "c2", "c3"].map((id) => item({ id }));
 
-  it("只有折叠/前 N 项模式下的未完成父行可以切换", () => {
+  it("折叠/前 N 项模式下有子项的行都可以切换（含已完成的嵌套行）", () => {
     expect(canToggleTodoChildren(parent, children, { mode: "collapsed" })).toBe(
       true,
     );
@@ -380,12 +556,13 @@ describe("条目行双击展开", () => {
     expect(canToggleTodoChildren(parent, children, { mode: "all" })).toBe(
       false,
     );
+    // 已完成的嵌套行仍可展开查看自己的已完成子项。
     expect(
       canToggleTodoChildren({ ...parent, done: true }, children, {
         mode: "collapsed",
       }),
-    ).toBe(false);
-    // 子行和归档行都以空 children 渲染，自然不响应双击。
+    ).toBe(true);
+    // 归档行没有子项（传空 children），自然不响应双击。
     expect(canToggleTodoChildren(parent, [], { mode: "collapsed" })).toBe(
       false,
     );

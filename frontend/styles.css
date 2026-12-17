@@ -4719,6 +4719,17 @@ textarea { font-size: inherit; }
 .todo-subsection-head small { color: var(--faint); font-size: var(--font-caption); }
 .todo-subbar { height: 3px; margin-bottom: 8px; overflow: hidden; border-radius: var(--radius-sm); background: rgba(255,255,255,.09); }
 .todo-subbar i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent-blue), var(--accent-mint)); }
+.todo-detail-branch { display: block; }
+.todo-detail-branch > .todo-children { margin-top: 3px; }
+.todo-sub-target {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 6px 0 0; padding: 4px 9px;
+  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius: var(--radius-xs);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+  color: var(--muted); font-size: var(--font-caption);
+}
+.todo-sub-target small { color: var(--faint); }
 .todo-progress-list { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px; padding: 0; list-style: none; }
 .todo-progress-list li {
   display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 5px 9px;

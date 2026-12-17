@@ -5,6 +5,9 @@ export const TODO_NOTES_MAX = 2000;
 export const TODO_TAG_MAX = 24;
 export const TODO_TAGS_MAX = 8;
 export const TODO_PROGRESS_MAX = 500;
+/** Deepest a single todo tree may go, counting the top-level item as level 1. */
+export const TODO_MAX_DEPTH = 5;
+export const TODO_DEPTH_ERROR = "待办层级最多 5 层（含顶层）";
 
 /** Markdown export: one item per line, completion time as the only property.
  *  Todos use `-`, progress uses a timestamp-first `-` line at a deeper level;
@@ -59,27 +62,27 @@ export function formatTodosMarkdown(
     lines.push(`${"  ".repeat(depth)}- ${item.title}${suffix}`);
     appendProgress(item, depth + 1);
   };
-  for (const { parent, children } of buildTodoTree(items)) {
-    const visibleChildren = children.filter(
-      (child) =>
-        inRange(child.created_at) ||
-        inRange(child.done_at) ||
-        child.progress.some((note) => inRange(note.at)),
-    );
-    if (
-      visibleChildren.length === 0 &&
-      !inRange(parent.created_at) &&
-      !inRange(parent.done_at) &&
-      !parent.progress.some((note) => inRange(note.at))
-    )
-      continue;
-    appendItem(parent, 0);
-    for (const child of visibleChildren) appendItem(child, 1);
+  const hasActivity = (item: TodoItem): boolean =>
+    inRange(item.created_at) ||
+    inRange(item.done_at) ||
+    item.progress.some((note) => inRange(note.at));
+  const subtreeHasActivity = (node: TodoNode): boolean =>
+    hasActivity(node.item) || node.children.some(subtreeHasActivity);
+  const appendNode = (node: TodoNode, depth: number) => {
+    appendItem(node.item, depth);
+    for (const child of node.children) {
+      // A matching child keeps its ancestors as context, at every level.
+      if (subtreeHasActivity(child)) appendNode(child, depth + 1);
+    }
+  };
+  for (const root of buildTodoTreeNested(items)) {
+    if (subtreeHasActivity(root)) appendNode(root, 0);
   }
   return lines.join("\n").trimEnd() + "\n";
 }
 
-/** Weekly text export: one sub-item level, then its progress notes. */
+/** Weekly text export: nested sub-items (one indent level each), then each
+ *  item's progress notes on the level below it. */
 export type WeeklyListKind = "done" | "active";
 export const TODO_INDENT_MIN = 0;
 export const TODO_INDENT_MAX = 8;
@@ -299,11 +302,11 @@ export function formatChildView(view: TodoChildView): string {
  * display rule: the underlying todo tree and the detail panel always keep all
  * children.
  */
-export function visibleTodoChildren(
-  children: TodoItem[],
+export function visibleTodoChildren<T>(
+  children: T[],
   view: TodoChildView,
   expanded: boolean,
-): TodoItem[] {
+): T[] {
   switch (view.mode) {
     case "hidden":
       return [];
@@ -318,19 +321,19 @@ export function visibleTodoChildren(
 
 /**
  * Whether a row has children whose inline visibility can be toggled. Hidden /
- * all modes never react to expansion, done rows and child rows are rendered
- * with no children, and the global view is a preference rather than per-row
- * state — all four cases must stay in sync with the chevron and double-click.
+ * all modes never react to expansion; rows without children (including the
+ * finished archive rows, which pass none) have nothing to toggle. A finished
+ * nested row keeps its done subtree inspectable, and the global view is a
+ * preference rather than per-row state — all cases stay in sync with the
+ * chevron and double-click.
  */
 export function canToggleTodoChildren(
-  item: TodoItem,
+  _item: TodoItem,
   children: TodoItem[],
   view: TodoChildView,
 ): boolean {
   return (
-    children.length > 0 &&
-    !item.done &&
-    (view.mode === "collapsed" || view.mode === "first")
+    children.length > 0 && (view.mode === "collapsed" || view.mode === "first")
   );
 }
 
@@ -357,30 +360,117 @@ export function isTodoRowDoubleClickTarget(
 
 export type TodoTree = { parent: TodoItem; children: TodoItem[] };
 
+export type TodoNode = {
+  item: TodoItem;
+  /** 1-based level: a top-level item is level 1. */
+  depth: number;
+  /** Direct children in saved sibling order, nested recursively. */
+  children: TodoNode[];
+};
+
 /**
- * Group a flat list into parents with their children. Children keep their
- * position inside the parent regardless of where they sit in the flat order,
- * and an orphan child (parent deleted out from under it) is promoted to a
- * top-level row instead of being dropped.
+ * Recursive view of the flat parent_id table: roots in input order, siblings
+ * in saved order at every level. A row whose parent is missing, points at
+ * itself or sits in a parent loop is promoted to a root, and each row appears
+ * exactly once, so a hand-edited file can never loop the renderer.
  */
-export function buildTodoTree(items: TodoItem[]): TodoTree[] {
+export function buildTodoTreeNested(items: TodoItem[]): TodoNode[] {
   const byId = new Map(items.map((item) => [item.id, item]));
   const childrenOf = new Map<string, TodoItem[]>();
   const roots: TodoItem[] = [];
   for (const item of items) {
-    if (item.parent_id && byId.has(item.parent_id)) {
-      const bucket = childrenOf.get(item.parent_id);
+    const parentId = item.parent_id;
+    if (parentId && parentId !== item.id && byId.has(parentId)) {
+      const bucket = childrenOf.get(parentId);
       if (bucket) bucket.push(item);
-      else childrenOf.set(item.parent_id, [item]);
+      else childrenOf.set(parentId, [item]);
     } else {
       roots.push(item);
     }
   }
-  return roots.map((parent) => ({
-    parent,
-    children: (childrenOf.get(parent.id) ?? [])
-      .slice()
-      .sort(compareTodoBySavedOrder),
+  for (const bucket of childrenOf.values())
+    bucket.sort(compareTodoBySavedOrder);
+  const placed = new Set<string>();
+  const forest: TodoNode[] = [];
+  const build = (root: TodoItem) => {
+    const node: TodoNode = { item: root, depth: 1, children: [] };
+    placed.add(root.id);
+    forest.push(node);
+    // Iterative descent: a hand-edited file may be far deeper than the UI limit.
+    const stack: { node: TodoNode; next: number }[] = [{ node, next: 0 }];
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1];
+      const kids = childrenOf.get(top.node.item.id) ?? [];
+      if (top.next >= kids.length) {
+        stack.pop();
+        continue;
+      }
+      const kid = kids[top.next++];
+      if (placed.has(kid.id)) continue; // repeated id: break the parent loop
+      const child: TodoNode = {
+        item: kid,
+        depth: top.node.depth + 1,
+        children: [],
+      };
+      placed.add(kid.id);
+      top.node.children.push(child);
+      stack.push({ node: child, next: 0 });
+    }
+  };
+  for (const root of roots) if (!placed.has(root.id)) build(root);
+  // Anything still unplaced sits only inside a parent loop: promote its first
+  // remaining member to a root so no row is hidden.
+  for (const item of items) if (!placed.has(item.id)) build(item);
+  return forest;
+}
+
+/** Find one node by id inside a built forest. */
+export function findTodoNode(nodes: TodoNode[], id: string): TodoNode | null {
+  const stack = [...nodes];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.item.id === id) return node;
+    stack.push(...node.children);
+  }
+  return null;
+}
+
+/** The nested subtree rooted at `id`, or null when the row is not in `items`. */
+export function todoSubtree(items: TodoItem[], id: string): TodoNode | null {
+  return findTodoNode(buildTodoTreeNested(items), id);
+}
+
+/** 1-based level of a row in the nested tree; null when it is not in `items`. */
+export function todoDepthOf(items: TodoItem[], id: string): number | null {
+  return todoSubtree(items, id)?.depth ?? null;
+}
+
+/** Every row below `node` across all levels, excluding `node` itself. */
+export function descendantStats(node: TodoNode): {
+  total: number;
+  done: number;
+} {
+  let total = 0;
+  let done = 0;
+  const stack = [...node.children];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    total += 1;
+    if (current.item.done) done += 1;
+    stack.push(...current.children);
+  }
+  return { total, done };
+}
+
+/**
+ * Top-level rows with their direct children (one grouping level). Recursive
+ * views use `buildTodoTreeNested`; this keeps the shape used by the workbench,
+ * quadrants, calendar and archive summary.
+ */
+export function buildTodoTree(items: TodoItem[]): TodoTree[] {
+  return buildTodoTreeNested(items).map(({ item, children }) => ({
+    parent: item,
+    children: children.map((child) => child.item),
   }));
 }
 
@@ -671,10 +761,10 @@ function localDay(iso: string | null | undefined): string {
 
 /**
  * Done items are selected by completion day; active items have no completion
- * stamp or a due date at/after this week's Monday. Children follow the parent
- * selection so a parent/child pair is never torn apart. Only notes from the
- * matching week are exported, keeping a long-running item's weekly report
- * focused on that week.
+ * stamp or a due date at/after this week's Monday. When any row in a subtree
+ * matches, the whole subtree follows so a parent/child pair is never torn
+ * apart. Only notes from the matching week are exported, keeping a long-running
+ * item's weekly report focused on that week.
  */
 export function selectWeeklyTodos(
   items: TodoItem[],
@@ -683,36 +773,29 @@ export function selectWeeklyTodos(
 ): TodoItem[] {
   const start = weekStart(todayKey(now));
   const end = shiftDay(start, 6);
-  const trees = buildTodoTree(items);
+  const selfMatches = (item: TodoItem): boolean => {
+    if (kind === "done") {
+      const stamp = localDay(item.done_at);
+      return !!stamp && stamp >= start && stamp <= end;
+    }
+    return (
+      !item.done && !item.done_at && (!item.due_date || item.due_date >= start)
+    );
+  };
+  const subtreeMatches = (node: TodoNode): boolean =>
+    selfMatches(node.item) || node.children.some(subtreeMatches);
   const included = new Set<string>();
-  for (const { parent, children } of trees) {
-    const parentStamp = localDay(parent.done_at);
-    const parentDoneThisWeek =
-      !!parentStamp && parentStamp >= start && parentStamp <= end;
-    const parentActive =
-      !parent.done &&
-      !parent.done_at &&
-      (!parent.due_date || parent.due_date >= start);
-    const childrenMatch = children.filter((child) => {
-      const stamp = localDay(child.done_at);
-      return kind === "done"
-        ? !!stamp && stamp >= start && stamp <= end
-        : !child.done &&
-            !child.done_at &&
-            (!child.due_date || child.due_date >= start);
-    });
-    const matched =
-      kind === "done"
-        ? parentDoneThisWeek || childrenMatch.length > 0
-        : parentActive || childrenMatch.length > 0;
-    if (!matched) continue;
-    included.add(parent.id);
-    for (const child of children) included.add(child.id);
+  const includeSubtree = (node: TodoNode) => {
+    included.add(node.item.id);
+    for (const child of node.children) includeSubtree(child);
+  };
+  for (const root of buildTodoTreeNested(items)) {
+    if (subtreeMatches(root)) includeSubtree(root);
   }
   return items.filter((item) => included.has(item.id));
 }
 
-/** Render one parent, its children and this week's notes with distinct indents. */
+/** Render the nested forest and this week's notes with one indent step per level. */
 export function formatWeeklyList(
   items: TodoItem[],
   kind: WeeklyListKind,
@@ -725,26 +808,27 @@ export function formatWeeklyList(
   const end = shiftDay(start, 6);
   const lines = [
     `${WEEKLY_STATUS[kind]}（${start} ~ ${end}）`,
-    `缩进：主项 0 空格 / 子项 ${width} 空格 / 进展 ${width * 2} 空格`,
+    `缩进：主项 0 空格 / 每层子项 ${width} 空格 / 进展在所属项下一层`,
     "",
   ];
-  for (const { parent, children } of buildTodoTree(items)) {
-    lines.push(`- ${parent.title}`);
-    for (const child of children) {
-      lines.push(`${step}- ${child.title}`);
-      for (const note of child.progress) {
-        const day = localDay(note.at);
-        if (day < start || day > end) continue;
-        const stamp = weeklyStamp(note.at);
-        lines.push(`${step}${step}${stamp ? stamp + " " : ""}${note.text}`);
-      }
-    }
-    for (const note of parent.progress) {
+  const appendProgress = (item: TodoItem, depth: number) => {
+    for (const note of item.progress) {
       const day = localDay(note.at);
       if (day < start || day > end) continue;
       const stamp = weeklyStamp(note.at);
-      lines.push(`${step}${stamp ? stamp + " " : ""}${note.text}`);
+      lines.push(
+        `${step.repeat(depth)}${stamp ? stamp + " " : ""}${note.text}`,
+      );
     }
+  };
+  const appendNode = (node: TodoNode) => {
+    lines.push(`${step.repeat(node.depth - 1)}- ${node.item.title}`);
+    for (const child of node.children) appendNode(child);
+    // Progress sits one level below the item it belongs to.
+    appendProgress(node.item, node.depth);
+  };
+  for (const root of buildTodoTreeNested(items)) {
+    appendNode(root);
     lines.push("");
   }
   return lines.join("\n").trimEnd() + "\n";

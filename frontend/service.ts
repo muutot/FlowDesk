@@ -599,7 +599,8 @@ function demoItem(
 }
 /**
  * Default demo todos. These mirror the original screenshot demo (four research
- * parents with their children) so ?demo=1 always starts with a full example.
+ * parents with their children, plus one nested second-level child) so ?demo=1
+ * always starts with a full example.
  * Browser-only: never read or written in desktop mode.
  */
 function demoFixtures(): TodoItem[] {
@@ -665,8 +666,30 @@ function demoFixtures(): TodoItem[] {
       parent_id: "demo-review",
       sort_order: 0,
     }),
+    demoItem("demo-paper-pangu-notes", "整理三条结论", {
+      parent_id: "demo-paper-pangu",
+      sort_order: 0,
+    }),
   ];
   return demoItems;
+}
+
+/** Every id below `id` in the demo fixtures, nearest level first. */
+function demoDescendantIds(items: TodoItem[], id: string): string[] {
+  const out: string[] = [];
+  const seen = new Set([id]);
+  const queue = [id];
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const parentId = queue[cursor];
+    for (const item of items) {
+      if (item.parent_id === parentId && !seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item.id);
+        queue.push(item.id);
+      }
+    }
+  }
+  return out;
 }
 
 export async function listTodos(): Promise<TodoItem[]> {
@@ -685,6 +708,16 @@ export async function createTodo(input: TodoInput): Promise<TodoItem> {
       input.title,
       input as Partial<TodoItem>,
     );
+    if (item.parent_id) {
+      const siblings = fixtures.filter(
+        (entry) => entry.parent_id === item.parent_id,
+      );
+      item.sort_order =
+        siblings.reduce(
+          (max, entry) => Math.max(max, entry.sort_order ?? -1),
+          -1,
+        ) + 1;
+    }
     demoItems!.push(item);
     return item;
   }
@@ -706,23 +739,49 @@ export async function setTodoDone(
   done: boolean,
 ): Promise<TodoDoneResult> {
   if (todosDemoNow()) {
-    const item = demoFixtures().find((i) => i.id === id);
-    if (item) {
-      item.done = done;
-      item.done_at = done ? new Date().toISOString() : null;
+    const items = demoFixtures();
+    const item = items.find((i) => i.id === id);
+    if (!item) throw new Error("待办不存在");
+    // Mirror the backend cascade: the whole subtree follows the toggle, then
+    // ancestors complete/reopen so parent and children never disagree.
+    const now = new Date().toISOString();
+    const apply = (target: TodoItem, value: boolean) => {
+      if (target.done === value) return;
+      target.done = value;
+      target.done_at = value ? now : null;
+    };
+    apply(item, done);
+    for (const childId of demoDescendantIds(items, id)) {
+      const child = items.find((i) => i.id === childId);
+      if (child) apply(child, done);
     }
-    return { item: item as TodoItem, cascaded: [] };
+    const seen = new Set([id]);
+    let parentId = item.parent_id;
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
+      const parent = items.find((i) => i.id === parentId);
+      if (!parent) break;
+      if (done) {
+        const allDone = items
+          .filter((child) => child.parent_id === parentId)
+          .every((child) => child.done);
+        if (!allDone || parent.done) break;
+        apply(parent, true);
+      } else {
+        if (!parent.done) break;
+        apply(parent, false);
+      }
+      parentId = parent.parent_id;
+    }
+    return { item, cascaded: [] };
   }
   return invoke<TodoDoneResult>("set_todo_done", { id, done });
 }
-/** Returns how many rows went away with it (a parent takes its children). */
+/** Returns how many rows went away with it (an item takes its whole subtree). */
 export async function deleteTodo(id: string): Promise<number> {
   if (todosDemoNow()) {
     const items = demoFixtures();
-    const ids = new Set([
-      id,
-      ...items.filter((item) => item.parent_id === id).map((item) => item.id),
-    ]);
+    const ids = new Set([id, ...demoDescendantIds(items, id)]);
     const before = items.length;
     const next = items.filter((item) => !ids.has(item.id));
     if (items === window.__TODO_FIXTURE__) demoItems = next;

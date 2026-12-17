@@ -6,9 +6,10 @@
 //! on-disk order is exactly what `list` returns — an optional client-side sort
 //! reorders only an in-memory copy, never the stored file.
 //!
-//! Parents and children share one flat table (`parent_id` links them, one level
-//! only). Completion cascades: finishing a parent finishes its children, and
-//! finishing the last child finishes the parent.
+//! Parents and children share one flat table (`parent_id` links them, nested up
+//! to `MAX_DEPTH` levels deep counting the top-level row as level 1). Completion
+//! cascades across the whole subtree: finishing a node finishes everything under
+//! it, and finishing the last child finishes its parent all the way up.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -23,8 +24,9 @@ use tokio::sync::watch;
 
 /// Hard cap on top-level items; keeps the JSON rewrite cost bounded.
 pub const MAX_ITEMS: usize = 500;
-/// One top-level row plus a full set of children each: the whole-list cap that
-/// create, import, restore and recurrence all share.
+/// One top-level row plus a full set of direct children each: the whole-list
+/// cap that create, import, restore and recurrence all share. Nesting deeper
+/// stays bounded by this same total.
 pub const MAX_TOTAL_ITEMS: usize = MAX_ITEMS * (MAX_CHILDREN + 1);
 /// `char`-based (not byte) caps so CJK text counts the way the user sees it.
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -32,6 +34,8 @@ pub const MAX_NOTES_CHARS: usize = 2000;
 pub const MAX_TAG_CHARS: usize = 24;
 pub const MAX_TAGS: usize = 8;
 pub const MAX_CHILDREN: usize = 100;
+/// Deepest a single tree may go, counting the top-level item as level 1.
+pub const MAX_DEPTH: usize = 5;
 pub const MAX_PROGRESS_ENTRIES: usize = 200;
 pub const MAX_PROGRESS_CHARS: usize = 500;
 
@@ -58,7 +62,8 @@ const ERR_BAD_PRIORITY: &str = "优先级必须是 0 到 3";
 const ERR_TOO_MANY_TAGS: &str = "标签最多 8 个";
 const ERR_TAG_TOO_LONG: &str = "单个标签最多 24 个字符";
 const ERR_MISSING_PARENT: &str = "父待办不存在";
-const ERR_TOO_DEEP: &str = "只支持一层子项";
+const ERR_TOO_DEEP: &str = "待办层级最多 5 层（含顶层）";
+const ERR_CYCLE: &str = "待办文件存在循环引用";
 const ERR_TOO_MANY_CHILDREN: &str = "同一父待办下最多 100 个子项";
 const ERR_BAD_ORDER: &str = "子项顺序必须包含该父项下的全部子项，且不重复";
 const ERR_EMPTY_PROGRESS: &str = "进展内容不能为空";
@@ -382,11 +387,11 @@ impl TodoStore {
         let mut items = self.items.lock();
 
         if let Some(parent_id) = input.parent_id.as_deref() {
-            let parent = items
-                .iter()
-                .find(|item| item.id == parent_id)
-                .ok_or_else(|| ERR_MISSING_PARENT.to_string())?;
-            if parent.is_child() {
+            // The parent must exist, sit above the depth cap and not be part of
+            // a parent loop. A dangling parent link inside the chain is already
+            // rejected by check_limits below.
+            let parent_depth = item_depth(&items, parent_id)?;
+            if parent_depth >= MAX_DEPTH {
                 return Err(ERR_TOO_DEEP.to_string());
             }
             let siblings = items
@@ -497,68 +502,61 @@ impl TodoStore {
         let now = Local::now().to_rfc3339();
         let mut cascaded: Vec<TodoItem> = Vec::new();
 
-        if next.iter().all(|item| item.id != id) {
-            return Err(ERR_MISSING_ID.to_string());
-        }
-        let is_child = next
+        let target = next
             .iter()
             .find(|item| item.id == id)
-            .map(TodoItem::is_child)
-            .unwrap_or(false);
-        let parent_id = next
-            .iter()
-            .find(|item| item.id == id)
-            .and_then(|item| item.parent_id.clone());
-        let was_done = next
-            .iter()
-            .find(|item| item.id == id)
-            .map(|item| item.done)
-            .unwrap_or(false);
+            .cloned()
+            .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        let was_done = target.done;
 
         apply_done(&mut next, id, done, &now);
 
-        if is_child {
-            // Finishing the last child finishes the parent; reopening one child
-            // reopens the parent so the pair cannot disagree.
-            if let Some(parent_id) = parent_id {
-                let all_done = next
+        // A toggle carries the whole subtree along, however deep it goes.
+        for descendant_id in descendant_ids(&next, id) {
+            let before = next.iter().find(|item| item.id == descendant_id).cloned();
+            apply_done(&mut next, &descendant_id, done, &now);
+            let after = next.iter().find(|item| item.id == descendant_id).cloned();
+            if before != after {
+                if let Some(after) = after {
+                    cascaded.push(after);
+                }
+            }
+        }
+
+        // Walk up the chain: finishing the last open child finishes its parent,
+        // and reopening something reopens every finished ancestor. A cycle in a
+        // hand-edited file stops as soon as an id repeats.
+        let mut ancestor = target.parent_id.clone();
+        let mut seen: HashSet<String> = HashSet::new();
+        seen.insert(id.to_string());
+        while let Some(parent_id) = ancestor {
+            if !seen.insert(parent_id.clone()) {
+                break;
+            }
+            let parent = next.iter().find(|item| item.id == parent_id).cloned();
+            let Some(parent) = parent else { break };
+            if done {
+                let all_children_done = next
                     .iter()
                     .filter(|item| item.parent_id.as_deref() == Some(parent_id.as_str()))
                     .all(|item| item.done);
-                let parent_done = next
-                    .iter()
-                    .find(|item| item.id == parent_id)
-                    .map(|item| item.done)
-                    .unwrap_or(false);
-                if all_done && !parent_done {
-                    apply_done(&mut next, &parent_id, true, &now);
-                    if let Some(parent) = next.iter().find(|item| item.id == parent_id) {
-                        cascaded.push(parent.clone());
-                    }
-                } else if !all_done && parent_done && !done {
-                    apply_done(&mut next, &parent_id, false, &now);
-                    if let Some(parent) = next.iter().find(|item| item.id == parent_id) {
-                        cascaded.push(parent.clone());
-                    }
+                if !all_children_done || parent.done {
+                    break;
+                }
+                apply_done(&mut next, &parent_id, true, &now);
+                if let Some(after) = next.iter().find(|item| item.id == parent_id) {
+                    cascaded.push(after.clone());
+                }
+            } else {
+                if !parent.done {
+                    break;
+                }
+                apply_done(&mut next, &parent_id, false, &now);
+                if let Some(after) = next.iter().find(|item| item.id == parent_id) {
+                    cascaded.push(after.clone());
                 }
             }
-        } else {
-            // A parent toggle carries its children along.
-            let child_ids: Vec<String> = next
-                .iter()
-                .filter(|item| item.parent_id.as_deref() == Some(id))
-                .map(|item| item.id.clone())
-                .collect();
-            for child_id in child_ids {
-                let before = next.iter().find(|item| item.id == child_id).cloned();
-                apply_done(&mut next, &child_id, done, &now);
-                let after = next.iter().find(|item| item.id == child_id).cloned();
-                if before != after {
-                    if let Some(after) = after {
-                        cascaded.push(after);
-                    }
-                }
-            }
+            ancestor = parent.parent_id;
         }
 
         let item = next
@@ -590,17 +588,21 @@ impl TodoStore {
         Ok(TodoDoneResult { item, cascaded })
     }
 
-    /// Returns how many rows were removed — a parent takes its children with it.
+    /// Returns how many rows were removed — an item takes its whole subtree
+    /// with it, at every level.
     pub fn delete(&self, id: &str) -> Result<u32, String> {
         self.check_writable()?;
         let mut items = self.items.lock();
         let mut next = items.clone();
-        let before = next.len();
-        next.retain(|item| item.id != id && item.parent_id.as_deref() != Some(id));
-        let removed = (before - next.len()) as u32;
-        if removed == 0 {
+        if !next.iter().any(|item| item.id == id) {
             return Err(ERR_MISSING_ID.to_string());
         }
+        let mut removed_ids: HashSet<String> = HashSet::new();
+        removed_ids.insert(id.to_string());
+        removed_ids.extend(descendant_ids(&next, id));
+        let before = next.len();
+        next.retain(|item| !removed_ids.contains(&item.id));
+        let removed = (before - next.len()) as u32;
         self.commit(&mut items, next)?;
         Ok(removed)
     }
@@ -696,10 +698,10 @@ impl TodoStore {
         Ok(updated)
     }
 
-    /// Replace the sibling order under one parent. The caller sends every child
-    /// id exactly once; a partial or duplicated list is rejected rather than
-    /// silently dropping a row. Only `sort_order` changes — due dates and
-    /// priorities still govern the top-level view.
+    /// Replace the sibling order under one parent, at any level. The caller
+    /// sends every child id exactly once; a partial or duplicated list is
+    /// rejected rather than silently dropping a row. Only `sort_order` changes —
+    /// due dates and priorities still govern the top-level view.
     pub fn reorder_children(&self, parent_id: &str, ordered_ids: &[String]) -> Result<Vec<TodoItem>, String> {
         self.check_writable()?;
         let mut items = self.items.lock();
@@ -806,6 +808,51 @@ fn apply_done(items: &mut [TodoItem], id: &str, done: bool, now: &str) {
             item.done_at = if done { Some(now.to_string()) } else { None };
         }
     }
+}
+
+/// Every id below `id` in the forest, nearest level first. Cycle-safe so a
+/// hand-edited parent loop cannot make completion or deletion run forever.
+fn descendant_ids(items: &[TodoItem], id: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut frontier = vec![id.to_string()];
+    let mut seen: HashSet<String> = HashSet::new();
+    seen.insert(id.to_string());
+    let mut cursor = 0;
+    while cursor < frontier.len() {
+        let parent = frontier[cursor].clone();
+        cursor += 1;
+        for item in items {
+            if item.parent_id.as_deref() == Some(parent.as_str()) && seen.insert(item.id.clone()) {
+                out.push(item.id.clone());
+                frontier.push(item.id.clone());
+            }
+        }
+    }
+    out
+}
+
+/// 1-based level of `id`, counting a top-level row as level 1. A missing row is
+/// `ERR_MISSING_PARENT` and a parent loop is `ERR_CYCLE`. A dangling link
+/// further up the chain counts only what exists; `check_limits` rejects the
+/// missing parent on the next validated write.
+fn item_depth(items: &[TodoItem], id: &str) -> Result<usize, String> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut current = Some(id);
+    let mut depth = 0;
+    while let Some(node) = current {
+        if !seen.insert(node) {
+            return Err(ERR_CYCLE.to_string());
+        }
+        let Some(item) = items.iter().find(|item| item.id == node) else {
+            if depth == 0 {
+                return Err(ERR_MISSING_PARENT.to_string());
+            }
+            return Ok(depth);
+        };
+        depth += 1;
+        current = item.parent_id.as_deref();
+    }
+    Ok(depth)
 }
 
 fn clean_title(title: &str) -> Result<String, String> {
@@ -932,18 +979,6 @@ fn validate_import_items(items: &[TodoItem]) -> Result<(), String> {
         for entry in &item.progress {
             clean_progress_text(&entry.text)?;
         }
-        if let Some(parent) = item.parent_id.as_deref() {
-            if !ids.contains(parent) {
-                return Err("待办文件的子项引用了不存在的父项".to_string());
-            }
-            if items
-                .iter()
-                .find(|other| other.id == parent)
-                .is_some_and(|parent| parent.is_child())
-            {
-                return Err(ERR_TOO_DEEP.to_string());
-            }
-        }
     }
     Ok(())
 }
@@ -966,7 +1001,8 @@ fn validated_items_with_version(text: &str) -> Result<(u32, Vec<TodoItem>), Stri
 
 /// Shared structural/capacity check for every path that can grow the list.
 /// A flat table may hold at most `MAX_ITEMS` top-level rows, `MAX_CHILDREN`
-/// under each parent and `MAX_TOTAL_ITEMS` rows in total.
+/// under each parent, `MAX_DEPTH` levels per tree and `MAX_TOTAL_ITEMS` rows in
+/// total. Parent loops are rejected instead of walked forever.
 fn check_limits(items: &[TodoItem]) -> Result<(), String> {
     let top_level = items.iter().filter(|item| !item.is_child()).count();
     if top_level > MAX_ITEMS {
@@ -986,13 +1022,17 @@ fn check_limits(items: &[TodoItem]) -> Result<(), String> {
             if !ids.contains(parent) {
                 return Err(ERR_MISSING_PARENT.to_string());
             }
-            // Walk to the root: a child-of-a-child is never valid, including
-            // cycles (which are rejected as too deep here rather than looping).
-            let mut node = Some(parent);
+            // Walk to the root counting every level; stop on a repeated id so
+            // a hand-edited parent loop is reported instead of spinning.
+            let mut node = Some(item.id.as_str());
+            let mut seen: HashSet<&str> = HashSet::new();
             let mut depth = 0;
             while let Some(id) = node {
+                if !seen.insert(id) {
+                    return Err(ERR_CYCLE.to_string());
+                }
                 depth += 1;
-                if depth > 1 {
+                if depth > MAX_DEPTH {
                     return Err(ERR_TOO_DEEP.to_string());
                 }
                 node = parents.get(id).copied().flatten();
@@ -1615,21 +1655,139 @@ mod tests {
     }
 
     #[test]
-    fn children_are_limited_to_one_level() {
-        let dir = TempDir::new("one-level");
+    fn children_nest_up_to_the_depth_limit() {
+        let dir = TempDir::new("multi-level-depth");
         let s = store(&dir);
-        let parent = s.create(input("父")).unwrap();
-        let kid = child(&s, &parent, "子");
+        let root = s.create(input("第 1 层")).unwrap();
+        let mut parent = root.clone();
+        for level in 2..=MAX_DEPTH {
+            let kid = child(&s, &parent, &format!("第 {level} 层"));
+            assert_eq!(kid.parent_id.as_deref(), Some(parent.id.as_str()));
+            parent = kid;
+        }
+        assert_eq!(s.list().len(), MAX_DEPTH);
         assert_eq!(
-            s.create(TodoInput { title: "孙".into(), parent_id: Some(kid.id.clone()), ..Default::default() })
-                .unwrap_err(),
+            s.create(TodoInput {
+                title: "太深".into(),
+                parent_id: Some(parent.id.clone()),
+                ..Default::default()
+            })
+            .unwrap_err(),
             ERR_TOO_DEEP
         );
         assert_eq!(
-            s.create(TodoInput { title: "孤儿".into(), parent_id: Some("t404".into()), ..Default::default() })
-                .unwrap_err(),
+            s.create(TodoInput {
+                title: "孤儿".into(),
+                parent_id: Some("t404".into()),
+                ..Default::default()
+            })
+            .unwrap_err(),
             ERR_MISSING_PARENT
         );
+        // The rejected rows were never written.
+        assert_eq!(s.list().len(), MAX_DEPTH);
+    }
+
+    #[test]
+    fn import_rejects_trees_deeper_than_the_limit() {
+        let dir = TempDir::new("too-deep-import");
+        let s = store(&dir);
+        let mut rows: Vec<TodoItem> = vec![row("n1", "第 1 层", None)];
+        for level in 2..=MAX_DEPTH + 1 {
+            rows.push(row(
+                &format!("n{level}"),
+                &format!("第 {level} 层"),
+                Some(&format!("n{}", level - 1)),
+            ));
+        }
+        let too_deep =
+            serde_json::json!({ "version": TODO_SCHEMA_VERSION, "items": &rows }).to_string();
+        assert_eq!(s.preview_import_json(&too_deep).unwrap_err(), ERR_TOO_DEEP);
+        assert_eq!(s.import_json(&too_deep).unwrap_err(), ERR_TOO_DEEP);
+        assert!(s.list().is_empty());
+
+        let allowed = serde_json::json!({
+            "version": TODO_SCHEMA_VERSION,
+            "items": &rows[..MAX_DEPTH],
+        })
+        .to_string();
+        assert_eq!(s.import_json(&allowed).unwrap(), MAX_DEPTH);
+    }
+
+    #[test]
+    fn cyclic_parents_are_rejected_on_import_and_safe_on_loaded_files() {
+        let dir = TempDir::new("cycle");
+        let s = store(&dir);
+        let cyclic = r#"{"version":6,"items":[
+            {"id":"a","title":"A","done":false,"created_at":"2026-12-15T09:00:00+08:00","parent_id":"b"},
+            {"id":"b","title":"B","done":false,"created_at":"2026-12-15T09:00:00+08:00","parent_id":"a"}
+        ]}"#;
+        assert_eq!(s.import_json(cyclic).unwrap_err(), ERR_CYCLE);
+        assert_eq!(s.preview_import_json(cyclic).unwrap_err(), ERR_CYCLE);
+        assert!(s.list().is_empty());
+
+        // A hand-edited file with a loop still loads for inspection, and every
+        // walk over it terminates instead of hanging.
+        fs::write(dir.file(), cyclic).unwrap();
+        let loaded = store(&dir);
+        assert_eq!(loaded.list().len(), 2);
+        assert_eq!(
+            loaded
+                .create(TodoInput {
+                    title: "挂在环下".into(),
+                    parent_id: Some("a".into()),
+                    ..Default::default()
+                })
+                .unwrap_err(),
+            ERR_CYCLE
+        );
+        assert_eq!(
+            loaded.create(input("新顶层")).unwrap_err(),
+            ERR_CYCLE,
+            "写回前必须拒绝循环结构"
+        );
+        let toggled = loaded.set_done("a", true).unwrap();
+        assert!(toggled.item.done);
+        assert_eq!(loaded.delete("a").unwrap(), 2);
+        assert!(loaded.list().is_empty());
+    }
+
+    #[test]
+    fn nested_children_roundtrip_through_export_and_import() {
+        let dir = TempDir::new("nested-roundtrip");
+        let s = store(&dir);
+        let root = s.create(input("根")).unwrap();
+        let mid = child(&s, &root, "中");
+        let leaf_a = child(&s, &mid, "叶 A");
+        let leaf_b = child(&s, &mid, "叶 B");
+        let wanted = vec![leaf_b.id.clone(), leaf_a.id.clone()];
+        s.reorder_children(&mid.id, &wanted).unwrap();
+
+        let text = s.export_json().unwrap();
+        let preview = s.preview_import_json(&text).unwrap();
+        assert_eq!(preview.top_level, 1);
+        assert_eq!(preview.children, 3, "所有层级的非顶层行都计入子项");
+        assert_eq!(preview.total, 4);
+
+        let other = TempDir::new("nested-roundtrip-other");
+        let t = store(&other);
+        assert_eq!(t.import_json(&text).unwrap(), 4);
+        let listed = t.list();
+        assert_eq!(listed.len(), 4);
+        let mid_after = listed.iter().find(|item| item.id == mid.id).unwrap();
+        assert_eq!(mid_after.parent_id.as_deref(), Some(root.id.as_str()));
+        let nested: Vec<String> = listed
+            .iter()
+            .filter(|item| item.parent_id.as_deref() == Some(mid.id.as_str()))
+            .map(|item| item.id.clone())
+            .collect();
+        assert_eq!(nested, wanted);
+        assert!(listed
+            .iter()
+            .find(|item| item.id == leaf_a.id)
+            .unwrap()
+            .sort_order
+            .is_some());
     }
 
     #[test]
@@ -1662,6 +1820,42 @@ mod tests {
         assert_eq!(store(&dir).list().iter().filter(|item| item.is_child()).map(|item| item.id.clone()).collect::<Vec<_>>(), wanted);
         assert_eq!(s.reorder_children(&parent.id, &[a.id.clone()]).unwrap_err(), ERR_BAD_ORDER);
         assert_eq!(s.reorder_children(&parent.id, &[a.id.clone(), a.id.clone(), b.id.clone()]).unwrap_err(), ERR_BAD_ORDER);
+    }
+
+    #[test]
+    fn nested_siblings_keep_independent_orders() {
+        let dir = TempDir::new("nested-reorder");
+        let s = store(&dir);
+        let root = s.create(input("根")).unwrap();
+        let a = child(&s, &root, "A");
+        let b = child(&s, &root, "B");
+        let a1 = child(&s, &a, "A1");
+        let a2 = child(&s, &a, "A2");
+        let wanted = vec![a2.id.clone(), a1.id.clone()];
+        assert_eq!(s.reorder_children(&a.id, &wanted).unwrap().len(), 2);
+        assert_eq!(
+            s.reorder_children(&a.id, &[a1.id.clone()]).unwrap_err(),
+            ERR_BAD_ORDER,
+            "重排只接受该父项下的全部直接子项"
+        );
+        assert_eq!(
+            s.reorder_children("t404", &wanted).unwrap_err(),
+            ERR_MISSING_PARENT
+        );
+
+        let listed = store(&dir).list();
+        let deep: Vec<String> = listed
+            .iter()
+            .filter(|item| item.parent_id.as_deref() == Some(a.id.as_str()))
+            .map(|item| item.id.clone())
+            .collect();
+        assert_eq!(deep, wanted);
+        let top: Vec<String> = listed
+            .iter()
+            .filter(|item| item.parent_id.as_deref() == Some(root.id.as_str()))
+            .map(|item| item.id.clone())
+            .collect();
+        assert_eq!(top, vec![a.id.clone(), b.id.clone()]);
     }
 
     #[test]
@@ -1762,6 +1956,109 @@ mod tests {
         assert_eq!(s.delete(&parent.id).unwrap(), 3);
         assert!(s.list().is_empty());
         assert_eq!(s.delete(&parent.id).unwrap_err(), ERR_MISSING_ID);
+    }
+
+    #[test]
+    fn deleting_a_middle_node_removes_its_whole_subtree() {
+        let dir = TempDir::new("nested-delete");
+        let s = store(&dir);
+        let root = s.create(input("根")).unwrap();
+        let a = child(&s, &root, "A");
+        let a1 = child(&s, &a, "A1");
+        let a1a = child(&s, &a1, "A1a");
+        let b = child(&s, &root, "B");
+
+        assert_eq!(s.delete(&a.id).unwrap(), 3, "A 以及 A1、A1a 都应被删掉");
+        let left = s.list();
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().any(|item| item.id == root.id));
+        assert!(left.iter().any(|item| item.id == b.id));
+        assert!(left
+            .iter()
+            .all(|item| item.id != a.id && item.id != a1.id && item.id != a1a.id));
+        assert_eq!(s.delete(&root.id).unwrap(), 2);
+        assert!(s.list().is_empty());
+    }
+
+    #[test]
+    fn nested_completion_cascades_down_and_up_the_whole_chain() {
+        let dir = TempDir::new("nested-cascade");
+        let s = store(&dir);
+        let root = s.create(input("根")).unwrap();
+        let a = child(&s, &root, "A");
+        let a1 = child(&s, &a, "A1");
+        let a2 = child(&s, &a, "A2");
+        let b = child(&s, &root, "B");
+
+        let done_a = s.set_done(&a.id, true).unwrap();
+        assert!(done_a.item.done);
+        assert_eq!(done_a.cascaded.len(), 2, "完成中间节点要带上全部孙项");
+        assert!(s.list().iter().find(|i| i.id == a1.id).unwrap().done);
+        assert!(s.list().iter().find(|i| i.id == a2.id).unwrap().done);
+        assert!(
+            !s.list().iter().find(|i| i.id == root.id).unwrap().done,
+            "B 未完成，根节点不应完成"
+        );
+        assert!(!s.list().iter().find(|i| i.id == b.id).unwrap().done);
+
+        let done_b = s.set_done(&b.id, true).unwrap();
+        assert_eq!(done_b.cascaded.len(), 1);
+        assert_eq!(done_b.cascaded[0].id, root.id);
+        assert!(s.list().iter().all(|item| item.done));
+
+        let reopened = s.set_done(&root.id, false).unwrap();
+        assert!(!reopened.item.done);
+        assert_eq!(reopened.cascaded.len(), 4, "重开根节点要打开整棵子树");
+        assert!(s
+            .list()
+            .iter()
+            .all(|item| !item.done && item.done_at.is_none()));
+    }
+
+    #[test]
+    fn reopening_a_deep_child_reopens_its_ancestors() {
+        let dir = TempDir::new("nested-reopen");
+        let s = store(&dir);
+        let root = s.create(input("根")).unwrap();
+        let a = child(&s, &root, "A");
+        let a1 = child(&s, &a, "A1");
+        let a2 = child(&s, &a, "A2");
+        let b = child(&s, &root, "B");
+        s.set_done(&root.id, true).unwrap();
+
+        let reopened = s.set_done(&a1.id, false).unwrap();
+        assert!(!reopened.item.done);
+        assert_eq!(reopened.cascaded.len(), 2, "A 和根节点都要重新打开");
+        let listed = s.list();
+        assert!(!listed.iter().find(|i| i.id == a.id).unwrap().done);
+        assert!(!listed.iter().find(|i| i.id == root.id).unwrap().done);
+        assert!(listed.iter().find(|i| i.id == a2.id).unwrap().done);
+        assert!(listed.iter().find(|i| i.id == b.id).unwrap().done);
+
+        // Reopening the middle node opens its whole subtree too.
+        let mid = s.set_done(&a.id, false).unwrap();
+        assert!(mid.cascaded.iter().any(|item| item.id == a2.id && !item.done));
+        let listed = s.list();
+        assert!(listed
+            .iter()
+            .filter(|item| item.id == a.id || item.id == a1.id || item.id == a2.id)
+            .all(|item| !item.done));
+        assert!(listed.iter().find(|item| item.id == b.id).unwrap().done);
+    }
+
+    #[test]
+    fn clear_done_removes_nested_done_rows() {
+        let dir = TempDir::new("nested-clear-done");
+        let s = store(&dir);
+        let root = s.create(input("根")).unwrap();
+        let a = child(&s, &root, "A");
+        child(&s, &a, "A1");
+        child(&s, &root, "B");
+        s.set_done(&a.id, true).unwrap();
+        assert_eq!(s.clear_done().unwrap(), 2, "A 与 A1 一起清掉，根和 B 留下");
+        let left = s.list();
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().all(|item| !item.done));
     }
 
     #[test]

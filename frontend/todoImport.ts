@@ -9,11 +9,12 @@ export type TodoImportPreview = {
 };
 
 /**
- * Count a todo export without touching the live list. Only the version and
- * items array matter for the preview: item-level validation stays with the
- * desktop importer, which rejects malformed files before saving anything.
- * Browser demo uses this helper so it never calls a Tauri command and never
- * claims that a preview has been persisted.
+ * Count a todo export without touching the live list. `children` counts every
+ * row with a parent_id across all nesting levels; `top_level` counts roots.
+ * Only the version and items array matter for the preview: item-level
+ * validation stays with the desktop importer, which rejects malformed files
+ * before saving anything. Browser demo uses this helper so it never calls a
+ * Tauri command and never claims that a preview has been persisted.
  */
 export function previewTodoImportText(text: string): TodoImportPreview {
   let parsed: unknown;

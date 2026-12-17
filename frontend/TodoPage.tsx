@@ -71,7 +71,9 @@ import {
 import {
   TODO_TITLE_MAX,
   buildTodoTree,
+  buildTodoTreeNested,
   canToggleTodoChildren,
+  type TodoNode,
   childProgress,
   dueState,
   filterTodos,
@@ -675,6 +677,49 @@ export default function TodoPage() {
     );
   };
 
+  // One branch of the nested list: the row plus, when visible, its own children
+  // through the same childView / expandedParents rules at every level.
+  const renderNodeChildren = (node: TodoNode) => {
+    const expanded = expandedParents.includes(node.item.id);
+    const shown = visibleTodoChildren(node.children, childView, expanded);
+    if (shown.length === 0) return null;
+    return (
+      <ul className="todo-list todo-children">
+        {shown.map((childNode) => renderNodeBranch(childNode))}
+        {!expanded && shown.length < node.children.length && (
+          <li className="todo-more-children">
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => toggleParent(node.item.id)}
+            >
+              展开其余 {node.children.length - shown.length} 个子项
+            </button>
+            <button
+              type="button"
+              className="text-button"
+              disabled={busy}
+              onClick={() => openDetail(node.item.id, "subs")}
+            >
+              在详情中查看
+            </button>
+          </li>
+        )}
+      </ul>
+    );
+  };
+
+  const renderNodeBranch = (node: TodoNode) => {
+    const children = node.children.map((child) => child.item);
+    return (
+      <div key={node.item.id} className="todo-group">
+        {listRow(node.item, children, expandedParents.includes(node.item.id))}
+        {renderNodeChildren(node)}
+      </div>
+    );
+  };
+
   const searched = filterTodos(items, query);
   const activeFilter =
     filterView.type === "saved"
@@ -721,6 +766,9 @@ export default function TodoPage() {
   // moved into the archive section.
   const tree = allTree.filter(({ parent }) => !parent.done);
   const doneTree = allTree.filter(({ parent }) => parent.done);
+  const nestedRoots = new Map(
+    buildTodoTreeNested(ordered).map((node) => [node.item.id, node]),
+  );
 
   const reviewData = weeklyReview(items, new Date());
   const reviewSteps: { key: WeeklyReviewStep; label: string }[] = [
@@ -1227,43 +1275,11 @@ export default function TodoPage() {
                 <ul className="todo-list">
                   {tree.map(({ parent, children }) => {
                     const groupExpanded = expandedParents.includes(parent.id);
-                    const shown = visibleTodoChildren(
-                      children,
-                      childView,
-                      groupExpanded,
-                    );
+                    const rootNode = nestedRoots.get(parent.id);
                     return (
                       <div key={parent.id} className="todo-group">
                         {listRow(parent, children, groupExpanded)}
-                        {shown.length > 0 && (
-                          <ul className="todo-list todo-children">
-                            {shown.map((kid) => listRow(kid, []))}
-                            {!groupExpanded &&
-                              shown.length < children.length && (
-                                <li className="todo-more-children">
-                                  <button
-                                    type="button"
-                                    className="text-button"
-                                    disabled={busy}
-                                    onClick={() => toggleParent(parent.id)}
-                                  >
-                                    展开其余 {children.length - shown.length}{" "}
-                                    个子项
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className="text-button"
-                                    disabled={busy}
-                                    onClick={() =>
-                                      openDetail(parent.id, "subs")
-                                    }
-                                  >
-                                    在详情中查看
-                                  </button>
-                                </li>
-                              )}
-                          </ul>
-                        )}
+                        {rootNode && renderNodeChildren(rootNode)}
                       </div>
                     );
                   })}
@@ -1690,7 +1706,7 @@ export default function TodoPage() {
           {deleteId && (
             <TodoDeleteDialog
               title="删除待办？"
-              message="该待办含有子项，删除会同时删除所有子项，且不可恢复。"
+              message="该待办含有子项，删除会同时删除所有子项及其下级子项，且不可恢复。"
               onCancel={() => setDeleteId(null)}
               onConfirm={() => {
                 const target = byId.get(deleteId);
@@ -1723,6 +1739,7 @@ export default function TodoPage() {
               <TodoDetail
                 key={detail.id}
                 item={detail}
+                items={items}
                 initialTab={detailTab}
                 onDelete={deleteItem}
                 parent={
