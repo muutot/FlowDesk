@@ -4364,7 +4364,11 @@ textarea { font-size: inherit; }
 .todo-filter-edit { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
 .todo-review-open { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
 .todo-workbench-review { margin: 4px 0 12px; }
-.todo-review-dialog { width: min(720px, calc(100vw - 32px)); max-height: 85vh; }
+.todo-review-dialog {
+  width: min(720px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
 .todo-review-steps { display: flex; flex-wrap: wrap; gap: 5px; }
 .todo-review-steps button { min-height: 28px; padding: 0 8px; font-size: var(--font-caption); }
 .todo-review-steps button.selected { border-color: var(--accent-mint); }
@@ -4400,37 +4404,145 @@ textarea { font-size: inherit; }
 }
 .todo-filter-active span { flex: 1; min-width: 0; }
 .todo-filter-backdrop {
-  position: fixed; inset: 0; z-index: 30;
-  display: flex; align-items: center; justify-content: center;
-  background: rgba(0, 0, 0, .45);
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  /* Same dim + blur recipe as .todo-detail-overlay so both portaled modals
+     read as the app's own modal layer instead of an ad-hoc scrim. */
+  background: rgba(6, 6, 6, .58);
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.3125)) saturate(115%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.3125)) saturate(115%);
 }
-.todo-filter-dialog { width: min(680px, calc(100vw - 32px)); max-height: 85vh; }
+:root[data-theme="light"] .todo-filter-backdrop {
+  background: rgba(120, 128, 136, .35);
+}
+.todo-filter-dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(680px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+}
+.todo-filter-dialog > * { flex: 0 0 auto; }
+.todo-filter-dialog .todo-filter-note,
+.todo-filter-dialog .error-text { margin-top: 0; }
 .todo-filter-note { color: var(--faint); font-size: var(--font-caption); }
-.todo-filter-name { display: flex; align-items: center; gap: 8px; }
-.todo-filter-name input {
-  flex: 1; min-width: 0; min-height: 32px; padding: 0 9px;
-  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
-  border-radius: var(--radius-sm);
-  background: rgb(var(--glass-rgb) / var(--glass-fill-soft)); color: var(--text);
+.todo-filter-name {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--faint);
+  font-size: var(--font-caption);
 }
-.todo-filter-match { display: flex; gap: 6px; }
-.todo-filter-match button.selected { border-color: var(--accent-mint); }
-.todo-filter-condition {
-  display: grid; grid-template-columns: minmax(110px, 1fr) minmax(110px, 1fr) minmax(110px, 1fr) 30px;
-  align-items: center; gap: 6px;
-}
+.todo-filter-name input,
 .todo-filter-condition input {
-  min-width: 0; min-height: 30px; padding: 0 8px;
+  width: 100%;
+  min-width: 0;
   border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
   border-radius: var(--radius-sm);
-  background: rgb(var(--glass-rgb) / var(--glass-fill-soft)); color: var(--text);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+  color: var(--text);
+  font-size: var(--font-small);
 }
-.todo-filter-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.todo-filter-actions button { min-height: 32px; }
+.todo-filter-name input { min-height: 38px; padding: 0 11px; }
+.todo-filter-condition input { min-height: 34px; padding: 0 10px; }
+.todo-filter-match-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.todo-filter-label {
+  color: var(--faint);
+  font-size: var(--font-caption);
+  white-space: nowrap;
+}
+.todo-filter-match {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.todo-filter-match button {
+  min-height: 26px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  font-size: var(--font-caption);
+  white-space: nowrap;
+}
+.todo-filter-match button:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, .06);
+}
+:root[data-theme="light"] .todo-filter-match button:hover {
+  background: rgba(39, 43, 48, .07);
+}
+.todo-filter-match button.selected {
+  color: var(--selected-text);
+  border-color: var(--selected-edge);
+  background: var(--selected-bg);
+  font-weight: 600;
+}
+.todo-filter-conditions { display: flex; flex-direction: column; gap: 8px; }
+.todo-filter-condition {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) minmax(0, 1.5fr) 34px;
+  align-items: center;
+  gap: 8px;
+}
+.todo-filter-condition.no-value {
+  grid-template-columns: minmax(0, 1fr) minmax(0, .9fr) 34px;
+}
+.todo-filter-condition .app-sort-box {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+}
+.todo-filter-condition .app-sort-trigger {
+  width: 100%;
+  min-width: 0;
+  font-size: var(--font-small);
+}
+.todo-filter-value { display: flex; min-width: 0; }
+.todo-filter-condition > .icon-button {
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  border-radius: var(--radius-sm);
+}
+.todo-filter-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.todo-filter-actions button { min-height: 34px; }
+.todo-filter-actions .todo-filter-delete { margin-right: auto; }
 .error-text { color: var(--danger, #f87171); font-size: var(--font-caption); }
 @media (max-width: 760px) {
-  .todo-filter-condition { grid-template-columns: 1fr 1fr 30px; }
-  .todo-filter-condition input { grid-column: 1 / 3; }
+  .todo-filter-condition,
+  .todo-filter-condition.no-value {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 34px;
+  }
+  .todo-filter-condition > .icon-button { grid-column: 3; grid-row: 1; }
+  .todo-filter-value { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 560px) {
+  .todo-filter-backdrop { padding: 16px; }
+  .todo-filter-dialog,
+  .todo-review-dialog { max-height: calc(100vh - 32px); }
 }
 .todo-compose input:focus {
   outline: 0;
