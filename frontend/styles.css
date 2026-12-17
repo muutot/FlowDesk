@@ -1136,7 +1136,28 @@ main > .page-heading { margin-bottom: 14px; }
 .fg-legend span { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:var(--font-caption); }
 .fg-legend i { width:9px; height:9px; border-radius:3px; flex:none; }
 .fg-overview-cards { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; margin-top:14px; }
-.fg-overview-card { display:flex; flex-direction:column; gap:6px; padding:14px 16px; border-radius:var(--radius-lg); border:1px solid rgb(var(--glass-rgb) / .16); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
+/* 总览小卡直接落在页面背景上：与 .panel 同一套玻璃表面与描边。
+   原来的 rgb(var(--glass-rgb) / .16) 描边 + --glass-fill-soft 底色在浅色主题里
+   是白压白（对比度 ~1.02:1），深色主题里 --glass-rgb 变成深炭色（~1.07:1），
+   卡片轮廓几乎不可见。 */
+.fg-overview-card {
+  display:flex; flex-direction:column; gap:6px; padding:14px 16px;
+  border-radius:var(--radius-lg);
+  border:1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  background:rgb(var(--glass-rgb) / var(--glass-fill));
+  box-shadow:none;
+  -webkit-backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-sat));
+  backdrop-filter:blur(var(--glass-blur)) saturate(var(--glass-sat));
+}
+/* 浅色主题跟随 .panel 的白色描边；底色沿用浅色汇总格（.session-overview > div 等）
+   的固定 .38 白色，玻璃强度调到最高时卡片仍保留可见底色。 */
+:root[data-theme="light"] .fg-overview-card {
+  border-color:rgba(255,255,255,.8);
+  background:rgb(var(--glass-rgb) / .38);
+}
+:root[data-theme="dark"] .fg-overview-card {
+  border-color:rgba(210,227,235,.14);
+}
 .fg-overview-card span { color:var(--faint); font-size:var(--font-caption); }
 .fg-overview-card strong { color:var(--text); font-size:var(--font-title); font-variant-numeric:tabular-nums; }
 .fg-overview-card strong small { margin-left:3px; color:var(--faint); font-size:var(--font-caption); }
