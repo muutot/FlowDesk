@@ -165,3 +165,39 @@ export type TodoPatch = {
 };
 /** `cascaded` holds every other todo the backend changed as a side effect. */
 export type TodoDoneResult = { item: TodoItem; cascaded: TodoItem[] };
+/** Repeat cadence for a meeting; `none` is a single meeting. */
+export type MeetingRepeat = "none" | "daily" | "weekly" | "monthly";
+/** One local meeting series. Mirrors the Rust `meeting::MeetingItem` wire shape. */
+export type MeetingItem = {
+  id: string;
+  title: string;
+  /** Start anchor date, `YYYY-MM-DD`. */
+  date: string;
+  /** Local wall-clock start time, `HH:MM`. */
+  start_time: string;
+  /** Planned duration in minutes, 1–1440. */
+  duration_minutes: number;
+  location: string;
+  notes: string;
+  repeat: MeetingRepeat;
+  repeat_interval: number;
+  /** Monday=1 … Sunday=7; only present for weekly meetings. */
+  repeat_weekdays: number[];
+  /** Inclusive final date of a repeating series, or null. */
+  repeat_until: string | null;
+  created_at: string;
+  updated_at: string;
+};
+/** Complete editable state required to create or replace a meeting. */
+export type MeetingInput = {
+  title: string;
+  date: string;
+  start_time: string;
+  duration_minutes: number;
+  location?: string;
+  notes?: string;
+  repeat?: MeetingRepeat;
+  repeat_interval?: number;
+  repeat_weekdays?: number[];
+  repeat_until?: string | null;
+};

@@ -17,15 +17,17 @@ import {
   Plus,
   Search,
   Trash2,
+  UsersRound,
   X,
 } from "lucide-react";
 import * as service from "./service";
-import type { TodoItem } from "./types";
+import type { MeetingItem, TodoItem } from "./types";
 import { Empty, Note, Panel, DropdownSelect } from "./components";
 import TodoDetail from "./TodoDetail";
 import TodoWorkbench from "./TodoWorkbench";
 import TodoCalendar from "./TodoCalendar";
 import TodoQuadrants from "./TodoQuadrants";
+import TodoMeetings from "./TodoMeetings";
 import {
   formatQuickAddPreview,
   parseQuickAdd,
@@ -154,13 +156,14 @@ function TodoDeleteDialog({
   );
 }
 
-type TodoTab = "workbench" | "calendar" | "quadrants" | "list";
+type TodoTab = "workbench" | "calendar" | "quadrants" | "list" | "meetings";
 
 const TABS: { key: TodoTab; label: string; icon: typeof LayoutDashboard }[] = [
   { key: "workbench", label: "工作台", icon: LayoutDashboard },
   { key: "calendar", label: "日历", icon: CalendarDays },
   { key: "quadrants", label: "四象限", icon: LayoutGrid },
   { key: "list", label: "清单", icon: ListTodo },
+  { key: "meetings", label: "会议", icon: UsersRound },
 ];
 
 /**
@@ -175,6 +178,7 @@ export default function TodoPage() {
   const searchRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<TodoTab>("workbench");
   const [items, setItems] = useState<TodoItem[]>([]);
+  const [meetings, setMeetings] = useState<MeetingItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState("");
   const [cancelledQuickAddTokens, setCancelledQuickAddTokens] = useState<
@@ -387,8 +391,20 @@ export default function TodoPage() {
     // under ?todos-demo=1 (or localStorage), otherwise [] — so the same render
     // path is exercised for visual verification without touching desktop data.
     try {
-      setItems(await service.listTodos());
-      setError("");
+      const [todoResult, meetingResult] = await Promise.allSettled([
+        service.listTodos(),
+        service.listMeetings(),
+      ]);
+      if (todoResult.status === "fulfilled") setItems(todoResult.value);
+      if (meetingResult.status === "fulfilled")
+        setMeetings(meetingResult.value);
+      const failure =
+        todoResult.status === "rejected"
+          ? todoResult
+          : meetingResult.status === "rejected"
+            ? meetingResult
+            : null;
+      setError(failure ? String(failure.reason) : "");
     } catch (e) {
       setError(String(e));
     } finally {
@@ -958,7 +974,7 @@ export default function TodoPage() {
           <ListTodo size={15} />
           <span>
             <b>演示预览</b> ·
-            待办只在桌面端的本机文件里保存，浏览器预览不读写它。
+            待办与会议只保存在桌面端的本机文件里，浏览器预览不读写本机数据。
           </span>
         </div>
       )}
@@ -975,7 +991,7 @@ export default function TodoPage() {
       {loading ? (
         <div className="loading-state">
           <LoaderCircle size={20} className="spinning" />
-          <p>正在读取待办…</p>
+          <p>正在读取待办与会议…</p>
         </div>
       ) : tab === "workbench" ? (
         <>
@@ -1035,6 +1051,8 @@ export default function TodoPage() {
         />
       ) : tab === "quadrants" ? (
         <TodoQuadrants items={items} onOpen={(item) => openDetail(item.id)} />
+      ) : tab === "meetings" ? (
+        <TodoMeetings meetings={meetings} onChanged={reload} />
       ) : (
         <Panel
           className="todo-list-tab"

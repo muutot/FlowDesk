@@ -31,11 +31,15 @@ export function DateTimeFields({
   date,
   time,
   disabledTime,
+  showSeconds = true,
   onChange,
 }: {
   date: string;
   time: string;
   disabledTime?: boolean;
+  /** Meetings only schedule to the minute; todo deadlines keep their legacy
+   *  HH:MM:SS editor. */
+  showSeconds?: boolean;
   onChange: (date: string, time: string) => void;
 }) {
   const [y, m, d] = date.split("-");
@@ -70,7 +74,9 @@ export function DateTimeFields({
       Number(nextMi) >= 0 && Number(nextMi) <= 59 &&
       (nextS === "" || (Number(nextS) >= 0 && Number(nextS) <= 59));
     const clock = fullTime
-      ? `${pad(Number(nextH))}:${pad(Number(nextMi))}:${pad(Number(nextS || 0))}`
+      ? showSeconds
+        ? `${pad(Number(nextH))}:${pad(Number(nextMi))}:${pad(Number(nextS || 0))}`
+        : `${pad(Number(nextH))}:${pad(Number(nextMi))}`
       : "";
     onChange(day, clock);
     // A month/year change can invalidate an existing day (Jan 31 -> Feb).
@@ -193,7 +199,10 @@ export function DateTimeFields({
           style={{ left: pos?.left ?? 0, top: pos?.top ?? 0 }}
         >
           <div className="dt-time-cols">
-            {(["时", "分", "秒"] as const).map((label, ci) => {
+            {(showSeconds
+              ? (["时", "分", "秒"] as const)
+              : (["时", "分"] as const)
+            ).map((label, ci) => {
               const max = ci === 0 ? 23 : 59;
               const cur = [hh, mm, ss][ci];
               return (
@@ -206,7 +215,7 @@ export function DateTimeFields({
                         key={n}
                         className={pad(n) === cur ? "selected" : ""}
                         onClick={() => {
-                          const vals = [hh || "0", mm || "0", ss || "0"];
+                          const vals = [hh || "0", mm || "0", showSeconds ? ss || "0" : "0"];
                           vals[ci] = pad(n);
                           emit(undefined, undefined, undefined, vals[0], vals[1], vals[2]);
                         }}
@@ -299,8 +308,12 @@ export function DateTimeFields({
           {box(hh, 2, 0, 23, (v) => emit(undefined, undefined, undefined, v), "时")}
           <span className="dt-sep">:</span>
           {box(mm, 2, 0, 59, (v) => emit(undefined, undefined, undefined, undefined, v), "分")}
-          <span className="dt-sep">:</span>
-          {box(ss, 2, 0, 59, (v) => emit(undefined, undefined, undefined, undefined, undefined, v), "秒")}
+          {showSeconds && (
+            <>
+              <span className="dt-sep">:</span>
+              {box(ss, 2, 0, 59, (v) => emit(undefined, undefined, undefined, undefined, undefined, v), "秒")}
+            </>
+          )}
           <button
             type="button"
             ref={timeTrigRef}

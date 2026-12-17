@@ -9,6 +9,7 @@ pub mod database;
 pub mod foreground_time;
 pub mod listener;
 pub mod log;
+pub mod meeting;
 pub mod runtime;
 
 pub mod security;

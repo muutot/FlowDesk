@@ -210,8 +210,12 @@ export function DateField({
                   }
                   disabled={viewISO(day) > maxDate}
                   onClick={() => {
-                    setPicked(viewISO(day));
+                    const next = viewISO(day);
+                    setPicked(next);
                     setOpen(false);
+                    // Clicking a calendar day is a real commit too: keep the
+                    // parent draft (and any hidden form value) in sync.
+                    onChange?.(next);
                   }}
                 >
                   {day}

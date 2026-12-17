@@ -6,6 +6,7 @@ mod stats_events;
 mod toast_identity;
 mod ui_events;
 use desktop_actions::{dispatch, DesktopAction, DesktopActions};
+use flowdesk::meeting::{MeetingInput, MeetingItem, MeetingStore};
 use flowdesk::runtime::Runtime;
 use flowdesk::todo::{
     TodoDoneResult, TodoImportPreview, TodoInput, TodoItem, TodoPatch, TodoStore,
@@ -378,6 +379,32 @@ fn import_todos(state: tauri::State<'_, Arc<TodoStore>>, text: String) -> Result
 #[tauri::command]
 fn restore_todos_snapshot(state: tauri::State<'_, Arc<TodoStore>>) -> Result<usize, String> {
     state.restore_todos_snapshot()
+}
+// ---- Meetings ---------------------------------------------------------------
+// Meetings live in their own small store/file so adding them leaves the todo
+// schema, import/export and snapshot behavior untouched.
+#[tauri::command]
+fn list_meetings(state: tauri::State<'_, Arc<MeetingStore>>) -> Vec<MeetingItem> {
+    state.list()
+}
+#[tauri::command]
+fn create_meeting(
+    state: tauri::State<'_, Arc<MeetingStore>>,
+    input: MeetingInput,
+) -> Result<MeetingItem, String> {
+    state.create(input)
+}
+#[tauri::command]
+fn update_meeting(
+    state: tauri::State<'_, Arc<MeetingStore>>,
+    id: String,
+    input: MeetingInput,
+) -> Result<MeetingItem, String> {
+    state.update(&id, input)
+}
+#[tauri::command]
+fn delete_meeting(state: tauri::State<'_, Arc<MeetingStore>>, id: String) -> Result<u32, String> {
+    state.delete(&id)
 }
 
 /// Desktop reminder settings, persisted in `reminders.json` next to the other
@@ -1048,6 +1075,10 @@ fn main() {
         import_todos,
         preview_todo_import,
         restore_todos_snapshot,
+            list_meetings,
+            create_meeting,
+            update_meeting,
+            delete_meeting,
             add_todo_progress,
             update_todo_progress,
             delete_todo_progress,
@@ -1107,6 +1138,7 @@ fn main() {
             }
             let panel_placement_file = rt.data_dir.join("panel-placement.json");
             let todo_file = rt.data_dir.join("todos.json");
+            let meeting_file = rt.data_dir.join("meetings.json");
             let data_dir_for_reminders = rt.data_dir.clone();
             app.manage(DesktopState(
                 rt,
@@ -1118,6 +1150,8 @@ fn main() {
             app.manage(PanelPlacementState::load(panel_placement_file));
             let todo_store = Arc::new(TodoStore::load(todo_file.clone()));
             app.manage(todo_store.clone());
+            let meeting_store = Arc::new(MeetingStore::load(meeting_file));
+            app.manage(meeting_store);
             app.manage(ui_events::UiEvents::default());
             app.manage(DesktopActions::start(app.handle().clone()));
 

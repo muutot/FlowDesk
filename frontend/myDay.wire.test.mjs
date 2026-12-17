@@ -25,7 +25,7 @@ describe("我的今天接线", () => {
     expect(page).toContain("toggleMyDaySelection(myDayView.state, item.id)");
   });
 
-  it("工作台显示今天与昨日待整理，四个页签保持不变", () => {
+  it("工作台显示今天与昨日待整理，保留原四个页签并新增会议页签", () => {
     expect(workbench).toContain('title="我的今天"');
     expect(workbench).toContain('eyebrow="MY TODAY"');
     expect(workbench).toContain('title="昨日待整理"');
@@ -33,8 +33,9 @@ describe("我的今天接线", () => {
     expect(workbench).toContain("aria-label={`加入今天：${item.title}`}");
     expect(workbench).toContain("onToggleFocus?.(item.id)");
     expect(page).toContain(
-      'type TodoTab = "workbench" | "calendar" | "quadrants" | "list"',
+      'type TodoTab = "workbench" | "calendar" | "quadrants" | "list" | "meetings"',
     );
+    expect(page).toContain('{ key: "meetings", label: "会议"');
     expect(css).toContain(".todo-my-day-grid {");
     expect(css).toContain(".todo-my-day-actions {");
   });

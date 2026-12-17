@@ -1,6 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type {
   ForegroundReport,
+  MeetingInput,
+  MeetingItem,
   Report,
   Status,
   TodoDoneResult,
@@ -866,4 +868,155 @@ export async function deleteTodoProgress(
     return item;
   }
   return invoke<TodoItem>("delete_todo_progress", { id, index });
+}
+
+// ---- Meetings --------------------------------------------------------------
+
+let demoMeetings: MeetingItem[] | null = null;
+
+function cloneMeeting(item: MeetingItem): MeetingItem {
+  return { ...item, repeat_weekdays: [...item.repeat_weekdays] };
+}
+
+function demoMeetingFixtures(): MeetingItem[] {
+  if (demoMeetings) return demoMeetings;
+  const now = new Date();
+  const stamp = now.toISOString();
+  const today = dateKey(now);
+  const weekday = ((now.getDay() + 6) % 7) + 1;
+  const tomorrowDate = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate() + 1,
+    12,
+  );
+  const tomorrow = dateKey(tomorrowDate);
+  demoMeetings = [
+    {
+      id: "demo-meeting-weekly",
+      title: "项目周会",
+      date: today,
+      start_time: "10:00",
+      duration_minutes: 60,
+      location: "会议室 A / 线上",
+      notes: "同步进度、风险与下周计划",
+      repeat: "weekly",
+      repeat_interval: 1,
+      repeat_weekdays: [weekday],
+      repeat_until: null,
+      created_at: stamp,
+      updated_at: stamp,
+    },
+    {
+      id: "demo-meeting-once",
+      title: "需求评审",
+      date: tomorrow,
+      start_time: "14:30",
+      duration_minutes: 90,
+      location: "3F 会议室",
+      notes: "确认本期范围与负责人",
+      repeat: "none",
+      repeat_interval: 1,
+      repeat_weekdays: [],
+      repeat_until: null,
+      created_at: stamp,
+      updated_at: stamp,
+    },
+  ];
+  return demoMeetings;
+}
+
+function demoMeetingFields(input: MeetingInput) {
+  const repeat = input.repeat ?? "none";
+  return {
+    title: input.title.trim(),
+    date: input.date,
+    start_time: input.start_time,
+    duration_minutes: input.duration_minutes,
+    location: (input.location ?? "").trim(),
+    notes: (input.notes ?? "").trim(),
+    repeat,
+    repeat_interval: repeat === "none" ? 1 : (input.repeat_interval ?? 1),
+    repeat_weekdays:
+      repeat === "weekly"
+        ? Array.from(new Set(input.repeat_weekdays ?? [])).sort((a, b) => a - b)
+        : [],
+    repeat_until:
+      repeat !== "none" && input.repeat_until ? input.repeat_until : null,
+  };
+}
+
+function sortDemoMeetings(items: MeetingItem[]): MeetingItem[] {
+  return [...items].sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.start_time.localeCompare(b.start_time) ||
+      a.title.localeCompare(b.title) ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+let demoMeetingSeq = 0;
+
+function demoMeetingFromInput(id: string, input: MeetingInput): MeetingItem {
+  const stamp = new Date().toISOString();
+  return {
+    id,
+    ...demoMeetingFields(input),
+    created_at: stamp,
+    updated_at: stamp,
+  };
+}
+
+export async function listMeetings(): Promise<MeetingItem[]> {
+  if (!desktop)
+    return todosDemoNow()
+      ? sortDemoMeetings(demoMeetingFixtures()).map(cloneMeeting)
+      : [];
+  return invoke<MeetingItem[]>("list_meetings");
+}
+
+export async function createMeeting(input: MeetingInput): Promise<MeetingItem> {
+  if (todosDemoNow()) {
+    demoMeetingSeq += 1;
+    const item = demoMeetingFromInput(
+      "demo-meeting-" + Date.now() + "-" + demoMeetingSeq,
+      input,
+    );
+    demoMeetings = sortDemoMeetings([...demoMeetingFixtures(), item]);
+    return cloneMeeting(item);
+  }
+  if (!desktop) throw new Error("仅桌面端可保存会议");
+  return invoke<MeetingItem>("create_meeting", { input });
+}
+
+export async function updateMeeting(
+  id: string,
+  input: MeetingInput,
+): Promise<MeetingItem> {
+  if (todosDemoNow()) {
+    const items = demoMeetingFixtures();
+    const item = items.find((entry) => entry.id === id);
+    if (!item) throw new Error("会议不存在");
+    Object.assign(item, demoMeetingFields(input), {
+      updated_at: new Date().toISOString(),
+    });
+    demoMeetings = sortDemoMeetings(items);
+    return cloneMeeting(item);
+  }
+  if (!desktop) throw new Error("仅桌面端可保存会议");
+  return invoke<MeetingItem>("update_meeting", { id, input });
+}
+
+export async function deleteMeeting(id: string): Promise<number> {
+  if (todosDemoNow()) {
+    const items = demoMeetingFixtures();
+    const before = items.length;
+    const next = items.filter((item) => item.id !== id);
+    if (next.length === before) throw new Error("会议不存在");
+    demoMeetings = next;
+    return 1;
+  }
+  if (!desktop) throw new Error("仅桌面端可保存会议");
+  return invoke<number>("delete_meeting", { id });
 }

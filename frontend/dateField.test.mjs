@@ -805,6 +805,10 @@ describe("自定义日期选择器", () => {
     expect(source).toContain(
       '<input type="hidden" name={name} value={picked} />',
     );
-    expect(source).toContain("setPicked(viewISO(day))");
+    expect(source).toContain("const next = viewISO(day);");
+    // 点击日历里的日期也是提交，必须回写父组件 draft（否则只改内部显示）。
+    expect(source).toContain("setPicked(next);");
+    expect(source).toContain("setOpen(false);");
+    expect(source).toMatch(/setOpen\(false\);[\s\S]{0,320}?onChange\?\.\(next\);/);
   });
 });
