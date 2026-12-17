@@ -185,6 +185,8 @@ export type MeetingItem = {
   repeat_weekdays: number[];
   /** Inclusive final date of a repeating series, or null. */
   repeat_until: string | null;
+  /** Linked todo ids, stored once on the meeting side. */
+  todo_ids: string[];
   created_at: string;
   updated_at: string;
 };
@@ -200,4 +202,5 @@ export type MeetingInput = {
   repeat_interval?: number;
   repeat_weekdays?: number[];
   repeat_until?: string | null;
+  todo_ids?: string[];
 };

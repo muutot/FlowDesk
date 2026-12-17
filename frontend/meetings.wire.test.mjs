@@ -32,7 +32,7 @@ describe("会议页签与日历视图接线", () => {
     );
     expect(page).toContain('from "./TodoMeetings"');
     expect(page).toContain("service.listMeetings()");
-    expect(page).toContain("<TodoMeetings meetings={meetings} onChanged={reload} />");
+    expect(page).toContain("<TodoMeetings meetings={meetings} todos={items} onChanged={reload} />");
   });
 
   it("会议页是日/周/月日历，右上角提供「增加会议」", () => {
@@ -137,6 +137,25 @@ describe("会议页签与日历视图接线", () => {
     expect(component).toContain("service.deleteMeeting");
   });
 
+  it("会议编辑弹窗按基本信息/关联待办/周期与预览分页签", () => {
+    expect(component).toContain("MEETING_EDITOR_TABS.map");
+    expect(component).toContain('aria-label="会议编辑分组"');
+    expect(component).toContain("role=\"tablist\"");
+    expect(component).toContain("role=\"tab\"");
+    expect(component).toContain("aria-selected={selected}");
+    expect(component).toContain("aria-controls={`${tabBaseId}-${entry.value}-panel`}");
+    expect(component).toContain("onTabKeyDown");
+    expect(component).toContain('{tab === "basic" && (');
+    expect(component).toContain('{tab === "links" && (');
+    expect(component).toContain('{tab === "schedule" && (');
+    expect(component).toContain("role=\"tabpanel\"");
+    expect(component).toContain("基本信息");
+    expect(component).toContain("周期与预览");
+    expect(component).toContain("meetingErrorTab(result.error)");
+    expect(css).toContain(".meeting-editor-tabs {");
+    expect(css).toContain(".meeting-editor-tab-panel {");
+  });
+
   it("会议日期时间精确到分钟，保留待办原有的秒级输入", () => {
     expect(dateTimeFields).toContain("showSeconds = true");
     expect(dateTimeFields).toContain("showSeconds?: boolean;");
@@ -188,6 +207,8 @@ describe("会议持久化与 IPC 接线", () => {
     expect(types).toContain("export type MeetingInput = {");
     expect(types).toContain("repeat_weekdays: number[]");
     expect(types).toContain("repeat_until: string | null");
+    expect(types).toContain("todo_ids: string[]");
+    expect(types).toContain("todo_ids?: string[]");
   });
 
   it("Rust 命令已注册，会议单独存于 meetings.json 且带只读保护", () => {
@@ -202,8 +223,10 @@ describe("会议持久化与 IPC 接线", () => {
     expect(mainRs).toContain("delete_meeting,");
     expect(mainRs).toContain('rt.data_dir.join("meetings.json")');
     expect(mainRs).toContain("MeetingStore::load(meeting_file)");
-    expect(meetingRs).toContain("pub const MEETING_SCHEMA_VERSION: u32 = 1;");
+    expect(meetingRs).toContain("pub const MEETING_SCHEMA_VERSION: u32 = 2;");
     expect(meetingRs).toContain("pub const MAX_MEETINGS: usize = 500;");
+    expect(meetingRs).toContain("pub const MAX_LINKED_TODOS: usize = 50;");
+    expect(meetingRs).toContain("pub todo_ids: Vec<String>");
     expect(meetingRs).toContain("ERR_READ_ONLY");
     expect(meetingRs).toContain("已暂停写入以保护原文件");
     expect(meetingRs).toContain("每周重复至少选择一天");
@@ -222,6 +245,100 @@ describe("会议持久化与 IPC 接线", () => {
     expect(css).toContain(".meeting-weekdays {");
     expect(css).toContain(".meeting-preview {");
     expect(css).toContain(".meeting-delete-confirm {");
+    expect(css).toContain(".meeting-link-card {");
+    expect(css).toContain(".meeting-link-row.selected {");
+    expect(css).toContain(".meeting-editor-tabs {");
+    expect(css).toContain(".meeting-link-dialog {");
+    expect(css).toContain(".meeting-link-row-meta {");
     expect(css).toContain("@media (prefers-reduced-motion: reduce)");
+  });
+
+  it("关联选择弹窗的列表滚动时行高不被压缩，内容不溢出边框", () => {
+    // .meeting-link-list 限高滚动；行默认 flex-shrink:1 且 min-height 只有 42px，
+    // 会被压扁导致标题/标签盖住边框和下一行。行必须保持自身内容高度。
+    const row = css.match(/\.meeting-link-row \{([^}]*)\}/)?.[1] ?? "";
+    expect(row).toContain("flex: 0 0 auto");
+  });
+
+  it("关联选择弹窗的复选框使用玻璃风格自绘样式而非原生控件", () => {
+    const input = css.match(/\.meeting-link-row input \{([^}]*)\}/)?.[1] ?? "";
+    expect(input).toContain("appearance: none");
+    expect(input).toContain("width: 18px");
+    expect(input).toContain("min-height: 18px"); // 覆盖全局 input 的 min-height: 42px
+    expect(input).toContain("border-radius: var(--radius-xs)");
+    expect(css).toContain(".meeting-link-row input:checked {");
+    expect(css).toMatch(
+      /\.meeting-link-row input:checked \{[^}]*background-image:\s*url\("data:image\/svg\+xml/,
+    );
+    expect(css).toMatch(
+      /:root\[data-theme="light"\] \.meeting-link-row input:not\(:checked\)/,
+    );
+  });
+});
+
+describe("待办与会议双向关联", () => {
+  const detail = read("./TodoDetail.tsx");
+
+  it("会议编辑弹窗只列已关联待办，并通过搜索弹窗添加关联", () => {
+    expect(component).toContain("todos: TodoItem[]");
+    expect(component).toContain("todos={todos}");
+    expect(component).toContain('className="meeting-link-card"');
+    expect(component).toContain("关联清单事项");
+    expect(component).toContain("linkedTodos.map(");
+    expect(component).toContain("添加关联");
+    expect(component).toContain('className="meeting-link-overlay"');
+    expect(component).toContain('aria-label="添加关联待办"');
+    expect(component).toContain("todoPickerOpen");
+    expect(component).toContain("linkableTodos");
+    expect(component).toContain("todoSelected");
+    expect(component).toContain('aria-label="搜索关联待办"');
+    expect(component).toContain('aria-label="选择关联待办"');
+    expect(component).toContain("setTodoLink(draft.todo_ids, todoId, linked)");
+    expect(component).toContain("MEETING_TODO_LINKS_MAX");
+    expect(component).toContain("清理 {staleTodoCount} 条失效关联");
+    expect(component).toContain("draftToMeetingInput(draft)");
+    expect(component).toContain("关联 {linkedTodoCount} 条待办");
+  });
+
+  it("待办详情「关联会议」只列已关联会议，并通过搜索弹窗添加关联", () => {
+    expect(page).toContain("<TodoMeetings meetings={meetings} todos={items} onChanged={reload} />");
+    expect(page).toContain("meetings={meetings}");
+    expect(detail).toContain("meetings: MeetingItem[]");
+    expect(detail).toContain('tab === "meetings"');
+    expect(detail).toContain("关联会议");
+    expect(detail).toContain("linkedMeetingsForTodo(meetings, item.id)");
+    expect(detail).toContain("linkedMeetings.map(");
+    expect(detail).toContain("添加关联");
+    expect(detail).toContain('className="meeting-link-overlay"');
+    expect(detail).toContain('role="dialog"');
+    expect(detail).toContain('aria-label="添加关联会议"');
+    expect(detail).toContain('aria-label="搜索会议"');
+    expect(detail).toContain('aria-label="选择关联会议"');
+    expect(detail).toContain("linkableMeetings");
+    expect(detail).toContain("meetingSelected");
+    expect(detail).toContain("setMeetingTodoLink(meeting, item.id, linked)");
+    expect(detail).toContain("setMeetingTodoLink(meeting, item.id, true)");
+    expect(detail).toContain("service.updateMeeting(");
+    expect(detail).toContain("MEETING_TODO_LINKS_MAX");
+    expect(detail).not.toContain("还没有关联会议，勾选下方会议即可关联");
+    expect(css).toContain(".meeting-links-toolbar {");
+    expect(css).toContain(".meeting-linked-list {");
+    expect(css).toContain(".meeting-link-dialog {");
+  });
+
+  it("关联 ID 随会议保存在 todo_ids，旧 v1 会议文件可读取并在写入时升级", () => {
+    expect(meetings).toContain("MEETING_TODO_LINKS_MAX = 50");
+    expect(meetings).toContain("todo_ids: [...(item.todo_ids ?? [])]");
+    expect(meetings).toContain("export function meetingToInput(");
+    expect(meetings).toContain("export function setMeetingTodoLink(");
+    expect(meetings).toContain("export function linkedMeetingsForTodo(");
+    expect(meetings).toContain("todo_ids: todoIds");
+    expect(service).toContain("todo_ids: [...(item.todo_ids ?? [])]");
+    expect(service).toContain("todo_ids: Array.from(");
+    expect(meetingRs).toContain("parsed.version == 1 || parsed.version == MEETING_SCHEMA_VERSION");
+    expect(meetingRs).toContain("pub const MEETING_SCHEMA_VERSION: u32 = 2;");
+    expect(meetingRs).toContain("fn clean_todo_ids(");
+    expect(meetingRs).toContain("MAX_LINKED_TODOS");
+    expect(meetingRs).toContain("fn v1_file_loads_and_is_upgraded_to_v2_on_next_write");
   });
 });

@@ -1,11 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
   ChevronLeft,
   ChevronRight,
   Clock3,
+  ListTodo,
   MapPin,
   Plus,
   Repeat,
@@ -16,7 +17,7 @@ import { DateField } from "./DateField";
 import { DateTimeFields } from "./DateTimeFields";
 import { Note, Panel } from "./components";
 import * as service from "./service";
-import type { MeetingItem, MeetingRepeat } from "./types";
+import type { MeetingItem, MeetingRepeat, TodoItem } from "./types";
 import { dateKey, isValidDateKey } from "./lib";
 import { calendarWeekColumns } from "./todos";
 import {
@@ -28,6 +29,7 @@ import {
   MEETING_REPEAT_OPTIONS,
   MEETING_REPEAT_UNITS,
   MEETING_TITLE_MAX,
+  MEETING_TODO_LINKS_MAX,
   MEETING_WEEKDAYS,
   draftToMeetingInput,
   emptyMeetingDraft,
@@ -45,6 +47,7 @@ import {
   meetingTimeRange,
   meetingToDraft,
   meetingWeekdayLabel,
+  setTodoLink,
   shiftMeetingAnchor,
   upcomingMeetingOccurrences,
   weekdayOfDate,
@@ -58,6 +61,21 @@ const MONTH_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 type MeetingEditorState =
   | { mode: "create"; date: string }
   | { mode: "edit"; meeting: MeetingItem };
+
+type MeetingEditorTab = "basic" | "links" | "schedule";
+
+const MEETING_EDITOR_TABS: { value: MeetingEditorTab; label: string }[] = [
+  { value: "basic", label: "基本信息" },
+  { value: "links", label: "关联待办" },
+  { value: "schedule", label: "周期与预览" },
+];
+
+/** Land on the tab that owns the field reported by draft validation. */
+function meetingErrorTab(message: string): MeetingEditorTab {
+  if (message.includes("关联") || message.includes("待办 ID")) return "links";
+  if (/重复|间隔|每周|结束日期|周期/.test(message)) return "schedule";
+  return "basic";
+}
 
 function KindIcon({ kind }: { kind: "recurring" | "once" }) {
   return kind === "recurring" ? (
@@ -90,10 +108,12 @@ function initialDraft(editor: MeetingEditorState): MeetingDraft {
 
 function MeetingEditor({
   editor,
+  todos,
   onClose,
   onChanged,
 }: {
   editor: MeetingEditorState;
+  todos: TodoItem[];
   onClose: () => void;
   onChanged: () => Promise<void>;
 }) {
@@ -102,8 +122,16 @@ function MeetingEditor({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [todoQuery, setTodoQuery] = useState("");
+  const [tab, setTab] = useState<MeetingEditorTab>("basic");
   const [baseNow] = useState(() => new Date());
+  const [todoPickerOpen, setTodoPickerOpen] = useState(false);
+  const [todoSelected, setTodoSelected] = useState<string[]>([]);
+  const [todoPickerError, setTodoPickerError] = useState("");
   const titleRef = useRef<HTMLInputElement>(null);
+  const todoPickerSearchRef = useRef<HTMLInputElement | null>(null);
+  const tabListRef = useRef<HTMLDivElement>(null);
+  const tabBaseId = useId();
   const editable = service.desktop || service.todosDemo;
 
   // Focus the first field and restore the opener's focus on close.
@@ -116,8 +144,52 @@ function MeetingEditor({
   }, []);
 
   useEffect(() => {
+    if (!todoPickerOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    todoPickerSearchRef.current?.focus();
+    return () => {
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [todoPickerOpen]);
+
+  const onTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = MEETING_EDITOR_TABS.findIndex(
+      (entry) => entry.value === tab,
+    );
+    let nextIndex = currentIndex;
+    if (event.key === "ArrowRight") {
+      nextIndex = (currentIndex + 1) % MEETING_EDITOR_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex =
+        (currentIndex - 1 + MEETING_EDITOR_TABS.length) %
+        MEETING_EDITOR_TABS.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = MEETING_EDITOR_TABS.length - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    setTab(MEETING_EDITOR_TABS[nextIndex].value);
+    tabListRef.current
+      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+      [nextIndex]?.focus();
+  };
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
+      if (todoPickerOpen) {
+        event.preventDefault();
+        if (!busy) {
+          setTodoPickerOpen(false);
+          setTodoQuery("");
+          setTodoSelected([]);
+          setTodoPickerError("");
+        }
+        return;
+      }
       // Let an open date/time picker consume Escape first.
       if (
         document.querySelector(
@@ -130,7 +202,7 @@ function MeetingEditor({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [busy, onClose]);
+  }, [busy, onClose, todoPickerOpen]);
 
   const updateDraft = (patch: Partial<MeetingDraft>) =>
     setDraft((previous) => ({ ...previous, ...patch }));
@@ -190,6 +262,104 @@ function MeetingEditor({
   const kind = meetingKind({ repeat: draft.repeat });
   const kindLabel = meetingKindLabel(kind);
   const repeatUnit = draft.repeat === "none" ? "" : MEETING_REPEAT_UNITS[draft.repeat];
+  const todoById = useMemo(
+    () => new Map(todos.map((todo) => [todo.id, todo])),
+    [todos],
+  );
+  const staleTodoCount = draft.todo_ids.filter((id) => !todoById.has(id)).length;
+  const linkedTodos = useMemo(
+    () =>
+      draft.todo_ids
+        .map((id) => todoById.get(id))
+        .filter((todo): todo is TodoItem => Boolean(todo)),
+    [draft.todo_ids, todoById],
+  );
+  const linkedTodoCount = linkedTodos.length;
+  const linkableTodos = useMemo(
+    () => todos.filter((todo) => !draft.todo_ids.includes(todo.id)),
+    [todos, draft.todo_ids],
+  );
+  const remainingTodoLinks = Math.max(
+    0,
+    MEETING_TODO_LINKS_MAX - draft.todo_ids.length - todoSelected.length,
+  );
+  const todoNeedle = todoQuery.trim().toLowerCase();
+  const visibleTodos = useMemo(() => {
+    if (!todoNeedle) return linkableTodos;
+    return linkableTodos.filter(
+      (todo) =>
+        todo.title.toLowerCase().includes(todoNeedle) ||
+        todo.tags.some((tag) => tag.toLowerCase().includes(todoNeedle)),
+    );
+  }, [linkableTodos, todoNeedle]);
+  const toggleTodoLink = (todoId: string, linked: boolean) => {
+    if (
+      linked &&
+      !draft.todo_ids.includes(todoId) &&
+      draft.todo_ids.length >= MEETING_TODO_LINKS_MAX
+    ) {
+      setError(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+      return;
+    }
+    setError("");
+    updateDraft({ todo_ids: setTodoLink(draft.todo_ids, todoId, linked) });
+  };
+
+  const openTodoPicker = () => {
+    if (
+      busy ||
+      todos.length === 0 ||
+      draft.todo_ids.length >= MEETING_TODO_LINKS_MAX
+    )
+      return;
+    setTodoQuery("");
+    setTodoSelected([]);
+    setTodoPickerError("");
+    setTodoPickerOpen(true);
+  };
+
+  const closeTodoPicker = () => {
+    if (busy) return;
+    setTodoPickerOpen(false);
+    setTodoQuery("");
+    setTodoSelected([]);
+    setTodoPickerError("");
+  };
+
+  const toggleTodoSelection = (todoId: string, selected: boolean) => {
+    if (selected) {
+      if (
+        !todoSelected.includes(todoId) &&
+        draft.todo_ids.length + todoSelected.length >= MEETING_TODO_LINKS_MAX
+      ) {
+        setTodoPickerError(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+        return;
+      }
+      setTodoPickerError("");
+      setTodoSelected((previous) =>
+        previous.includes(todoId) ? previous : [...previous, todoId],
+      );
+      return;
+    }
+    setTodoPickerError("");
+    setTodoSelected((previous) => previous.filter((id) => id !== todoId));
+  };
+
+  const confirmTodoLinks = () => {
+    if (todoSelected.length === 0) return;
+    let nextIds = draft.todo_ids;
+    for (const todoId of todoSelected) {
+      if (nextIds.includes(todoId) || !todoById.has(todoId)) continue;
+      if (nextIds.length >= MEETING_TODO_LINKS_MAX) {
+        setTodoPickerError(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+        return;
+      }
+      nextIds = setTodoLink(nextIds, todoId, true);
+    }
+    updateDraft({ todo_ids: nextIds });
+    setError("");
+    closeTodoPicker();
+  };
 
   const rawDuration = draft.duration_minutes.trim();
   const durationNumber = /^\d+$/.test(rawDuration) ? Number(rawDuration) : NaN;
@@ -209,6 +379,7 @@ function MeetingEditor({
     const result = draftToMeetingInput({
       ...draft,
       title: draft.title.trim() || "预览",
+      todo_ids: [],
     });
     if (!result.ok) return null;
     const input = result.input;
@@ -250,6 +421,7 @@ function MeetingEditor({
     const result = draftToMeetingInput(draft);
     if (!result.ok) {
       setError(result.error);
+      setTab(meetingErrorTab(result.error));
       return;
     }
     setBusy(true);
@@ -336,75 +508,241 @@ function MeetingEditor({
             </div>
           )}
 
-          <label className="todo-field">
-            <span>会议主题</span>
-            <input
-              ref={titleRef}
-              type="text"
-              value={draft.title}
-              maxLength={MEETING_TITLE_MAX}
-              placeholder="例如：产品周会"
-              aria-required="true"
-              onChange={(event) => updateDraft({ title: event.target.value })}
-            />
-          </label>
+          <div
+            ref={tabListRef}
+            className="settings-tabs todo-detail-tabs meeting-editor-tabs"
+            role="tablist"
+            aria-label="会议编辑分组"
+            onKeyDown={onTabKeyDown}
+          >
+            {MEETING_EDITOR_TABS.map((entry) => {
+              const selected = tab === entry.value;
+              return (
+                <button
+                  key={entry.value}
+                  id={`${tabBaseId}-${entry.value}-tab`}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  aria-controls={`${tabBaseId}-${entry.value}-panel`}
+                  tabIndex={selected ? 0 : -1}
+                  className={selected ? "selected" : ""}
+                  onClick={() => setTab(entry.value)}
+                >
+                  {entry.label}
+                  {entry.value === "links" && (
+                    <span className="todo-tab-count">{linkedTodoCount}</span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
 
-          <div className="todo-field">
-            <span>开始时间</span>
-            <div role="group" aria-label="开始日期与时间">
-              <DateTimeFields
-                date={draft.date}
-                time={draft.start_time}
-                showSeconds={false}
-                onChange={changeStart}
-              />
+          {tab === "basic" && (
+            <div
+              id={`${tabBaseId}-basic-panel`}
+              role="tabpanel"
+              aria-labelledby={`${tabBaseId}-basic-tab`}
+              className="meeting-editor-tab-panel"
+            >
+              <label className="todo-field">
+                <span>会议主题</span>
+                <input
+                  ref={titleRef}
+                  type="text"
+                  value={draft.title}
+                  maxLength={MEETING_TITLE_MAX}
+                  placeholder="例如：产品周会"
+                  aria-required="true"
+                  onChange={(event) =>
+                    updateDraft({ title: event.target.value })
+                  }
+                />
+              </label>
+
+              <div className="todo-field">
+                <span>开始时间</span>
+                <div role="group" aria-label="开始日期与时间">
+                  <DateTimeFields
+                    date={draft.date}
+                    time={draft.start_time}
+                    showSeconds={false}
+                    onChange={changeStart}
+                  />
+                </div>
+              </div>
+
+              <div className="todo-field-row">
+                <label className="todo-field">
+                  <span>时长（分钟）</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={draft.duration_minutes}
+                    maxLength={4}
+                    aria-label="会议时长（分钟）"
+                    onChange={(event) =>
+                      updateDraft({
+                        duration_minutes: event.target.value
+                          .replace(/\D/g, "")
+                          .slice(0, 4),
+                      })
+                    }
+                  />
+                  <small className="meeting-field-hint">{timePreview}</small>
+                </label>
+                <label className="todo-field">
+                  <span>地点（可选）</span>
+                  <input
+                    type="text"
+                    value={draft.location}
+                    maxLength={MEETING_LOCATION_MAX}
+                    placeholder="会议室 / 线上链接"
+                    onChange={(event) =>
+                      updateDraft({ location: event.target.value })
+                    }
+                  />
+                </label>
+              </div>
+
+              <label className="todo-field">
+                <span>备注（可选）</span>
+                <textarea
+                  rows={3}
+                  value={draft.notes}
+                  maxLength={MEETING_NOTES_MAX}
+                  placeholder="议程、参会人或其他说明"
+                  onChange={(event) =>
+                    updateDraft({ notes: event.target.value })
+                  }
+                />
+              </label>
             </div>
-          </div>
+          )}
 
-          <div className="todo-field-row">
-            <label className="todo-field">
-              <span>时长（分钟）</span>
-              <input
-                type="text"
-                inputMode="numeric"
-                value={draft.duration_minutes}
-                maxLength={4}
-                aria-label="会议时长（分钟）"
-                onChange={(event) =>
-                  updateDraft({
-                    duration_minutes: event.target.value
-                      .replace(/\D/g, "")
-                      .slice(0, 4),
-                  })
-                }
-              />
-              <small className="meeting-field-hint">{timePreview}</small>
-            </label>
-            <label className="todo-field">
-              <span>地点（可选）</span>
-              <input
-                type="text"
-                value={draft.location}
-                maxLength={MEETING_LOCATION_MAX}
-                placeholder="会议室 / 线上链接"
-                onChange={(event) =>
-                  updateDraft({ location: event.target.value })
-                }
-              />
-            </label>
-          </div>
+          {tab === "links" && (
+            <div
+              id={`${tabBaseId}-links-panel`}
+              role="tabpanel"
+              aria-labelledby={`${tabBaseId}-links-tab`}
+              className="meeting-editor-tab-panel"
+            >
+              <fieldset className="meeting-link-card">
+                <legend>关联待办</legend>
+                <div className="meeting-links-toolbar">
+                  <div className="meeting-link-head">
+                    <span>关联清单事项</span>
+                    <small>
+                      {linkedTodoCount} 项
+                      {staleTodoCount > 0
+                        ? ` · ${staleTodoCount} 条已失效`
+                        : draft.todo_ids.length >= MEETING_TODO_LINKS_MAX
+                          ? " · 已达上限"
+                          : ""}
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="secondary-button meeting-link-add"
+                    disabled={
+                      busy ||
+                      todos.length === 0 ||
+                      draft.todo_ids.length >= MEETING_TODO_LINKS_MAX
+                    }
+                    onClick={openTodoPicker}
+                  >
+                    <Plus size={13} aria-hidden="true" />
+                    添加关联
+                  </button>
+                </div>
+                {todos.length === 0 ? (
+                  <p className="meeting-link-empty">
+                    还没有待办事项，可先到「清单」页签创建后再回来关联。
+                  </p>
+                ) : linkedTodos.length === 0 ? (
+                  <div className="meeting-link-empty-card">
+                    <p className="meeting-link-empty">
+                      还没有关联待办，点击「添加关联」搜索并选择可关联的待办。
+                    </p>
+                  </div>
+                ) : (
+                  <ul className="meeting-linked-list" aria-label="已关联待办">
+                    {linkedTodos.map((todo) => (
+                      <li key={todo.id} className="meeting-linked-item">
+                        <div className="meeting-linked-main">
+                          <span className="meeting-link-row-title">
+                            {todo.title}
+                          </span>
+                          {(todo.done || todo.due_date || todo.parent_id) && (
+                            <span className="meeting-link-row-sub">
+                              {todo.done && (
+                                <span className="meeting-link-meta-tag">
+                                  已完成
+                                </span>
+                              )}
+                              {todo.parent_id && (
+                                <span className="meeting-link-meta-tag">
+                                  子项
+                                </span>
+                              )}
+                              {todo.due_date && (
+                                <span className="meeting-link-meta-text">
+                                  截止 {todo.due_date}
+                                  {todo.due_time
+                                    ? ` ${todo.due_time.slice(0, 5)}`
+                                    : ""}
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className="text-button meeting-unlink-button"
+                          disabled={busy}
+                          aria-label={`取消关联待办：${todo.title}`}
+                          onClick={() => toggleTodoLink(todo.id, false)}
+                        >
+                          <X size={12} aria-hidden="true" />
+                          取消关联
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="meeting-link-foot">
+                  <p className="meeting-field-hint">
+                    只显示已关联的待办；添加或取消关联会先更新当前草稿，保存会议后生效，在待办详情里也能查看关联。
+                  </p>
+                  {staleTodoCount > 0 && (
+                    <button
+                      type="button"
+                      className="text-button"
+                      disabled={busy}
+                      onClick={() => {
+                        setError("");
+                        updateDraft({
+                          todo_ids: draft.todo_ids.filter((id) =>
+                            todoById.has(id),
+                          ),
+                        });
+                      }}
+                    >
+                      清理 {staleTodoCount} 条失效关联
+                    </button>
+                  )}
+                </div>
+              </fieldset>
+            </div>
+          )}
 
-          <label className="todo-field">
-            <span>备注（可选）</span>
-            <textarea
-              rows={3}
-              value={draft.notes}
-              maxLength={MEETING_NOTES_MAX}
-              placeholder="议程、参会人或其他说明"
-              onChange={(event) => updateDraft({ notes: event.target.value })}
-            />
-          </label>
-
+          {tab === "schedule" && (
+            <div
+              id={`${tabBaseId}-schedule-panel`}
+              role="tabpanel"
+              aria-labelledby={`${tabBaseId}-schedule-tab`}
+              className="meeting-editor-tab-panel"
+            >
           <fieldset className={`meeting-repeat-card meeting-kind-${kind}`}>
             <legend>周期设置</legend>
             <div className="meeting-repeat-head">
@@ -574,6 +912,8 @@ function MeetingEditor({
               填写完整的开始时间、时长与重复规则后，将在这里预览接下来的会议日期。
             </p>
           )}
+            </div>
+          )}
 
           {confirmDelete && editing ? (
             <div
@@ -637,6 +977,186 @@ function MeetingEditor({
             </div>
           )}
         </form>
+
+        {todoPickerOpen &&
+          createPortal(
+            <div
+              className="meeting-link-overlay"
+              role="dialog"
+              aria-modal="true"
+              aria-label="添加关联待办"
+              onClick={(event) => {
+                if (event.target === event.currentTarget) closeTodoPicker();
+              }}
+            >
+              <div className="meeting-link-dialog">
+                <div className="meeting-link-dialog-head">
+                  <div>
+                    <span className="eyebrow">LINK TODOS</span>
+                    <h2>添加关联待办</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="关闭添加关联待办"
+                    disabled={busy}
+                    onClick={closeTodoPicker}
+                  >
+                    <X size={15} />
+                  </button>
+                </div>
+
+                {todoPickerError && (
+                  <div className="error-banner" role="alert">
+                    <span>{todoPickerError}</span>
+                    <button
+                      type="button"
+                      onClick={() => setTodoPickerError("")}
+                    >
+                      知道了
+                    </button>
+                  </div>
+                )}
+
+                {todos.length === 0 ? (
+                  <p className="meeting-link-empty">
+                    还没有待办事项，可先到「清单」页签创建后再回来关联。
+                  </p>
+                ) : linkableTodos.length === 0 ? (
+                  <p className="meeting-link-empty">
+                    所有待办都已关联到这场会议。
+                  </p>
+                ) : (
+                  <>
+                    <input
+                      ref={todoPickerSearchRef}
+                      type="search"
+                      className="meeting-link-search"
+                      aria-label="搜索关联待办"
+                      placeholder="搜索待办标题或标签"
+                      value={todoQuery}
+                      onChange={(event) => setTodoQuery(event.target.value)}
+                    />
+                    <div className="meeting-link-picker-meta">
+                      可关联 {linkableTodos.length} 条待办
+                      {todoNeedle ? ` · 匹配 ${visibleTodos.length} 条` : ""}
+                      {todoSelected.length > 0
+                        ? ` · 已选 ${todoSelected.length} 条`
+                        : ""}
+                      {` · 还可关联 ${remainingTodoLinks} 条 · 勾选后点击「关联所选」加入草稿`}
+                    </div>
+                    {visibleTodos.length === 0 ? (
+                      <p className="meeting-link-empty">没有匹配的待办。</p>
+                    ) : (
+                      <div
+                        className="meeting-link-list"
+                        role="group"
+                        aria-label="选择关联待办"
+                      >
+                        {visibleTodos.map((todo) => {
+                          const selected = todoSelected.includes(todo.id);
+                          const atLimit =
+                            !selected &&
+                            draft.todo_ids.length + todoSelected.length >=
+                              MEETING_TODO_LINKS_MAX;
+                          return (
+                            <label
+                              key={todo.id}
+                              className={
+                                "meeting-link-row" +
+                                (selected ? " selected" : "") +
+                                (todo.done ? " done" : "") +
+                                (atLimit ? " disabled" : "")
+                              }
+                            >
+                              <input
+                                type="checkbox"
+                                checked={selected}
+                                disabled={busy || atLimit}
+                                aria-label={`${selected ? "取消选择待办" : "选择待办"}：${todo.title}`}
+                                onChange={(event) =>
+                                  toggleTodoSelection(
+                                    todo.id,
+                                    event.target.checked,
+                                  )
+                                }
+                              />
+                              <span className="meeting-link-row-main">
+                                <span className="meeting-link-row-title">
+                                  {todo.title}
+                                </span>
+                                {(todo.done ||
+                                  todo.due_date ||
+                                  todo.parent_id ||
+                                  todo.tags.length > 0) && (
+                                  <span className="meeting-link-row-sub">
+                                    {todo.done && (
+                                      <span className="meeting-link-meta-tag">
+                                        已完成
+                                      </span>
+                                    )}
+                                    {todo.parent_id && (
+                                      <span className="meeting-link-meta-tag">
+                                        子项
+                                      </span>
+                                    )}
+                                    {todo.tags.map((tag) => (
+                                      <span
+                                        key={tag}
+                                        className="meeting-link-meta-tag"
+                                      >
+                                        #{tag}
+                                      </span>
+                                    ))}
+                                    {todo.due_date && (
+                                      <span className="meeting-link-meta-text">
+                                        截止 {todo.due_date}
+                                        {todo.due_time
+                                          ? ` ${todo.due_time.slice(0, 5)}`
+                                          : ""}
+                                      </span>
+                                    )}
+                                  </span>
+                                )}
+                                {atLimit && (
+                                  <span className="meeting-link-row-note">
+                                    已达 {MEETING_TODO_LINKS_MAX} 条待办关联上限
+                                  </span>
+                                )}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                )}
+
+                <div className="meeting-link-dialog-actions">
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    disabled={busy}
+                    onClick={closeTodoPicker}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    disabled={busy || todoSelected.length === 0}
+                    onClick={confirmTodoLinks}
+                  >
+                    <Check size={14} aria-hidden="true" />
+                    {todoSelected.length > 0
+                      ? `关联所选 (${todoSelected.length})`
+                      : "关联所选"}
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )}
       </div>
     </div>
   );
@@ -649,9 +1169,11 @@ function MeetingEditor({
  */
 export default function TodoMeetings({
   meetings,
+  todos,
   onChanged,
 }: {
   meetings: MeetingItem[];
+  todos: TodoItem[];
   onChanged: () => Promise<void>;
 }) {
   const [now, setNow] = useState(() => new Date());
@@ -707,6 +1229,7 @@ export default function TodoMeetings({
   };
 
   const entriesFor = (day: string) => buckets.get(day) ?? [];
+  const todoIds = useMemo(() => new Set(todos.map((todo) => todo.id)), [todos]);
 
   const eventChip = (entry: MeetingCalendarEntry) => {
     const kind = meetingKind(entry.meeting);
@@ -736,6 +1259,9 @@ export default function TodoMeetings({
 
   const dayCard = (entry: MeetingCalendarEntry) => {
     const kind = meetingKind(entry.meeting);
+    const linkedTodoCount = (entry.meeting.todo_ids ?? []).filter((id) =>
+      todoIds.has(id),
+    ).length;
     return (
       <button
         key={entry.meeting.id}
@@ -777,6 +1303,12 @@ export default function TodoMeetings({
             <span className="meeting-day-meta">
               <MapPin size={12} aria-hidden="true" />
               {entry.meeting.location}
+            </span>
+          )}
+          {linkedTodoCount > 0 && (
+            <span className="meeting-day-meta">
+              <ListTodo size={12} aria-hidden="true" />
+              关联 {linkedTodoCount} 条待办
             </span>
           )}
           {entry.meeting.notes && (
@@ -999,7 +1531,7 @@ export default function TodoMeetings({
       )}
 
       <Note>
-        点击会议可打开编辑弹窗；周期会议用蓝色、一次性会议用金色区分。会议只保存在本机{" "}
+        点击会议可打开编辑弹窗；周期会议用蓝色、一次性会议用金色区分。弹窗里可以关联清单待办，待办详情也能查看和调整关联。会议只保存在本机{" "}
         <code>meetings.json</code>
         ，不进入键鼠统计与备份文件；周期会议按整个系列保存，修改或删除会作用于全部日程。
       </Note>
@@ -1013,6 +1545,7 @@ export default function TodoMeetings({
                 : `create-${editor.date}`
             }
             editor={editor}
+            todos={todos}
             onClose={() => setEditor(null)}
             onChanged={onChanged}
           />,

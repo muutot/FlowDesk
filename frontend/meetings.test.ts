@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  MEETING_TODO_LINKS_MAX,
   draftToMeetingInput,
   emptyMeetingDraft,
   firstMeetingOccurrences,
   firstOccurrenceDate,
   formatMeetingDateLabel,
   formatMeetingShortDate,
+  linkedMeetingsForTodo,
   meetingCalendarTitle,
   meetingCalendarWindow,
   meetingDurationLabel,
@@ -18,9 +20,12 @@ import {
   meetingRepeatLabel,
   meetingTimeRange,
   meetingToDraft,
+  meetingToInput,
   meetingWeekdayLabel,
   organizeMeetings,
   scheduleMeeting,
+  setMeetingTodoLink,
+  setTodoLink,
   shiftMeetingAnchor,
   upcomingMeetingOccurrences,
   weekdayOfDate,
@@ -41,6 +46,7 @@ function meeting(overrides: Partial<MeetingItem> = {}): MeetingItem {
     repeat_interval: 1,
     repeat_weekdays: [],
     repeat_until: null,
+    todo_ids: [],
     created_at: "2026-12-01T00:00:00Z",
     updated_at: "2026-12-01T00:00:00Z",
     ...overrides,
@@ -59,6 +65,7 @@ function draft(overrides: Partial<MeetingDraft> = {}): MeetingDraft {
     repeat_interval: "1",
     repeat_weekdays: [],
     repeat_until: "",
+    todo_ids: [],
     ...overrides,
   };
 }
@@ -80,6 +87,7 @@ describe("会议表单校验与规范化", () => {
     expect(result.repeat_interval).toBe("1");
     expect(result.repeat_weekdays).toEqual([4]);
     expect(result.repeat_until).toBe("");
+    expect(result.todo_ids).toEqual([]);
   });
 
   it("裁剪字符串并规范化非周期会议", () => {
@@ -107,6 +115,7 @@ describe("会议表单校验与规范化", () => {
         repeat_interval: 1,
         repeat_weekdays: [],
         repeat_until: null,
+        todo_ids: [],
       },
     });
   });
@@ -240,6 +249,7 @@ describe("会议表单校验与规范化", () => {
       repeat_interval: 2,
       repeat_weekdays: [1, 4],
       repeat_until: "2027-01-31",
+      todo_ids: ["t1", "t2"],
     });
     expect(meetingToDraft(item)).toEqual({
       title: "评审",
@@ -252,7 +262,107 @@ describe("会议表单校验与规范化", () => {
       repeat_interval: "2",
       repeat_weekdays: [1, 4],
       repeat_until: "2027-01-31",
+      todo_ids: ["t1", "t2"],
     });
+    const input = draftToMeetingInput(draft({ todo_ids: ["t1", "t2"] }));
+    expect(input.ok).toBe(true);
+    if (input.ok) expect(input.input.todo_ids).toEqual(["t1", "t2"]);
+  });
+
+  it("校验并清理关联待办 ID，限制最多 50 条", () => {
+    const cleaned = draftToMeetingInput(
+      draft({ todo_ids: [" t1 ", "t2", "t1", "t2"] }),
+    );
+    expect(cleaned.ok).toBe(true);
+    if (cleaned.ok) expect(cleaned.input.todo_ids).toEqual(["t1", "t2"]);
+
+    expect(draftToMeetingInput(draft({ todo_ids: [" "] }))).toEqual({
+      ok: false,
+      error: "待办 ID 不能为空且最多 128 个字符",
+    });
+    expect(draftToMeetingInput(draft({ todo_ids: ["t".repeat(129)] }))).toEqual(
+      { ok: false, error: "待办 ID 不能为空且最多 128 个字符" },
+    );
+    const tooMany = Array.from(
+      { length: MEETING_TODO_LINKS_MAX + 1 },
+      (_, index) => `t${index}`,
+    );
+    expect(draftToMeetingInput(draft({ todo_ids: tooMany }))).toEqual({
+      ok: false,
+      error: "单个会议最多关联 50 条待办",
+    });
+    // Duplicates do not count toward the 50-link cap.
+    const atCap = Array.from(
+      { length: MEETING_TODO_LINKS_MAX },
+      (_, index) => `t${index}`,
+    );
+    const atCapResult = draftToMeetingInput(
+      draft({ todo_ids: [...atCap, ...atCap] }),
+    );
+    expect(atCapResult.ok).toBe(true);
+    if (atCapResult.ok) expect(atCapResult.input.todo_ids).toHaveLength(50);
+  });
+});
+
+describe("待办与会议双向关联", () => {
+  it("meetingToInput 保留全部字段并复制数组", () => {
+    const item = meeting({
+      title: "评审",
+      location: "3F",
+      notes: "备注",
+      repeat: "weekly",
+      repeat_interval: 2,
+      repeat_weekdays: [1, 4],
+      repeat_until: "2027-01-31",
+      todo_ids: ["t1", "t2"],
+    });
+    const input = meetingToInput(item);
+    expect(input).toEqual({
+      title: "评审",
+      date: "2026-12-17",
+      start_time: "10:00",
+      duration_minutes: 60,
+      location: "3F",
+      notes: "备注",
+      repeat: "weekly",
+      repeat_interval: 2,
+      repeat_weekdays: [1, 4],
+      repeat_until: "2027-01-31",
+      todo_ids: ["t1", "t2"],
+    });
+    input.repeat_weekdays?.push(6);
+    input.todo_ids?.push("t3");
+    expect(item.repeat_weekdays).toEqual([1, 4]);
+    expect(item.todo_ids).toEqual(["t1", "t2"]);
+  });
+
+  it("setTodoLink / setMeetingTodoLink 增加或移除关联且不重复", () => {
+    expect(setTodoLink(["t1"], "t2", true)).toEqual(["t1", "t2"]);
+    expect(setTodoLink(["t1", "t2"], "t1", true)).toEqual(["t2", "t1"]);
+    expect(setTodoLink(["t1", "t2"], "t1", false)).toEqual(["t2"]);
+    expect(setTodoLink(["t2"], "t1", false)).toEqual(["t2"]);
+
+    const item = meeting({ id: "m1", todo_ids: ["t1"] });
+    expect(setMeetingTodoLink(item, "t2", true).todo_ids).toEqual(["t1", "t2"]);
+    const unlinked = setMeetingTodoLink(item, "t1", false);
+    expect(unlinked.todo_ids).toEqual([]);
+    expect(unlinked.title).toBe(item.title);
+    expect(unlinked.date).toBe(item.date);
+  });
+
+  it("linkedMeetingsForTodo 从会议列表反向推导且兼容缺失字段", () => {
+    const a = meeting({ id: "a", todo_ids: ["t1"] });
+    const b = meeting({ id: "b", todo_ids: ["t2", "t1"] });
+    const c = meeting({ id: "c", todo_ids: [] });
+    expect(linkedMeetingsForTodo([a, b, c], "t1").map((m) => m.id)).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(linkedMeetingsForTodo([a, b, c], "missing")).toEqual([]);
+    const legacy = meeting({ id: "legacy" });
+    delete (legacy as Partial<MeetingItem>).todo_ids;
+    expect(linkedMeetingsForTodo([legacy], "t1")).toEqual([]);
+    expect(setMeetingTodoLink(legacy, "t1", true).todo_ids).toEqual(["t1"]);
   });
 });
 

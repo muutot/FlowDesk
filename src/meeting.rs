@@ -6,6 +6,10 @@
 //! repeat settings. Editing a repeating meeting therefore updates the whole
 //! series.
 //!
+//! A meeting may also keep the ids of linked todo items in `todo_ids`; the todo
+//! side derives its linked meetings from this single source of truth, so the
+//! todo file layout stays untouched.
+//!
 //! The file uses the same safety rules as `todos.json`: atomic temp-file
 //! replacement, quarantine of corrupt content, and a read-only mode when a file
 //! cannot be safely read (for example, one written by a newer build).
@@ -19,8 +23,9 @@ use chrono::{Datelike, Duration, Local, NaiveDate};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-/// Schema version this build writes and the only version it reads.
-pub const MEETING_SCHEMA_VERSION: u32 = 1;
+/// Schema version this build writes. Version 1 files are still read (they have
+/// no `todo_ids` yet) and are upgraded the next time the file is written.
+pub const MEETING_SCHEMA_VERSION: u32 = 2;
 /// Hard cap on stored meeting series so a full-file rewrite stays bounded.
 pub const MAX_MEETINGS: usize = 500;
 pub const MAX_TITLE_CHARS: usize = 200;
@@ -28,6 +33,9 @@ pub const MAX_LOCATION_CHARS: usize = 200;
 pub const MAX_NOTES_CHARS: usize = 2000;
 pub const MAX_DURATION_MINUTES: u32 = 1440;
 pub const MAX_INTERVAL: u32 = 99;
+/// Hard caps on linked todo ids so one meeting row cannot grow without bound.
+pub const MAX_LINKED_TODOS: usize = 50;
+pub const MAX_TODO_ID_CHARS: usize = 128;
 
 const ERR_EMPTY_TITLE: &str = "会议主题不能为空";
 const ERR_TITLE_TOO_LONG: &str = "会议主题最多 200 个字符";
@@ -45,6 +53,8 @@ const ERR_BAD_WEEKDAY: &str = "每周重复日期必须是周一到周日";
 const ERR_BAD_UNTIL: &str = "结束日期格式应为 YYYY-MM-DD";
 const ERR_UNTIL_BEFORE_START: &str = "结束日期不能早于会议日期";
 const ERR_EMPTY_SERIES: &str = "结束日期前没有符合条件的会议日期";
+const ERR_TOO_MANY_TODO_LINKS: &str = "单个会议最多关联 50 条待办";
+const ERR_BAD_TODO_ID: &str = "待办 ID 不能为空且最多 128 个字符";
 const ERR_READ_ONLY: &str = "会议文件无法安全读取（可能是较新版本或已损坏），已暂停写入以保护原文件；请修复或移走 meetings.json 后重启";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +83,10 @@ pub struct MeetingItem {
     /// Inclusive last possible date for a repeating series.
     #[serde(default)]
     pub repeat_until: Option<String>,
+    /// Linked todo ids, trimmed and deduplicated. `#[serde(default)]` also lets
+    /// v1 files (which lack the field) load unchanged.
+    #[serde(default)]
+    pub todo_ids: Vec<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -105,6 +119,9 @@ pub struct MeetingInput {
     pub repeat_weekdays: Option<Vec<u8>>,
     #[serde(default)]
     pub repeat_until: Option<String>,
+    /// Complete desired linked todo ids; omitted means no links.
+    #[serde(default)]
+    pub todo_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -138,6 +155,7 @@ struct CleanMeeting {
     repeat_interval: u32,
     repeat_weekdays: Vec<u8>,
     repeat_until: Option<String>,
+    todo_ids: Vec<String>,
 }
 
 /// Persisted meeting schedule. All mutations happen under one mutex, and every
@@ -161,7 +179,9 @@ impl MeetingStore {
     pub fn load(file: PathBuf) -> Self {
         let (items, read_only) = match fs::read_to_string(&file) {
             Ok(text) => match serde_json::from_str::<MeetingFileIn>(&text) {
-                Ok(parsed) if parsed.version == MEETING_SCHEMA_VERSION => {
+                // v1 predates `todo_ids`; serde fills an empty list and the next
+                // write promotes the file to the current schema.
+                Ok(parsed) if parsed.version == 1 || parsed.version == MEETING_SCHEMA_VERSION => {
                     match normalize_stored_items(&parsed.items) {
                         Ok(normalized) => (normalized, false),
                         Err(error) => {
@@ -242,6 +262,7 @@ impl MeetingStore {
             repeat_interval: clean.repeat_interval,
             repeat_weekdays: clean.repeat_weekdays,
             repeat_until: clean.repeat_until,
+            todo_ids: clean.todo_ids,
             created_at: stamp.clone(),
             updated_at: stamp,
         };
@@ -276,6 +297,7 @@ impl MeetingStore {
             repeat_interval: clean.repeat_interval,
             repeat_weekdays: clean.repeat_weekdays,
             repeat_until: clean.repeat_until,
+            todo_ids: clean.todo_ids,
             created_at: next[index].created_at.clone(),
             updated_at: Local::now().to_rfc3339(),
         };
@@ -334,6 +356,7 @@ fn clean_input(input: MeetingInput) -> Result<CleanMeeting, String> {
         input.repeat_interval.unwrap_or(1),
         input.repeat_weekdays.as_deref().unwrap_or(&[]),
         input.repeat_until.as_deref(),
+        input.todo_ids.as_deref().unwrap_or(&[]),
     )
 }
 
@@ -349,12 +372,25 @@ fn clean_fields(
     repeat_interval: u32,
     repeat_weekdays: &[u8],
     repeat_until: Option<&str>,
+    todo_ids: &[String],
 ) -> Result<CleanMeeting, String> {
-    let title = clean_text(title, true, MAX_TITLE_CHARS, ERR_EMPTY_TITLE, ERR_TITLE_TOO_LONG)?;
+    let title = clean_text(
+        title,
+        true,
+        MAX_TITLE_CHARS,
+        ERR_EMPTY_TITLE,
+        ERR_TITLE_TOO_LONG,
+    )?;
     let date = clean_date(date, ERR_BAD_DATE)?;
     let start_time = clean_start_time(start_time)?;
     check_duration(duration_minutes)?;
-    let location = clean_text(location, false, MAX_LOCATION_CHARS, "", ERR_LOCATION_TOO_LONG)?;
+    let location = clean_text(
+        location,
+        false,
+        MAX_LOCATION_CHARS,
+        "",
+        ERR_LOCATION_TOO_LONG,
+    )?;
     let notes = clean_text(notes, false, MAX_NOTES_CHARS, "", ERR_NOTES_TOO_LONG)?;
     let repeat = match repeat.trim() {
         "" | "none" => "none",
@@ -386,7 +422,10 @@ fn clean_fields(
             weekdays.sort_unstable();
             weekdays.dedup();
         }
-        if let Some(raw) = repeat_until.map(str::trim).filter(|value| !value.is_empty()) {
+        if let Some(raw) = repeat_until
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
             let end = clean_date(raw, ERR_BAD_UNTIL)?;
             if end < date {
                 return Err(ERR_UNTIL_BEFORE_START.to_string());
@@ -401,6 +440,7 @@ fn clean_fields(
             until = Some(end);
         }
     }
+    let todo_ids = clean_todo_ids(todo_ids)?;
 
     Ok(CleanMeeting {
         title,
@@ -413,7 +453,27 @@ fn clean_fields(
         repeat_interval,
         repeat_weekdays: weekdays,
         repeat_until: until,
+        todo_ids,
     })
+}
+
+/// Trim, validate and deduplicate linked todo ids while preserving order.
+fn clean_todo_ids(ids: &[String]) -> Result<Vec<String>, String> {
+    let mut seen = HashSet::new();
+    let mut cleaned = Vec::new();
+    for raw in ids {
+        let id = raw.trim();
+        if id.is_empty() || id.chars().count() > MAX_TODO_ID_CHARS {
+            return Err(ERR_BAD_TODO_ID.to_string());
+        }
+        if seen.insert(id.to_string()) {
+            cleaned.push(id.to_string());
+        }
+    }
+    if cleaned.len() > MAX_LINKED_TODOS {
+        return Err(ERR_TOO_MANY_TODO_LINKS.to_string());
+    }
+    Ok(cleaned)
 }
 
 fn clean_text(
@@ -462,9 +522,10 @@ fn clean_start_time(value: &str) -> Result<String, String> {
     let bytes = trimmed.as_bytes();
     let digits = bytes.len() == 5
         && bytes[2] == b':'
-        && bytes.iter().enumerate().all(|(index, byte)| {
-            index == 2 || byte.is_ascii_digit()
-        });
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 2 || byte.is_ascii_digit());
     if !digits {
         return Err(ERR_BAD_TIME.to_string());
     }
@@ -502,11 +563,9 @@ fn first_occurrence(
                     return Some(candidate);
                 }
             }
-            weekdays
-                .first()
-                .and_then(|day| monday.checked_add_signed(Duration::days(
-                    (interval as i64) * 7 + (*day as i64 - 1),
-                )))
+            weekdays.first().and_then(|day| {
+                monday.checked_add_signed(Duration::days((interval as i64) * 7 + (*day as i64 - 1)))
+            })
         }
         _ => None,
     }
@@ -538,6 +597,7 @@ fn normalize_stored_items(items: &[MeetingItem]) -> Result<Vec<MeetingItem>, Str
             item.repeat_interval,
             &item.repeat_weekdays,
             item.repeat_until.as_deref(),
+            &item.todo_ids,
         )?;
         normalized.push(MeetingItem {
             id: item.id.clone(),
@@ -551,6 +611,7 @@ fn normalize_stored_items(items: &[MeetingItem]) -> Result<Vec<MeetingItem>, Str
             repeat_interval: clean.repeat_interval,
             repeat_weekdays: clean.repeat_weekdays,
             repeat_until: clean.repeat_until,
+            todo_ids: clean.todo_ids,
             created_at: item.created_at.clone(),
             updated_at: item.updated_at.clone(),
         });
@@ -662,7 +723,7 @@ mod tests {
         assert_eq!(item.repeat_interval, 1);
         assert!(item.id.starts_with('m'));
         let text = fs::read_to_string(dir.file()).unwrap();
-        assert!(text.contains("\"version\": 1"));
+        assert!(text.contains("\"version\": 2"));
         assert_eq!(s.list(), vec![item.clone()]);
         drop(s);
         let reloaded = store(&dir);
@@ -781,6 +842,121 @@ mod tests {
     }
 
     #[test]
+    fn linked_todos_are_cleaned_persisted_and_validated() {
+        let dir = TempDir::new("todo-links");
+        let s = store(&dir);
+
+        let mut with_links = input("带待办");
+        with_links.todo_ids = Some(vec![" t1 ".into(), "t2".into(), "t1".into(), "  ".into()]);
+        assert_eq!(s.create(with_links).unwrap_err(), ERR_BAD_TODO_ID);
+
+        let mut with_links = input("带待办");
+        with_links.todo_ids = Some(vec![" t1 ".into(), "t2".into(), "t1".into()]);
+        let created = s.create(with_links).unwrap();
+        assert_eq!(created.todo_ids, vec!["t1", "t2"]);
+        let text = fs::read_to_string(dir.file()).unwrap();
+        assert!(text.contains("\"todo_ids\""));
+        assert_eq!(store(&dir).list(), vec![created.clone()]);
+
+        let mut cleared = input("带待办");
+        cleared.todo_ids = Some(Vec::new());
+        let updated = s.update(&created.id, cleared).unwrap();
+        assert!(updated.todo_ids.is_empty());
+
+        let mut restored = input("带待办");
+        restored.todo_ids = Some(vec!["t3".into()]);
+        let updated = s.update(&created.id, restored).unwrap();
+        assert_eq!(updated.todo_ids, vec!["t3"]);
+        assert_eq!(store(&dir).list(), vec![updated]);
+
+        let mut too_many = input("太多");
+        too_many.todo_ids = Some((0..=MAX_LINKED_TODOS).map(|i| format!("t{i}")).collect());
+        assert_eq!(s.create(too_many).unwrap_err(), ERR_TOO_MANY_TODO_LINKS);
+
+        let mut too_long = input("太长");
+        too_long.todo_ids = Some(vec!["t".repeat(MAX_TODO_ID_CHARS + 1)]);
+        assert_eq!(s.create(too_long).unwrap_err(), ERR_BAD_TODO_ID);
+
+        // Duplicate ids within the input still count once after deduplication.
+        let mut duplicates = input("重复");
+        duplicates.todo_ids = Some(
+            (0..MAX_LINKED_TODOS)
+                .map(|i| format!("t{i}"))
+                .chain(std::iter::once("t0".into()))
+                .collect(),
+        );
+        assert!(s.create(duplicates).is_ok());
+    }
+
+    #[test]
+    fn v1_file_loads_and_is_upgraded_to_v2_on_next_write() {
+        let dir = TempDir::new("v1-migrate");
+        let original = r#"{"version":1,"items":[{"id":"m1","title":"旧会议","date":"2026-12-17","start_time":"10:00","duration_minutes":60,"created_at":"x","updated_at":"x"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+
+        let s = store(&dir);
+        let items = s.list();
+        assert_eq!(items.len(), 1);
+        assert!(items[0].todo_ids.is_empty());
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
+
+        let mut replacement = input("升级后");
+        replacement.todo_ids = Some(vec!["t1".into()]);
+        let updated = s.update("m1", replacement).unwrap();
+        assert_eq!(updated.todo_ids, vec!["t1"]);
+        let text = fs::read_to_string(dir.file()).unwrap();
+        assert!(text.contains("\"version\": 2"));
+        assert_eq!(store(&dir).list(), vec![updated]);
+    }
+
+    #[test]
+    fn stored_todo_links_are_normalized_on_load() {
+        let dir = TempDir::new("normalize-links");
+        let raw = serde_json::json!({
+            "version": 2,
+            "items": [{
+                "id": "m1",
+                "title": "会议",
+                "date": "2026-12-17",
+                "start_time": "10:00",
+                "duration_minutes": 60,
+                "todo_ids": [" t1 ", "t2", "t1"],
+                "created_at": "x",
+                "updated_at": "x"
+            }]
+        })
+        .to_string();
+        fs::write(dir.file(), &raw).unwrap();
+        let s = store(&dir);
+        assert_eq!(s.list()[0].todo_ids, vec!["t1", "t2"]);
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), raw);
+        // An invalid stored link quarantines the file rather than silently
+        // dropping the link on load.
+        let bad_dir = TempDir::new("normalize-links-bad");
+        let bad = serde_json::json!({
+            "version": 2,
+            "items": [{
+                "id": "m1",
+                "title": "会议",
+                "date": "2026-12-17",
+                "start_time": "10:00",
+                "duration_minutes": 60,
+                "todo_ids": [""],
+                "created_at": "x",
+                "updated_at": "x"
+            }]
+        })
+        .to_string();
+        fs::write(bad_dir.file(), &bad).unwrap();
+        let bad_store = store(&bad_dir);
+        assert!(bad_store.list().is_empty());
+        assert_eq!(
+            fs::read_to_string(bad_dir.0.join("meetings.json.bad")).unwrap(),
+            bad
+        );
+    }
+
+    #[test]
     fn update_preserves_identity_and_creation_time() {
         let dir = TempDir::new("update");
         let s = store(&dir);
@@ -830,7 +1006,10 @@ mod tests {
         let first = s.create(input("同日早于十点")).unwrap();
         let listed = s.list();
         assert_eq!(
-            listed.iter().map(|item| item.id.clone()).collect::<Vec<_>>(),
+            listed
+                .iter()
+                .map(|item| item.id.clone())
+                .collect::<Vec<_>>(),
             vec![first.id.clone(), third.id.clone(), second.id.clone()]
         );
         let text = fs::read_to_string(dir.file()).unwrap();
@@ -853,6 +1032,7 @@ mod tests {
                 repeat_interval: 1,
                 repeat_weekdays: Vec::new(),
                 repeat_until: None,
+                todo_ids: Vec::new(),
                 created_at: "2026-12-17T09:00:00+08:00".into(),
                 updated_at: "2026-12-17T09:00:00+08:00".into(),
             })
@@ -870,16 +1050,19 @@ mod tests {
         let s = store(&dir);
         assert_eq!(s.list().len(), MAX_MEETINGS);
         assert_eq!(s.create(input("溢出")).unwrap_err(), ERR_FULL);
-        assert_eq!(serde_json::from_str::<MeetingFileIn>(&fs::read_to_string(dir.file()).unwrap()).unwrap().items.len(), MAX_MEETINGS);
+        assert_eq!(
+            serde_json::from_str::<MeetingFileIn>(&fs::read_to_string(dir.file()).unwrap())
+                .unwrap()
+                .items
+                .len(),
+            MAX_MEETINGS
+        );
     }
 
     #[test]
     fn newer_schema_is_read_only_and_untouched() {
         let dir = TempDir::new("newer");
-        let original = format!(
-            r#"{{"version":{},"items":[]}}"#,
-            MEETING_SCHEMA_VERSION + 1
-        );
+        let original = format!(r#"{{"version":{},"items":[]}}"#, MEETING_SCHEMA_VERSION + 1);
         fs::write(dir.file(), &original).unwrap();
         let s = store(&dir);
         assert!(s.list().is_empty());
@@ -978,8 +1161,10 @@ mod tests {
         assert_eq!(items[0].repeat_interval, 1);
         assert!(items[0].repeat_weekdays.is_empty());
         assert_eq!(items[0].repeat_until, None);
+        assert!(items[0].todo_ids.is_empty());
         assert_eq!(items[1].repeat_weekdays, vec![1, 5]);
         assert_eq!(items[1].repeat_until, None);
+        assert!(items[1].todo_ids.is_empty());
         // Loading normalizes the in-memory copy only; the file is untouched.
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), raw);
         assert_eq!(s.update("m2", input("改名")).unwrap().id, "m2");

@@ -199,9 +199,9 @@ export default function TodoPage() {
   const [sortBy, setSortBy] = useState<"smart" | "date" | "priority" | "title">(
     "smart",
   );
-  const [detailTab, setDetailTab] = useState<"detail" | "subs" | "progress">(
-    "detail",
-  );
+  const [detailTab, setDetailTab] = useState<
+    "detail" | "subs" | "progress" | "meetings"
+  >("detail");
   const [childView, setChildView] = useState(() =>
     service.todosDemo
       ? { mode: "collapsed" as const }
@@ -380,7 +380,7 @@ export default function TodoPage() {
 
   const openDetail = (
     id: string,
-    tab: "detail" | "subs" | "progress" = "detail",
+    tab: "detail" | "subs" | "progress" | "meetings" = "detail",
   ) => {
     setDetailTab(tab);
     setDetailId(id);
@@ -1061,7 +1061,7 @@ export default function TodoPage() {
       ) : tab === "quadrants" ? (
         <TodoQuadrants items={items} onOpen={(item) => openDetail(item.id)} />
       ) : tab === "meetings" ? (
-        <TodoMeetings meetings={meetings} onChanged={reload} />
+        <TodoMeetings meetings={meetings} todos={items} onChanged={reload} />
       ) : (
         <Panel
           className="todo-list-tab"
@@ -1759,6 +1759,7 @@ export default function TodoPage() {
                 key={detail.id}
                 item={detail}
                 items={items}
+                meetings={meetings}
                 initialTab={detailTab}
                 onDelete={deleteItem}
                 parent={

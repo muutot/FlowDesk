@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   CalendarCheck,
   CalendarX2,
@@ -17,7 +18,15 @@ import { DateTimeFields } from "./DateTimeFields";
 import { DropdownSelect } from "./components";
 import { PriorityPicker } from "./PriorityPicker";
 import * as service from "./service";
-import type { TodoItem, TodoPatch } from "./types";
+import type { MeetingItem, TodoItem, TodoPatch } from "./types";
+import {
+  MEETING_TODO_LINKS_MAX,
+  linkedMeetingsForTodo,
+  meetingKind,
+  meetingKindLabel,
+  meetingTimeRange,
+  setMeetingTodoLink,
+} from "./meetings";
 import {
   TODO_DEPTH_ERROR,
   TODO_MAX_DEPTH,
@@ -53,6 +62,7 @@ import {
 export default function TodoDetail({
   item,
   items,
+  meetings,
   parent,
   children,
   onClose,
@@ -68,6 +78,8 @@ export default function TodoDetail({
   item: TodoItem;
   /** The whole list, so the subs tab can rebuild every nested level. */
   items: TodoItem[];
+  /** Meetings that this todo can link to; links are stored on the meeting. */
+  meetings: MeetingItem[];
   /** The parent when this item is a sub-task; null for a top-level todo. */
   parent: TodoItem | null;
   children: TodoItem[];
@@ -83,7 +95,7 @@ export default function TodoDetail({
   canNavigatePrev: boolean;
   canNavigateNext: boolean;
   /** Where to land when opened from a row shortcut (e.g. "N 条进展"). */
-  initialTab?: "detail" | "subs" | "progress";
+  initialTab?: "detail" | "subs" | "progress" | "meetings";
   onChanged: () => Promise<void>;
 }) {
   const [draft, setDraft] = useState({
@@ -107,8 +119,13 @@ export default function TodoDetail({
   // The panel used to be one long column: fields, actions, sub-items, progress.
   // Splitting it into tabs keeps the editable fields reachable without scrolling
   // past two lists, which is the shape the rest of the app uses for dense pages.
-  const [tab, setTab] = useState<"detail" | "subs" | "progress">(initialTab);
+  const [tab, setTab] = useState<"detail" | "subs" | "progress" | "meetings">(initialTab);
   const [dateResetKey, setDateResetKey] = useState(0);
+  const [meetingQuery, setMeetingQuery] = useState("");
+  const [meetingPickerOpen, setMeetingPickerOpen] = useState(false);
+  const [meetingSelected, setMeetingSelected] = useState<string[]>([]);
+  const [meetingPickerError, setMeetingPickerError] = useState("");
+  const meetingPickerSearchRef = useRef<HTMLInputElement | null>(null);
   const [editingProgressIndex, setEditingProgressIndex] = useState<number | null>(null);
   const [progressEditDraft, setProgressEditDraft] = useState("");
   const [editingChildId, setEditingChildId] = useState<string | null>(null);
@@ -176,6 +193,26 @@ export default function TodoDetail({
     for (const child of children) if (child.done) done++;
     return { total: children.length, done };
   }, [subtree, children]);
+  const linkedMeetings = useMemo(
+    () => linkedMeetingsForTodo(meetings, item.id),
+    [meetings, item.id],
+  );
+  const meetingNeedle = meetingQuery.trim().toLowerCase();
+  const linkableMeetings = useMemo(
+    () =>
+      meetings.filter(
+        (meeting) => !(meeting.todo_ids ?? []).includes(item.id),
+      ),
+    [meetings, item.id],
+  );
+  const filteredMeetings = useMemo(() => {
+    if (!meetingNeedle) return linkableMeetings;
+    return linkableMeetings.filter(
+      (meeting) =>
+        meeting.title.toLowerCase().includes(meetingNeedle) ||
+        meeting.location.toLowerCase().includes(meetingNeedle),
+    );
+  }, [linkableMeetings, meetingNeedle]);
   const subTargetNode =
     subTargetId && subTargetId !== item.id
       ? findTodoNode(subtree ? [subtree] : [], subTargetId)
@@ -205,9 +242,19 @@ export default function TodoDetail({
       const typing = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
       if (e.key === "Escape") {
         e.preventDefault();
+        if (meetingPickerOpen) {
+          if (!busy) {
+            setMeetingPickerOpen(false);
+            setMeetingQuery("");
+            setMeetingSelected([]);
+            setMeetingPickerError("");
+          }
+          return;
+        }
         onClose();
         return;
       }
+      if (meetingPickerOpen) return;
       if (typing) return;
       if (e.key === "ArrowUp" && canNavigatePrev) {
         e.preventDefault();
@@ -219,7 +266,23 @@ export default function TodoDetail({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, onNavigate, canNavigatePrev, canNavigateNext]);
+  }, [
+    onClose,
+    onNavigate,
+    canNavigatePrev,
+    canNavigateNext,
+    meetingPickerOpen,
+    busy,
+  ]);
+
+  useEffect(() => {
+    if (!meetingPickerOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    meetingPickerSearchRef.current?.focus();
+    return () => {
+      if (previous?.isConnected) previous.focus();
+    };
+  }, [meetingPickerOpen]);
 
   // A patch carries only what actually changed: sending every field would also
   // rewrite down_at / created_at semantics on the Rust side for no reason.
@@ -251,6 +314,97 @@ export default function TodoDetail({
       await onChanged();
     } catch (e) {
       setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleMeetingLink = (meeting: MeetingItem, linked: boolean) => {
+    if (busy) return;
+    if (
+      linked &&
+      !(meeting.todo_ids ?? []).includes(item.id) &&
+      (meeting.todo_ids ?? []).length >= MEETING_TODO_LINKS_MAX
+    ) {
+      setError(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+      return;
+    }
+    void run(() =>
+      service.updateMeeting(
+        meeting.id,
+        setMeetingTodoLink(meeting, item.id, linked),
+      ),
+    );
+  };
+
+  const openMeetingPicker = () => {
+    if (busy || meetings.length === 0) return;
+    setMeetingQuery("");
+    setMeetingSelected([]);
+    setMeetingPickerError("");
+    setMeetingPickerOpen(true);
+  };
+
+  const closeMeetingPicker = () => {
+    if (busy) return;
+    setMeetingPickerOpen(false);
+    setMeetingQuery("");
+    setMeetingSelected([]);
+    setMeetingPickerError("");
+  };
+
+  const toggleMeetingSelection = (meetingId: string, selected: boolean) => {
+    setMeetingSelected((previous) =>
+      selected
+        ? Array.from(new Set([...previous, meetingId]))
+        : previous.filter((id) => id !== meetingId),
+    );
+  };
+
+  const confirmMeetingLinks = async () => {
+    if (busy || meetingSelected.length === 0) return;
+    const targets = meetings.filter(
+      (meeting) =>
+        meetingSelected.includes(meeting.id) &&
+        !(meeting.todo_ids ?? []).includes(item.id),
+    );
+    if (targets.length === 0) {
+      setMeetingPickerOpen(false);
+      setMeetingQuery("");
+      setMeetingSelected([]);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setMeetingPickerError("");
+    const savedIds: string[] = [];
+    try {
+      for (const meeting of targets) {
+        if ((meeting.todo_ids ?? []).length >= MEETING_TODO_LINKS_MAX) {
+          throw new Error(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+        }
+        await service.updateMeeting(
+          meeting.id,
+          setMeetingTodoLink(meeting, item.id, true),
+        );
+        savedIds.push(meeting.id);
+      }
+      await onChanged();
+      setMeetingPickerOpen(false);
+      setMeetingQuery("");
+      setMeetingSelected([]);
+    } catch (caught) {
+      if (savedIds.length > 0) {
+        setMeetingSelected((previous) =>
+          previous.filter((id) => !savedIds.includes(id)),
+        );
+        try {
+          await onChanged();
+        } catch {
+          // Keep the original link error visible.
+        }
+      }
+      setMeetingPickerError(String(caught));
     } finally {
       setBusy(false);
     }
@@ -718,6 +872,16 @@ export default function TodoDetail({
           进展
           <span className="todo-tab-count">{item.progress.length}</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === "meetings"}
+          className={tab === "meetings" ? "selected" : ""}
+          onClick={() => setTab("meetings")}
+        >
+          关联会议
+          <span className="todo-tab-count">{linkedMeetings.length}</span>
+        </button>
       </div>
 
       {tab === "detail" && (
@@ -1059,6 +1223,250 @@ export default function TodoDetail({
         </section>
       ) : null}
 
+      {tab === "meetings" && (
+        <section className="todo-subsection meeting-links-section">
+          <div className="meeting-links-toolbar">
+            <div className="todo-tab-meta">
+              {linkedMeetings.length > 0
+                ? `${linkedMeetings.length} 场关联会议`
+                : "只显示已关联的会议"}
+            </div>
+            <button
+              type="button"
+              className="secondary-button meeting-link-add"
+              disabled={busy || meetings.length === 0}
+              onClick={openMeetingPicker}
+            >
+              <Plus size={13} aria-hidden="true" />
+              添加关联
+            </button>
+          </div>
+          {meetings.length === 0 ? (
+            <p className="meeting-link-empty">
+              还没有会议，请先到「会议」页签创建后再来关联。
+            </p>
+          ) : linkedMeetings.length === 0 ? (
+            <div className="meeting-link-empty-card">
+              <p className="meeting-link-empty">
+                还没有关联会议，点击「添加关联」搜索并选择可关联的会议。
+              </p>
+            </div>
+          ) : (
+            <ul className="meeting-linked-list" aria-label="已关联会议">
+              {linkedMeetings.map((meeting) => {
+                const kind = meetingKind(meeting);
+                return (
+                  <li
+                    key={meeting.id}
+                    className={`meeting-linked-item meeting-kind-${kind}`}
+                  >
+                    <div className="meeting-linked-main">
+                      <span className="meeting-link-row-title">
+                        {meeting.title}
+                      </span>
+                      <span className="meeting-link-row-meta">
+                        <span className="meeting-kind-badge">
+                          <i className="meeting-kind-dot" aria-hidden="true" />
+                          {meetingKindLabel(kind)}
+                        </span>
+                        <span className="meeting-link-meta-text">
+                          {meeting.date} · {meetingTimeRange(meeting)}
+                        </span>
+                        {meeting.location && (
+                          <span className="meeting-link-meta-text">
+                            {meeting.location}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="text-button meeting-unlink-button"
+                      disabled={busy}
+                      aria-label={`取消关联会议：${meeting.title}`}
+                      onClick={() => toggleMeetingLink(meeting, false)}
+                    >
+                      <X size={12} aria-hidden="true" />
+                      取消关联
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          <p className="meeting-field-hint">
+            这里只显示已关联的会议；取消关联会立即保存，会议弹窗里也会同步更新。
+          </p>
+        </section>
+      )}
+
+      {meetingPickerOpen &&
+        createPortal(
+          <div
+            className="meeting-link-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label="添加关联会议"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) closeMeetingPicker();
+            }}
+          >
+            <div className="meeting-link-dialog">
+              <div className="meeting-link-dialog-head">
+                <div>
+                  <span className="eyebrow">LINK MEETINGS</span>
+                  <h2>添加关联会议</h2>
+                </div>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="关闭添加关联会议"
+                  disabled={busy}
+                  onClick={closeMeetingPicker}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {meetingPickerError && (
+                <div className="error-banner" role="alert">
+                  <span>{meetingPickerError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setMeetingPickerError("")}
+                  >
+                    知道了
+                  </button>
+                </div>
+              )}
+
+              {meetings.length === 0 ? (
+                <p className="meeting-link-empty">
+                  还没有会议，请先到「会议」页签创建后再来关联。
+                </p>
+              ) : linkableMeetings.length === 0 ? (
+                <p className="meeting-link-empty">
+                  所有会议都已关联到这条待办。
+                </p>
+              ) : (
+                <>
+                  <input
+                    ref={meetingPickerSearchRef}
+                    type="search"
+                    className="meeting-link-search"
+                    aria-label="搜索会议"
+                    placeholder="搜索会议主题或地点"
+                    value={meetingQuery}
+                    onChange={(event) => setMeetingQuery(event.target.value)}
+                  />
+                  <div className="meeting-link-picker-meta">
+                    可关联 {linkableMeetings.length} 场会议
+                    {meetingNeedle
+                      ? ` · 匹配 ${filteredMeetings.length} 场`
+                      : ""}
+                    {meetingSelected.length > 0
+                      ? ` · 已选 ${meetingSelected.length} 场`
+                      : ""}
+                    {" · 勾选后点击「关联所选」保存"}
+                  </div>
+                  {filteredMeetings.length === 0 ? (
+                    <p className="meeting-link-empty">没有匹配的会议。</p>
+                  ) : (
+                    <div
+                      className="meeting-link-list"
+                      role="group"
+                      aria-label="选择关联会议"
+                    >
+                      {filteredMeetings.map((meeting) => {
+                        const kind = meetingKind(meeting);
+                        const atLimit =
+                          (meeting.todo_ids ?? []).length >=
+                          MEETING_TODO_LINKS_MAX;
+                        const selected = meetingSelected.includes(meeting.id);
+                        return (
+                          <label
+                            key={meeting.id}
+                            className={
+                              "meeting-link-row meeting-link-meeting meeting-kind-" +
+                              kind +
+                              (selected ? " selected" : "") +
+                              (atLimit ? " disabled" : "")
+                            }
+                          >
+                            <input
+                              type="checkbox"
+                              checked={selected}
+                              disabled={busy || atLimit}
+                              aria-label={`${selected ? "取消选择会议" : "选择会议"}：${meeting.title}`}
+                              onChange={(event) =>
+                                toggleMeetingSelection(
+                                  meeting.id,
+                                  event.target.checked,
+                                )
+                              }
+                            />
+                            <span className="meeting-link-row-main">
+                              <span className="meeting-link-row-title">
+                                {meeting.title}
+                              </span>
+                              <span className="meeting-link-row-meta">
+                                <span className="meeting-kind-badge">
+                                  <i
+                                    className="meeting-kind-dot"
+                                    aria-hidden="true"
+                                  />
+                                  {meetingKindLabel(kind)}
+                                </span>
+                                <span className="meeting-link-meta-text">
+                                  {meeting.date} · {meetingTimeRange(meeting)}
+                                </span>
+                                {meeting.location && (
+                                  <span className="meeting-link-meta-text">
+                                    {meeting.location}
+                                  </span>
+                                )}
+                              </span>
+                              {atLimit && (
+                                <span className="meeting-link-row-note">
+                                  已达 {MEETING_TODO_LINKS_MAX} 条待办关联上限
+                                </span>
+                              )}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="meeting-link-dialog-actions">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={busy}
+                  onClick={closeMeetingPicker}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  disabled={busy || meetingSelected.length === 0}
+                  onClick={() => void confirmMeetingLinks()}
+                >
+                  <Check size={14} aria-hidden="true" />
+                  {busy
+                    ? "关联中…"
+                    : meetingSelected.length > 0
+                      ? `关联所选 (${meetingSelected.length})`
+                      : "关联所选"}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }

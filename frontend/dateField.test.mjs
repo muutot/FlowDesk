@@ -531,13 +531,13 @@ describe("进展支持修改", () => {
   });
 });
 
-describe("详情页为顶部三页签结构", () => {
+describe("详情页为顶部四页签结构", () => {
   const detail = readFileSync(
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
 
-  it("页签条在编辑字段之前，且三个页签切换整块内容", () => {
+  it("页签条在编辑字段之前，且四个页签切换整块内容", () => {
     const tabStrip = detail.indexOf(
       'className="settings-tabs todo-detail-tabs"',
     );
@@ -547,6 +547,8 @@ describe("详情页为顶部三页签结构", () => {
     expect(detail).toContain('tab === "detail"');
     expect(detail).toContain('tab === "subs"');
     expect(detail).toContain('tab === "progress"');
+    expect(detail).toContain('tab === "meetings"');
+    expect(detail).toContain("关联会议");
     expect(detail).toContain("详情");
   });
 
@@ -621,7 +623,7 @@ describe("进展按钮进入进展页签且倒序", () => {
     expect(page).toContain('openDetail(item.id, "progress")');
     expect(page).toContain("initialTab={detailTab}");
     expect(detail).toContain(
-      'useState<"detail" | "subs" | "progress">(initialTab)',
+      'useState<"detail" | "subs" | "progress" | "meetings">(initialTab)',
     );
   });
 

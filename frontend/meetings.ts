@@ -8,6 +8,8 @@ export const MEETING_DURATION_MIN = 1;
 export const MEETING_DURATION_MAX = 1440;
 export const MEETING_INTERVAL_MIN = 1;
 export const MEETING_INTERVAL_MAX = 99;
+export const MEETING_TODO_LINKS_MAX = 50;
+export const MEETING_TODO_ID_MAX = 128;
 
 export const MEETING_REPEAT_OPTIONS: { value: MeetingRepeat; label: string }[] = [
   { value: "none", label: "不重复" },
@@ -48,6 +50,8 @@ const ERR_BAD_WEEKDAY = "每周重复日期必须是周一到周日";
 const ERR_BAD_UNTIL = "结束日期格式应为 YYYY-MM-DD";
 const ERR_UNTIL_BEFORE_START = "结束日期不能早于会议日期";
 const ERR_EMPTY_SERIES = "结束日期前没有符合条件的会议日期";
+const ERR_TOO_MANY_TODO_LINKS = "单个会议最多关联 50 条待办";
+const ERR_BAD_TODO_ID = "待办 ID 不能为空且最多 128 个字符";
 
 const pad = (value: number) => String(value).padStart(2, "0");
 const charCount = (value: string) => [...value].length;
@@ -65,6 +69,7 @@ export type MeetingDraft = {
   repeat_interval: string;
   repeat_weekdays: number[];
   repeat_until: string;
+  todo_ids: string[];
 };
 
 export type MeetingDraftResult =
@@ -160,6 +165,7 @@ export function emptyMeetingDraft(now: Date = new Date()): MeetingDraft {
     repeat_interval: "1",
     repeat_weekdays: [weekdayOfDate(date)],
     repeat_until: "",
+    todo_ids: [],
   };
 }
 
@@ -175,6 +181,7 @@ export function meetingToDraft(item: MeetingItem): MeetingDraft {
     repeat_interval: String(item.repeat_interval),
     repeat_weekdays: [...item.repeat_weekdays],
     repeat_until: item.repeat_until ?? "",
+    todo_ids: [...(item.todo_ids ?? [])],
   };
 }
 
@@ -270,6 +277,19 @@ export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
     }
   }
 
+  const todoIds: string[] = [];
+  const seenTodoIds = new Set<string>();
+  for (const raw of draft.todo_ids) {
+    const id = raw.trim();
+    if (!id || charCount(id) > MEETING_TODO_ID_MAX)
+      return { ok: false, error: ERR_BAD_TODO_ID };
+    if (seenTodoIds.has(id)) continue;
+    seenTodoIds.add(id);
+    todoIds.push(id);
+  }
+  if (todoIds.length > MEETING_TODO_LINKS_MAX)
+    return { ok: false, error: ERR_TOO_MANY_TODO_LINKS };
+
   return {
     ok: true,
     input: {
@@ -283,8 +303,58 @@ export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
       repeat_interval: repeatInterval,
       repeat_weekdays: repeatWeekdays,
       repeat_until: repeatUntil,
+      todo_ids: todoIds,
     },
   };
+}
+
+/** Complete wire input for an existing meeting, used when another surface
+ *  (the todo detail) changes only the linked todo ids. */
+export function meetingToInput(item: MeetingItem): MeetingInput {
+  return {
+    title: item.title,
+    date: item.date,
+    start_time: item.start_time,
+    duration_minutes: item.duration_minutes,
+    location: item.location,
+    notes: item.notes,
+    repeat: item.repeat,
+    repeat_interval: item.repeat_interval,
+    repeat_weekdays: [...item.repeat_weekdays],
+    repeat_until: item.repeat_until,
+    todo_ids: [...(item.todo_ids ?? [])],
+  };
+}
+
+/** Return the linked todo ids with one id added or removed. */
+export function setTodoLink(
+  todoIds: string[],
+  todoId: string,
+  linked: boolean,
+): string[] {
+  const without = todoIds.filter((id) => id !== todoId);
+  return linked ? [...without, todoId] : without;
+}
+
+/** Build the complete update payload that links or unlinks one todo on a
+ *  meeting while preserving every other field. */
+export function setMeetingTodoLink(
+  meeting: MeetingItem,
+  todoId: string,
+  linked: boolean,
+): MeetingInput {
+  return {
+    ...meetingToInput(meeting),
+    todo_ids: setTodoLink(meeting.todo_ids ?? [], todoId, linked),
+  };
+}
+
+/** Meetings currently linked to one todo, preserving the list order. */
+export function linkedMeetingsForTodo(
+  meetings: MeetingItem[],
+  todoId: string,
+): MeetingItem[] {
+  return meetings.filter((meeting) => (meeting.todo_ids ?? []).includes(todoId));
 }
 
 /** Earliest date the configured series can produce, used to reject an end

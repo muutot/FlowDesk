@@ -875,7 +875,11 @@ export async function deleteTodoProgress(
 let demoMeetings: MeetingItem[] | null = null;
 
 function cloneMeeting(item: MeetingItem): MeetingItem {
-  return { ...item, repeat_weekdays: [...item.repeat_weekdays] };
+  return {
+    ...item,
+    repeat_weekdays: [...item.repeat_weekdays],
+    todo_ids: [...(item.todo_ids ?? [])],
+  };
 }
 
 function demoMeetingFixtures(): MeetingItem[] {
@@ -904,6 +908,7 @@ function demoMeetingFixtures(): MeetingItem[] {
       repeat_interval: 1,
       repeat_weekdays: [weekday],
       repeat_until: null,
+      todo_ids: ["demo-torch", "demo-profile"],
       created_at: stamp,
       updated_at: stamp,
     },
@@ -919,6 +924,7 @@ function demoMeetingFixtures(): MeetingItem[] {
       repeat_interval: 1,
       repeat_weekdays: [],
       repeat_until: null,
+      todo_ids: ["demo-review"],
       created_at: stamp,
       updated_at: stamp,
     },
@@ -943,6 +949,13 @@ function demoMeetingFields(input: MeetingInput) {
         : [],
     repeat_until:
       repeat !== "none" && input.repeat_until ? input.repeat_until : null,
+    todo_ids: Array.from(
+      new Set(
+        (input.todo_ids ?? [])
+          .map((id) => id.trim())
+          .filter((id) => id.length > 0),
+      ),
+    ).slice(0, 50),
   };
 }
 
