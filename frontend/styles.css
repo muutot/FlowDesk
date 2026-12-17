@@ -4561,10 +4561,13 @@ textarea { font-size: inherit; }
 .todo-priority-dot.p1 { background: var(--accent-blue); }
 .todo-priority-dot.p2 { background: var(--accent-peach); }
 .todo-priority-dot.p3 { background: var(--accent-rose); box-shadow: 0 0 7px rgba(251,113,133,.5); }
-.todo-open {
-  flex: 0 0 auto; min-height: 24px; padding: 0 8px;
+.todo-open,
+.todo-done-children {
+  display: inline-flex; align-items: center; justify-content: center;
+  flex: 0 0 auto; min-width: 76px; min-height: 24px; padding: 0 8px;
   border: 1px solid rgba(255,255,255,.12); border-radius: var(--radius-xs);
   color: var(--faint); font-size: var(--font-caption);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .todo-open:hover { color: var(--text); background: rgba(255,255,255,.08); }
 .todo-group { display: block; }
@@ -4730,11 +4733,7 @@ textarea { font-size: inherit; }
   min-height: 34px; height: 34px; padding: 0 13px;
   font-size: var(--font-caption); font-weight: 600; line-height: 1; white-space: nowrap;
 }
-.todo-done-row { position: relative; }
-.todo-done-children {
-  position: absolute; right: 108px; top: 50%; transform: translateY(-50%);
-  color: var(--faint); font-size: var(--font-caption); pointer-events: none;
-}
+.todo-done-children { border-color: transparent; }
 .todo-delete-warning { color: var(--muted); font-size: var(--font-caption); line-height: 1.6; }
 .todo-delete-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .todo-subsection { margin-top: 16px; padding-top: 13px; border-top: 1px solid rgba(255,255,255,.09); }

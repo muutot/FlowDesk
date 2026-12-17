@@ -590,10 +590,12 @@ describe("行内有独立详情图标", () => {
 describe("已完成项显示子项数", () => {
   const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
-  it("已完成父项旁标出子项数量", () => {
+  it("已完成父项旁标出子项数量，且随行内 flex 排布", () => {
     expect(page).toContain('className="todo-done-row"');
     expect(page).toContain('className="todo-done-children"');
-    expect(page).toContain("{children.length} 个子项");
+    expect(page).toContain("{doneChildCount} 个子项");
+    // 子项数作为列表行的尾随元素渲染，不再绝对定位盖到优先级点或进展按钮上。
+    expect(page).toContain("listRow(parent, [], false, children.length)");
   });
 });
 

@@ -557,6 +557,7 @@ export default function TodoPage() {
     item: TodoItem,
     children: TodoItem[],
     groupExpanded = false,
+    doneChildCount = 0,
   ) => {
     const ratio = childProgress(children);
     const state = dueState(item);
@@ -671,6 +672,14 @@ export default function TodoPage() {
         )}
         {item.priority > 0 && (
           <span className={"todo-priority-dot p" + item.priority} />
+        )}
+        {doneChildCount > 0 && (
+          <span
+            className="todo-done-children"
+            title={`该待办含 ${doneChildCount} 个子项`}
+          >
+            {doneChildCount} 个子项
+          </span>
         )}
         {editingId !== item.id && (
           <>
@@ -1326,15 +1335,7 @@ export default function TodoPage() {
                         parent in the detail view and are cleared with it. */}
                     {doneTree.map(({ parent, children }) => (
                       <div key={parent.id} className="todo-done-row">
-                        {listRow(parent, [])}
-                        {children.length > 0 && (
-                          <span
-                            className="todo-done-children"
-                            title={`该待办含 ${children.length} 个子项`}
-                          >
-                            {children.length} 个子项
-                          </span>
-                        )}
+                        {listRow(parent, [], false, children.length)}
                       </div>
                     ))}
                   </ul>

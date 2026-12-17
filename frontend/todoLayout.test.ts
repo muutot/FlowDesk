@@ -64,4 +64,20 @@ describe("待办页布局约束", () => {
     expect(button).toContain("align-items: center");
     expect(button).toMatch(/line-height:\s*1\b/);
   });
+
+  it("已完成行的子项数与“N 条进展”共用同一盒模型，圆点和标签能对齐", () => {
+    // 绝对定位的 right 偏移按固定按钮宽度写死，遇到优先级圆点或“N 条进展”
+    // 按钮时会把“N 个子项”和它们挤在一起；两者改用同一套行内盒模型后，
+    // 相同字数的计数标签宽度一致，优先级圆点与文字列在不同行之间对齐。
+    const chip =
+      css.match(/\.todo-open,\s*\.todo-done-children \{([^}]*)\}/)?.[1] ?? "";
+    expect(chip).toContain("flex: 0 0 auto");
+    expect(chip).toContain("min-width:");
+    expect(chip).toContain("padding: 0 8px");
+    expect(chip).toContain("border: 1px solid");
+    expect(chip).toContain("tabular-nums");
+    expect(chip).not.toMatch(/position:\s*absolute/);
+    expect(chip).not.toMatch(/right:\s*\d+px/);
+    expect(css).not.toMatch(/\.todo-done-children \{[^}]*position:\s*absolute/);
+  });
 });
