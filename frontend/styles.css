@@ -1862,6 +1862,24 @@ body::after { opacity: var(--glass-noise); }
 .app-sort-menu button:hover { color: var(--text); background: rgba(255, 255, 255, .08); }
 :root[data-theme="light"] .app-sort-menu button:hover { background: rgba(39, 43, 48, .07); }
 .app-sort-menu button.selected {border-color: var(--selected-edge); color: var(--selected-text); background: var(--selected-bg); }
+.app-sort-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; }
+.app-sort-search {
+  position: sticky; top: -4px; z-index: 1;
+  display: flex; align-items: center; gap: 5px;
+  margin: -4px -4px 2px; padding: 4px 4px 5px;
+  background: var(--tooltip);
+  border-bottom: 1px solid rgb(var(--glass-rgb) / .12);
+  color: var(--faint);
+}
+.app-sort-search input {
+  flex: 1; min-width: 0; height: 26px; padding: 0 7px;
+  border: 1px solid rgb(var(--glass-rgb) / .22); border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+  color: var(--text); font-size: var(--font-caption);
+}
+.app-sort-search input::placeholder { color: var(--faint); }
+.app-sort-search input:focus { outline: none; border-color: rgb(var(--glass-rgb) / .4); }
+.app-sort-empty { padding: 6px 9px; color: var(--faint); font-size: var(--font-caption); }
 .app-ranking { gap: 3px; }
 .app-ranking-row { min-height: 34px; padding: 3px 8px; gap: 8px; }
 .app-rank-stat { gap: 1px; }

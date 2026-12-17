@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, GitMerge, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { DropdownSelect } from "./components";
 import { AppIcon } from "./AppIcon";
+import { appName } from "./lib";
 import type { CategoryDef } from "./service";
 import * as service from "./service";
 
@@ -138,7 +139,10 @@ export default function CategorySettings({
   };
 
   const needle = filter.trim().toLowerCase();
-  const matchFilter = (s: string) => !needle || s.toLowerCase().includes(needle);
+  const matchFilter = (s: string) =>
+    !needle ||
+    s.toLowerCase().includes(needle) ||
+    appName(s).toLowerCase().includes(needle);
   const otherAssignments = (initialAssignments ?? []).filter(
     (a) => a.category === OTHER_CATEGORY_ID && matchFilter(a.app),
   );
@@ -171,7 +175,7 @@ export default function CategorySettings({
     if (to === from) return;
     if (
       !window.confirm(
-        `把「${from}」合并到「${to}」？\n该操作会把旧名称的全部历史使用时长归入目标应用，且不可撤销。`,
+        `把「${appName(from)}」合并到「${appName(to)}」？\n该操作会把旧名称的全部历史使用时长归入目标应用，且不可撤销。`,
       )
     )
       return;
@@ -366,11 +370,11 @@ export default function CategorySettings({
                         letterStyle={{ background: "rgb(var(--glass-rgb) / .18)" }}
                         iconClass="cat-app-icon"
                       />
-                      <span className="cat-app-name">{a.app}</span>
+                      <span className="cat-app-name">{appName(a.app)}</span>
                       <span className="cat-tag cat-tag-muted">No Kind</span>
                       <button
                         className="icon-button cat-merge-trigger"
-                        aria-label={`把 ${a.app} 合并到其它应用`}
+                        aria-label={`把 ${appName(a.app)} 合并到其它应用`}
                         data-tip="合并到其它应用（改名）"
                         onClick={() => setMergeFrom(a.app)}
                       >
@@ -393,10 +397,10 @@ export default function CategorySettings({
                       letterStyle={{ background: "rgb(var(--glass-rgb) / .18)" }}
                       iconClass="cat-app-icon"
                     />
-                    <span className="cat-app-name">{app}</span>
+                    <span className="cat-app-name">{appName(app)}</span>
                     <button
                       className="icon-button cat-merge-trigger"
-                      aria-label={`把 ${app} 合并到其它应用`}
+                      aria-label={`把 ${appName(app)} 合并到其它应用`}
                       data-tip="合并到其它应用（改名）"
                       onClick={() => setMergeFrom(app)}
                     >
@@ -445,7 +449,7 @@ export default function CategorySettings({
                       letterStyle={{ background: "rgb(var(--glass-rgb) / .18)" }}
                       iconClass="cat-app-icon"
                     />
-                    <span className="cat-app-name">{a.app}</span>
+                    <span className="cat-app-name">{appName(a.app)}</span>
                     <span
                       className="cat-tag"
                       style={{
@@ -457,7 +461,7 @@ export default function CategorySettings({
                     </span>
                     <button
                       className="icon-button cat-merge-trigger"
-                      aria-label={`把 ${a.app} 合并到其它应用`}
+                      aria-label={`把 ${appName(a.app)} 合并到其它应用`}
                       data-tip="合并到其它应用（改名）"
                       onClick={() => setMergeFrom(a.app)}
                     >
@@ -465,7 +469,7 @@ export default function CategorySettings({
                     </button>
                     <button
                       className="icon-button"
-                      aria-label={`取消 ${a.app} 的归类`}
+                      aria-label={`取消 ${appName(a.app)} 的归类`}
                       onClick={() =>
                         void apply(async () => {
                           await service.unassignApp(a.app);
@@ -488,12 +492,17 @@ export default function CategorySettings({
       {mergeFrom && (
         <div className="cat-merge-bar" role="group" aria-label="合并应用到其它应用">
           <GitMerge size={13} />
-          <span className="cat-merge-source">合并「{mergeFrom}」到</span>
+          <span className="cat-merge-source">合并「{appName(mergeFrom)}」到</span>
           <DropdownSelect
-            ariaLabel={`把 ${mergeFrom} 合并到`}
+            ariaLabel={`把 ${appName(mergeFrom)} 合并到`}
             value=""
             triggerLabel="选择目标应用…"
-            options={mergeTargets.map((app) => ({ value: app, label: app }))}
+            searchable
+            searchPlaceholder="搜索目标应用…"
+            options={mergeTargets.map((app) => ({
+              value: app,
+              label: appName(app),
+            }))}
             onChange={(to) => commitMerge(mergeFrom, to)}
           />
           <button

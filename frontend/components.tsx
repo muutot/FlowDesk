@@ -9,6 +9,7 @@ import {
   Clapperboard,
   Gamepad2,
   LayoutGrid,
+  Search,
 } from "lucide-react";
 import { useLiveKeyCounts } from "./useLiveKeyCounts";
 import type { LiveCountSnapshot } from "./types";
@@ -72,7 +73,22 @@ import { AppIcon } from "./AppIcon";
  */
 const DROPDOWN_ITEM_HEIGHT = 30;
 const DROPDOWN_MENU_PADDING = 8;
+const DROPDOWN_SEARCH_HEIGHT = 36;
 const DROPDOWN_MAX_HEIGHT = 320;
+
+/** 下拉搜索：同时匹配显示标签和原始值（例如 exe 名）。 */
+export function filterDropdownOptions<T extends string | number>(
+  options: { value: T; label: string }[],
+  query: string,
+): { value: T; label: string }[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return options;
+  return options.filter(
+    (option) =>
+      option.label.toLowerCase().includes(needle) ||
+      String(option.value).toLowerCase().includes(needle),
+  );
+}
 
 export function DropdownSelect<T extends string | number>({
   value,
@@ -80,17 +96,24 @@ export function DropdownSelect<T extends string | number>({
   onChange,
   ariaLabel,
   triggerLabel,
+  searchable = false,
+  searchPlaceholder,
 }: {
   value: T;
   options: { value: T; label: string }[];
   onChange: (next: T) => void;
   ariaLabel: string;
   triggerLabel?: string;
+  /** Show a filter input at the top of the menu; matches label and value. */
+  searchable?: boolean;
+  searchPlaceholder?: string;
 }) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const menuRef = useRef<HTMLUListElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
   const [menuPos, setMenuPos] = useState<{
     left: number;
     top: number;
@@ -98,13 +121,22 @@ export function DropdownSelect<T extends string | number>({
     maxHeight: number;
     up: boolean;
   } | null>(null);
+  const visibleOptions = searchable
+    ? filterDropdownOptions(options, query)
+    : options;
+  const choose = (next: T) => {
+    onChange(next);
+    setOpen(false);
+  };
   const place = useCallback(() => {
     const box = triggerRef.current?.getBoundingClientRect();
     if (!box) return;
     const viewportPad = 8;
     const rowHeight = DROPDOWN_ITEM_HEIGHT;
     const fullHeight = Math.min(
-      options.length * rowHeight + DROPDOWN_MENU_PADDING,
+      visibleOptions.length * rowHeight +
+        DROPDOWN_MENU_PADDING +
+        (searchable ? DROPDOWN_SEARCH_HEIGHT : 0),
       DROPDOWN_MAX_HEIGHT,
     );
     const below = window.innerHeight - box.bottom - viewportPad;
@@ -130,7 +162,7 @@ export function DropdownSelect<T extends string | number>({
       maxHeight,
       up,
     });
-  }, [options.length]);
+  }, [visibleOptions.length, searchable]);
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -161,13 +193,18 @@ export function DropdownSelect<T extends string | number>({
   useEffect(() => {
     if (open) place();
   }, [open, place]);
+  useEffect(() => {
+    if (!open) {
+      if (query) setQuery("");
+      return;
+    }
+    if (searchable) searchRef.current?.focus();
+  }, [open, searchable]);
   const current = options.find((option) => option.value === value);
   const menu = open ? (
-    <ul
+    <div
       ref={menuRef}
       className="app-sort-menu portal"
-      role="listbox"
-      aria-label={ariaLabel}
       style={{
         left: menuPos?.left ?? 0,
         top: menuPos?.top ?? 0,
@@ -175,23 +212,44 @@ export function DropdownSelect<T extends string | number>({
         maxHeight: menuPos?.maxHeight ?? DROPDOWN_MAX_HEIGHT,
       }}
     >
-      {options.map((option) => (
-        <li key={option.value}>
-          <button
-            type="button"
-            role="option"
-            aria-selected={option.value === value}
-            className={option.value === value ? "selected" : ""}
-            onClick={() => {
-              onChange(option.value);
-              setOpen(false);
+      {searchable && (
+        <div className="app-sort-search">
+          <Search size={12} aria-hidden="true" />
+          <input
+            ref={searchRef}
+            aria-label={`搜索${ariaLabel}`}
+            placeholder={searchPlaceholder ?? "搜索…"}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && visibleOptions.length > 0) {
+                e.preventDefault();
+                choose(visibleOptions[0].value);
+              }
             }}
-          >
-            {option.label}
-          </button>
-        </li>
-      ))}
-    </ul>
+          />
+        </div>
+      )}
+      <ul className="app-sort-list" role="listbox" aria-label={ariaLabel}>
+        {visibleOptions.length === 0 ? (
+          <li className="app-sort-empty">无匹配项</li>
+        ) : (
+          visibleOptions.map((option) => (
+            <li key={option.value}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={option.value === value}
+                className={option.value === value ? "selected" : ""}
+                onClick={() => choose(option.value)}
+              >
+                {option.label}
+              </button>
+            </li>
+          ))
+        )}
+      </ul>
+    </div>
   ) : null;
   return (
     <div

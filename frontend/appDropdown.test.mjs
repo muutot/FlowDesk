@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DropdownSelect } from "./components.jsx";
+import { DropdownSelect, filterDropdownOptions } from "./components.jsx";
 
 const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 const componentSource = readFileSync(
@@ -63,5 +63,29 @@ describe("应用排序/数量下拉", () => {
     expect(html).toContain("前 10 个");
     expect(html).toContain('aria-haspopup="listbox"');
     expect(html).not.toContain("app-sort-menu");
+  });
+  it("可搜索下拉按标签和原始值过滤，空查询返回全部", () => {
+    const options = [
+      { value: "chrome.exe", label: "Google Chrome" },
+      { value: "code.exe", label: "Visual Studio Code" },
+      { value: "steam.exe", label: "steam" },
+    ];
+    expect(filterDropdownOptions(options, "  ")).toHaveLength(3);
+    expect(filterDropdownOptions(options, "chrome").map((o) => o.value)).toEqual([
+      "chrome.exe",
+    ]);
+    expect(filterDropdownOptions(options, "CODE").map((o) => o.value)).toEqual([
+      "code.exe",
+    ]);
+    expect(filterDropdownOptions(options, "steam.exe").map((o) => o.value)).toEqual([
+      "steam.exe",
+    ]);
+    expect(filterDropdownOptions(options, "zzz")).toEqual([]);
+  });
+  it("搜索框渲染在下拉菜单顶部并支持回车选中首项", () => {
+    expect(componentSource).toContain("filterDropdownOptions(options, query)");
+    expect(componentSource).toContain('className="app-sort-search"');
+    expect(componentSource).toContain("visibleOptions[0].value");
+    expect(styles).toMatch(/\.app-sort-search\s*\{[^}]*position:\s*sticky/);
   });
 });

@@ -40,4 +40,20 @@ describe("应用分类面板", () => {
     expect(countRule).toContain("height:16px");
     expect(countRule).toContain("font-size:12px");
   });
+
+  it("应用名统一经 appName 显示，不直接露出 .exe 后缀", () => {
+    expect(source).toContain('import { appName } from "./lib";');
+    expect(source).toContain('{appName(a.app)}');
+    expect(source).toContain('{appName(app)}');
+    expect(source).toContain('合并「{appName(mergeFrom)}」到');
+    expect(source).not.toContain(">{a.app}<");
+    expect(source).not.toContain(">{app}<");
+    // 搜索同时匹配原始 exe 名与显示名
+    expect(source).toContain("appName(s).toLowerCase().includes(needle)");
+  });
+
+  it("合并目标下拉支持搜索，值仍传原始应用名", () => {
+    expect(source).toMatch(/<DropdownSelect[\s\S]*?searchable[\s\S]*?searchPlaceholder="搜索目标应用…"/);
+    expect(source).toMatch(/options=\{mergeTargets\.map\(\(app\) => \(\{[\s\S]*?value: app,[\s\S]*?label: appName\(app\)/);
+  });
 });
