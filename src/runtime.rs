@@ -50,6 +50,23 @@ struct DayMetadata {
     apps: HashMap<String, (u64, u64)>,
 }
 
+/// Durable checkpoint for a multi-store import. A Merge import touches the day
+/// database, daily metadata, activity and foreground stores in separate
+/// transactions; if a later stage fails, retrying the identical request must
+/// skip the stages that already committed instead of adding them twice.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ImportJournal {
+    signature: String,
+    mode: String,
+    completed: Vec<String>,
+}
+
+impl ImportJournal {
+    fn is_done(&self, stage: &str) -> bool {
+        self.completed.iter().any(|done| done == stage)
+    }
+}
+
 #[derive(Default, Serialize)]
 struct ArchiveStatus {
     last_utc_day: Option<i64>,
@@ -73,6 +90,9 @@ pub struct Runtime {
     fg_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     pub config: Config,
     pub data_dir: PathBuf,
+    /// Pending import checkpoint, mirrored to `data_dir/import_journal.json`
+    /// when `data_dir` is available so a retry after restart is also safe.
+    import_journal: Mutex<Option<ImportJournal>>,
     pub last_save_error: Mutex<Option<String>>,
     pub last_saved: Mutex<Option<String>>,
     archive_status: Mutex<ArchiveStatus>,
@@ -211,6 +231,7 @@ impl Runtime {
             fg_stop: Mutex::new(fg_stop),
             config,
             data_dir,
+            import_journal: Mutex::new(None),
             last_save_error: Mutex::new(None),
             last_saved: Mutex::new(None),
             archive_status: Mutex::new(ArchiveStatus::default()),
@@ -788,6 +809,140 @@ impl Runtime {
         })
         .map_err(|e| e.to_string())
     }
+    fn import_mode_name(mode: ImportMode) -> &'static str {
+        match mode {
+            ImportMode::Overwrite => "overwrite",
+            ImportMode::Merge => "merge",
+        }
+    }
+
+    fn import_signature(text: &str, mode: ImportMode) -> String {
+        let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
+        for &byte in text.as_bytes() {
+            h1 ^= byte as u64;
+            h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
+            h2 = h2.rotate_left(5) ^ byte as u64;
+            h2 = h2.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        }
+        format!(
+            "{}:{}:{:016x}{:016x}",
+            Self::import_mode_name(mode),
+            text.len(),
+            h1,
+            h2
+        )
+    }
+
+    fn import_journal_path(&self) -> Option<PathBuf> {
+        if self.data_dir.as_os_str().is_empty() {
+            None
+        } else {
+            Some(self.data_dir.join("import_journal.json"))
+        }
+    }
+
+    fn persist_import_journal_at(
+        path: Option<&Path>,
+        journal: Option<&ImportJournal>,
+    ) -> Result<(), String> {
+        let Some(path) = path else {
+            return Ok(());
+        };
+        match journal {
+            Some(journal) => {
+                let tmp = path.with_extension("json.tmp");
+                std::fs::write(
+                    &tmp,
+                    serde_json::to_string(journal).map_err(|e| e.to_string())?,
+                )
+                .map_err(|e| format!("写入导入日志失败：{e}"))?;
+                if let Err(first_err) = std::fs::rename(&tmp, path) {
+                    // Windows rename does not replace an existing file.
+                    if path.exists() {
+                        std::fs::remove_file(path)
+                            .map_err(|e| format!("替换导入日志失败：{e}"))?;
+                        std::fs::rename(&tmp, path)
+                            .map_err(|e| format!("提交导入日志失败：{e}"))?;
+                    } else {
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(format!("提交导入日志失败：{first_err}"));
+                    }
+                }
+                Ok(())
+            }
+            None => {
+                if path.exists() {
+                    std::fs::remove_file(path).map_err(|e| format!("清除导入日志失败：{e}"))?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Resume the checkpoint for the same backup/mode, or start a new one.
+    fn prepare_import_journal(
+        &self,
+        signature: &str,
+        mode: ImportMode,
+    ) -> Result<ImportJournal, String> {
+        let mode_name = Self::import_mode_name(mode);
+        let path = self.import_journal_path();
+        let mut guard = self.import_journal.lock();
+        if guard.is_none() {
+            if let Some(path) = path.as_deref() {
+                if path.exists() {
+                    match std::fs::read_to_string(path)
+                        .map_err(|e| e.to_string())
+                        .and_then(|text| serde_json::from_str::<ImportJournal>(&text).map_err(|e| e.to_string()))
+                    {
+                        Ok(journal) => *guard = Some(journal),
+                        Err(err) => twarn!(
+                            "runtime",
+                            "忽略损坏的导入日志 {}：{}",
+                            path.display(),
+                            err
+                        ),
+                    }
+                }
+            }
+        }
+        if let Some(existing) = guard.as_ref() {
+            if existing.signature == signature && existing.mode == mode_name {
+                return Ok(existing.clone());
+            }
+        }
+        let fresh = ImportJournal {
+            signature: signature.to_string(),
+            mode: mode_name.to_string(),
+            completed: Vec::new(),
+        };
+        Self::persist_import_journal_at(path.as_deref(), Some(&fresh))?;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    fn record_import_stage(
+        &self,
+        journal: &mut ImportJournal,
+        stage: &str,
+    ) -> Result<(), String> {
+        if !journal.is_done(stage) {
+            journal.completed.push(stage.to_string());
+        }
+        *self.import_journal.lock() = Some(journal.clone());
+        Self::persist_import_journal_at(self.import_journal_path().as_deref(), Some(journal))
+    }
+
+    fn clear_import_journal(&self) {
+        *self.import_journal.lock() = None;
+        if let Err(err) =
+            Self::persist_import_journal_at(self.import_journal_path().as_deref(), None)
+        {
+            twarn!("runtime", "清除导入日志失败：{}", err);
+        }
+    }
+
     /// Single import entry point shared by the desktop command and the HTTP
     /// compat API. The desktop passes `Overwrite` (restore backup); the HTTP
     /// layer forwards the caller's mode (overwrite / merge).
@@ -857,6 +1012,8 @@ impl Runtime {
             } else {
                 None
             };
+        let mut journal =
+            self.prepare_import_journal(&Self::import_signature(text, mode), mode)?;
         let paused = {
             let mut d = self.data.write();
             let previous = d.paused;
@@ -884,20 +1041,34 @@ impl Runtime {
             })
             .unwrap_or_default();
         let result = (|| {
-            db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates)?;
-            for meta in metadata {
+            if !journal.is_done("day_stats") {
+                db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates)?;
+                self.record_import_stage(&mut journal, "day_stats")?;
+            }
+            for (index, meta) in metadata.into_iter().enumerate() {
+                let stage = format!("metadata:{index}:{}", meta.date);
+                if journal.is_done(&stage) {
+                    continue;
+                }
                 db.import_daily_summary(&meta.date, meta.peak_kps, meta.peak_cps, mode)?;
                 db.import_daily_app_stats(&meta.date, &meta.apps, mode)?;
+                self.record_import_stage(&mut journal, &stage)?;
             }
-            {
-                let mut activity = self.activity.lock();
-                match mode {
-                    ImportMode::Merge => activity.merge_import(&rows)?,
-                    ImportMode::Overwrite => activity.replace_import(&rows)?,
+            if !journal.is_done("activity") {
+                {
+                    let mut activity = self.activity.lock();
+                    match mode {
+                        ImportMode::Merge => activity.merge_import(&rows)?,
+                        ImportMode::Overwrite => activity.replace_import(&rows)?,
+                    }
                 }
+                self.record_import_stage(&mut journal, "activity")?;
             }
             if let Some(fg) = &foreground_rows {
-                self.foreground.import_backup(fg, mode)?;
+                if !journal.is_done("foreground") {
+                    self.foreground.import_backup(fg, mode)?;
+                    self.record_import_stage(&mut journal, "foreground")?;
+                }
             }
             Ok::<_, String>(())
         })();
@@ -960,6 +1131,7 @@ impl Runtime {
         loaded.revision.fetch_add(1, Ordering::Relaxed);
         loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
         *self.data.write() = loaded;
+        self.clear_import_journal();
         Ok(())
     }
 }
@@ -1128,6 +1300,7 @@ mod tests {
             fg_stop: Mutex::new(None),
             config: Config::default(),
             data_dir: PathBuf::new(),
+            import_journal: Mutex::new(None),
             last_save_error: Mutex::new(None),
             last_saved: Mutex::new(None),
             archive_status: Mutex::new(ArchiveStatus::default()),
@@ -1546,6 +1719,207 @@ mod tests {
         );
         let report = rt.report(&today, &today).unwrap();
         assert_eq!(report["current"]["totals"]["total"], 101);
+    }
+
+    #[test]
+    fn merge_import_retry_after_activity_failure_applies_once() {
+        let rt = runtime();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let minute = Utc::now().timestamp().div_euclid(60) * 60;
+        let backup = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": { &today: { "a": 100u64 } } },
+            "metadata": [{
+                "date": &today,
+                "peak_kps": 50u64,
+                "peak_cps": 40u64,
+                "apps": { "test.exe": [3u64, 2u64] }
+            }],
+            "activity": [{
+                "minute": minute,
+                "date": &today,
+                "app": "test.exe",
+                "keys": 9,
+                "clicks": 2,
+                "scrolls": 1,
+                "active_mask": 1
+            }],
+            "foreground": [{ "date": &today, "app": "test.exe", "seconds": 30u64 }]
+        })
+        .to_string();
+
+        rt.activity.lock().block_writes_for_test();
+        assert!(rt.import(&backup, ImportMode::Merge).is_err());
+        // Day stats and metadata committed before activity failed.
+        assert_eq!(rt.data.read().get_key_counts().get("a"), Some(&100));
+        rt.activity.lock().unblock_writes_for_test();
+
+        rt.import(&backup, ImportMode::Merge).unwrap();
+        {
+            let db = rt.db.lock();
+            assert_eq!(db.get_stats_for_day(&today).get("a"), Some(&100));
+            assert_eq!(
+                db.get_daily_app_stats_range(&today, &today).get("test.exe"),
+                Some(&(3, 2))
+            );
+            assert_eq!(db.get_daily_summary(&today), Some((50, 40)));
+        }
+        let report = rt.report(&today, &today).unwrap();
+        assert_eq!(report["current"]["activity"]["apps"][0]["keys"], 9);
+        let fg = rt.foreground.snapshot().unwrap();
+        assert_eq!(fg.len(), 1);
+        assert_eq!(fg[0].seconds, 30);
+    }
+
+    #[test]
+    fn merge_import_retry_after_foreground_failure_applies_once() {
+        let rt = runtime();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let minute = Utc::now().timestamp().div_euclid(60) * 60;
+        let backup = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": { &today: { "a": 100u64 } } },
+            "metadata": [{
+                "date": &today,
+                "peak_kps": 50u64,
+                "peak_cps": 40u64,
+                "apps": { "test.exe": [3u64, 2u64] }
+            }],
+            "activity": [{
+                "minute": minute,
+                "date": &today,
+                "app": "test.exe",
+                "keys": 9,
+                "clicks": 2,
+                "scrolls": 1,
+                "active_mask": 1
+            }],
+            "foreground": [{ "date": &today, "app": "test.exe", "seconds": 30u64 }]
+        })
+        .to_string();
+
+        rt.foreground.block_writes_for_test();
+        assert!(rt.import(&backup, ImportMode::Merge).is_err());
+        rt.foreground.unblock_writes_for_test();
+
+        rt.import(&backup, ImportMode::Merge).unwrap();
+        {
+            let db = rt.db.lock();
+            assert_eq!(db.get_stats_for_day(&today).get("a"), Some(&100));
+            assert_eq!(
+                db.get_daily_app_stats_range(&today, &today).get("test.exe"),
+                Some(&(3, 2))
+            );
+        }
+        let report = rt.report(&today, &today).unwrap();
+        assert_eq!(
+            report["current"]["activity"]["apps"][0]["keys"], 9,
+            "activity must not be re-applied on retry"
+        );
+        let fg = rt.foreground.snapshot().unwrap();
+        assert_eq!(fg.len(), 1);
+        assert_eq!(fg[0].seconds, 30);
+    }
+
+    #[test]
+    fn merge_import_same_backup_twice_applies_twice() {
+        let rt = runtime();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let backup = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": { &today: { "a": 100u64 } } },
+            "metadata": [{
+                "date": &today,
+                "peak_kps": 50u64,
+                "peak_cps": 40u64,
+                "apps": { "test.exe": [3u64, 2u64] }
+            }],
+            "activity": []
+        })
+        .to_string();
+        rt.import(&backup, ImportMode::Merge).unwrap();
+        rt.import(&backup, ImportMode::Merge).unwrap();
+        let db = rt.db.lock();
+        assert_eq!(db.get_stats_for_day(&today).get("a"), Some(&200));
+        assert_eq!(
+            db.get_daily_app_stats_range(&today, &today).get("test.exe"),
+            Some(&(6, 4))
+        );
+    }
+
+    #[test]
+    fn import_journal_survives_restart_and_clears_after_success() {
+        let base = std::env::temp_dir().join(format!(
+            "flowdesk-import-journal-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let db_path = base.join("monitor.sqlite");
+        let db_path_str = db_path.to_string_lossy().to_string();
+        let journal_path = base.join("import_journal.json");
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let minute = Utc::now().timestamp().div_euclid(60) * 60;
+        let backup = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": { &today: { "a": 100u64 } } },
+            "metadata": [{
+                "date": &today,
+                "peak_kps": 50u64,
+                "peak_cps": 40u64,
+                "apps": { "test.exe": [3u64, 2u64] }
+            }],
+            "activity": [{
+                "minute": minute,
+                "date": &today,
+                "app": "test.exe",
+                "keys": 9,
+                "clicks": 2,
+                "scrolls": 1,
+                "active_mask": 1
+            }],
+            "foreground": [{ "date": &today, "app": "test.exe", "seconds": 30u64 }]
+        })
+        .to_string();
+
+        {
+            let mut rt = runtime_with_db(Database::new(&db_path_str));
+            rt.data_dir = base.clone();
+            rt.activity.lock().block_writes_for_test();
+            assert!(rt.import(&backup, ImportMode::Merge).is_err());
+            assert!(journal_path.exists(), "failed import must leave a journal");
+        }
+        let mut rt = runtime_with_db(Database::new(&db_path_str));
+        rt.data_dir = base.clone();
+        assert_eq!(rt.data.read().get_key_counts().get("a"), Some(&100));
+        rt.import(&backup, ImportMode::Merge).unwrap();
+        {
+            let db = rt.db.lock();
+            assert_eq!(db.get_stats_for_day(&today).get("a"), Some(&100));
+            assert_eq!(
+                db.get_daily_app_stats_range(&today, &today).get("test.exe"),
+                Some(&(3, 2))
+            );
+        }
+        let report = rt.report(&today, &today).unwrap();
+        assert_eq!(report["current"]["activity"]["apps"][0]["keys"], 9);
+        let fg = rt.foreground.snapshot().unwrap();
+        assert_eq!(fg.len(), 1);
+        assert_eq!(fg[0].seconds, 30);
+        assert!(
+            !journal_path.exists(),
+            "successful import must clear the journal"
+        );
+
+        drop(rt);
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_file(base.join("monitor.sqlite-wal"));
+        let _ = std::fs::remove_file(base.join("monitor.sqlite-shm"));
+        let _ = std::fs::remove_file(&journal_path);
+        let _ = std::fs::remove_dir(&base);
     }
 
     #[test]

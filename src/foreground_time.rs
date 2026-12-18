@@ -933,6 +933,24 @@ impl Sampler {
         }))
     }
 
+    #[cfg(test)]
+    pub(crate) fn block_writes_for_test(&self) {
+        self.store
+            .conn
+            .lock()
+            .execute_batch("PRAGMA query_only=ON")
+            .unwrap();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unblock_writes_for_test(&self) {
+        self.store
+            .conn
+            .lock()
+            .execute_batch("PRAGMA query_only=OFF")
+            .unwrap();
+    }
+
     /// Ignore placeholder labels: the OS adapter returns `None` on failure,
     /// so a cached `unknown` must not create a bogus usage row.
     fn usable(app: &str) -> Option<&str> {
