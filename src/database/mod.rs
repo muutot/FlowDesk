@@ -1,6 +1,8 @@
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::config::{DatabaseConfig, FallbackConfig, MongoConfig, SqliteConfig};
@@ -181,7 +183,7 @@ pub enum BackendType {
     MongoDb,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ImportMode {
     Overwrite,
     Merge,
@@ -428,7 +430,7 @@ pub trait DatabaseBackend: Send {
 /// One offline write buffered in the local fallback while the remote primary
 /// was unavailable. Replayed in order on reconnect; absolute full-day writes
 /// keep retries idempotent.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 enum PendingPrimaryWrite {
     Snapshot {
         date: String,
@@ -493,6 +495,16 @@ impl PendingPrimaryWrite {
     }
 }
 
+/// Durable copy of the unsynced state so a restart does not strand fallback
+/// writes or backup dirty dates. Persisted beside config/databases whenever a
+/// data directory is supplied.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SyncJournal {
+    backend: String,
+    dirty_dates: Vec<String>,
+    pending_primary: Vec<PendingPrimaryWrite>,
+}
+
 pub struct Database {
     inner: Box<dyn DatabaseBackend>,
     fallback: Option<Box<dyn DatabaseBackend>>,
@@ -507,6 +519,7 @@ pub struct Database {
     /// MongoDB primary only: offline writes buffered in the local fallback
     /// that must be replayed to the primary, in order.
     pending_primary: Vec<PendingPrimaryWrite>,
+    journal_path: Option<PathBuf>,
 }
 
 /// Persisted counters needed to seed today's in-memory base snapshot.
@@ -523,10 +536,35 @@ pub struct DayBase {
 }
 
 impl Database {
+    fn backend_name(kind: BackendType) -> &'static str {
+        match kind {
+            BackendType::Sqlite => "sqlite",
+            BackendType::MongoDb => "mongodb",
+        }
+    }
+
+    fn with_backends(
+        inner: Box<dyn DatabaseBackend>,
+        fallback: Option<Box<dyn DatabaseBackend>>,
+        data_dir: Option<&Path>,
+    ) -> Self {
+        let mut db = Database {
+            inner,
+            fallback,
+            disconnected: false,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+            journal_path: data_dir.map(|dir| dir.join("sync_journal.json")),
+        };
+        db.load_sync_journal();
+        db
+    }
+
     pub fn new_sqlite(
         cfg: &SqliteConfig,
         mongo_cfg: Option<&MongoConfig>,
-        data_dir: Option<&std::path::Path>,
+        data_dir: Option<&Path>,
     ) -> Self {
         let fallback = cfg
             .backup
@@ -548,21 +586,13 @@ impl Database {
                 }
             })
             .flatten();
-
-        Database {
-            inner: Box::new(SqliteBackend::new(cfg)),
-            fallback,
-            disconnected: false,
-            primary_offline: false,
-            dirty_dates: HashSet::new(),
-            pending_primary: Vec::new(),
-        }
+        Self::with_backends(Box::new(SqliteBackend::new(cfg)), fallback, data_dir)
     }
 
     fn new_mongodb_with_fallback(
         mongo_cfg: &MongoConfig,
         fallback_cfg: Option<&FallbackConfig>,
-        data_dir: Option<&std::path::Path>,
+        data_dir: Option<&Path>,
     ) -> Self {
         let backend = Box::new(MongoBackend::new(mongo_cfg, data_dir));
         let fallback = fallback_cfg.filter(|f| f.enable).map(|f| {
@@ -574,20 +604,12 @@ impl Database {
             let fb: Box<dyn DatabaseBackend> = Box::new(SqliteBackend::new(&sqlite_cfg));
             fb
         });
-
-        Database {
-            inner: backend,
-            fallback,
-            disconnected: false,
-            primary_offline: false,
-            dirty_dates: HashSet::new(),
-            pending_primary: Vec::new(),
-        }
+        Self::with_backends(backend, fallback, data_dir)
     }
 
     pub fn connect(
         db_cfg: &DatabaseConfig,
-        data_dir: Option<&std::path::Path>,
+        data_dir: Option<&Path>,
     ) -> Result<Self, String> {
         let mut db = match BackendType::from_str(&db_cfg.backend)? {
             BackendType::Sqlite => {
@@ -600,7 +622,155 @@ impl Database {
             ),
         };
         db.maybe_initial_sync(db_cfg);
+        db.reconcile_persisted_sync();
         Ok(db)
+    }
+
+    #[cfg(test)]
+    fn connect_with_backends_for_test(
+        inner: Box<dyn DatabaseBackend>,
+        fallback: Option<Box<dyn DatabaseBackend>>,
+        data_dir: Option<&Path>,
+    ) -> Self {
+        let mut db = Self::with_backends(inner, fallback, data_dir);
+        db.reconcile_persisted_sync();
+        db
+    }
+
+    /// Replay any durable unsynced state loaded from the journal before the
+    /// runtime starts reading today's base. If the remote is still down the
+    /// state stays persisted and later save-loop retries pick it up.
+    fn reconcile_persisted_sync(&mut self) {
+        if !self.needs_sync() {
+            return;
+        }
+        tinfo!("database", "Reconciling persisted sync state on startup...");
+        self.try_reconnect();
+    }
+
+    fn load_sync_journal(&mut self) {
+        let Some(path) = self.journal_path.as_deref() else {
+            return;
+        };
+        if !path.exists() {
+            return;
+        }
+        let text = match std::fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(e) => {
+                twarn!(
+                    "database",
+                    "Failed to read sync journal {}: {}",
+                    path.display(),
+                    e
+                );
+                return;
+            }
+        };
+        let journal: SyncJournal = match serde_json::from_str(&text) {
+            Ok(journal) => journal,
+            Err(e) => {
+                twarn!(
+                    "database",
+                    "Ignoring corrupt sync journal {}: {}",
+                    path.display(),
+                    e
+                );
+                return;
+            }
+        };
+        if journal.backend != Self::backend_name(self.inner.backend_type()) {
+            twarn!(
+                "database",
+                "Ignoring sync journal for backend '{}' (active '{}')",
+                journal.backend,
+                Self::backend_name(self.inner.backend_type())
+            );
+            return;
+        }
+        self.dirty_dates.extend(journal.dirty_dates);
+        self.pending_primary.extend(journal.pending_primary);
+        if !self.pending_primary.is_empty() {
+            if self.inner.backend_type() == BackendType::MongoDb {
+                self.primary_offline = true;
+            }
+            self.disconnected = true;
+        }
+        if !self.dirty_dates.is_empty() {
+            self.disconnected = true;
+        }
+        tinfo!(
+            "database",
+            "Loaded sync journal: {} dirty date(s), {} pending write(s)",
+            self.dirty_dates.len(),
+            self.pending_primary.len()
+        );
+    }
+
+    fn persist_sync_state(&self) {
+        let Some(path) = self.journal_path.as_deref() else {
+            return;
+        };
+        if self.dirty_dates.is_empty() && self.pending_primary.is_empty() {
+            if let Err(e) = std::fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    twarn!(
+                        "database",
+                        "Failed to remove sync journal {}: {}",
+                        path.display(),
+                        e
+                    );
+                }
+            }
+            return;
+        }
+        let mut dirty_dates: Vec<String> = self.dirty_dates.iter().cloned().collect();
+        dirty_dates.sort();
+        let journal = SyncJournal {
+            backend: Self::backend_name(self.inner.backend_type()).to_string(),
+            dirty_dates,
+            pending_primary: self.pending_primary.clone(),
+        };
+        let text = match serde_json::to_string(&journal) {
+            Ok(text) => text,
+            Err(e) => {
+                terror!("database", "Failed to serialize sync journal: {}", e);
+                return;
+            }
+        };
+        let tmp = path.with_extension("json.tmp");
+        if let Err(e) = std::fs::write(&tmp, text) {
+            twarn!(
+                "database",
+                "Failed to write sync journal {}: {}",
+                tmp.display(),
+                e
+            );
+            return;
+        }
+        if let Err(first_err) = std::fs::rename(&tmp, path) {
+            // Windows rename does not replace an existing destination.
+            if path.exists() {
+                if let Err(e) = std::fs::remove_file(path)
+                    .and_then(|()| std::fs::rename(&tmp, path))
+                {
+                    twarn!(
+                        "database",
+                        "Failed to commit sync journal {}: {}",
+                        path.display(),
+                        e
+                    );
+                }
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+                twarn!(
+                    "database",
+                    "Failed to commit sync journal {}: {}",
+                    path.display(),
+                    first_err
+                );
+            }
+        }
     }
 
     /// Full sync all primary data to backup on startup if `sync_on_start` is enabled.
@@ -724,6 +894,7 @@ impl Database {
             PendingPrimaryWrite::Increment { .. } | PendingPrimaryWrite::ImportAppStats { .. } => {}
         }
         self.pending_primary.push(op);
+        self.persist_sync_state();
     }
 
     fn write_with_fallback<F, P>(
@@ -768,6 +939,7 @@ impl Database {
                     // Replay is full-day and primary-authoritative, so the
                     // latest primary state repairs whatever this write missed.
                     self.dirty_dates.insert(date.to_string());
+                    self.persist_sync_state();
                 }
                 None => {}
             }
@@ -956,6 +1128,7 @@ impl Database {
             BackendType::Sqlite => {
                 if self.dirty_dates.is_empty() {
                     self.disconnected = false;
+                    self.persist_sync_state();
                     return;
                 }
                 tinfo!("database", "Primary reconnected");
@@ -965,6 +1138,7 @@ impl Database {
                 let dirty = std::mem::take(&mut self.dirty_dates);
                 if self.fallback.is_none() {
                     self.disconnected = false;
+                    self.persist_sync_state();
                     return;
                 }
                 tinfo!(
@@ -993,6 +1167,7 @@ impl Database {
                 // Stay degraded until every pending date is confirmed by the
                 // backup so try_reconnect keeps retrying the remainder.
                 self.disconnected = !self.dirty_dates.is_empty();
+                self.persist_sync_state();
                 if failed {
                     twarn!(
                         "database",
@@ -1103,6 +1278,7 @@ impl Database {
                 self.disconnected = self.primary_offline
                     || !self.pending_primary.is_empty()
                     || !self.dirty_dates.is_empty();
+                self.persist_sync_state();
                 if !self.disconnected {
                     tinfo!("database", "Primary reconnect sync complete");
                 }
@@ -1405,6 +1581,7 @@ impl Database {
             }
             None => {}
         }
+        self.persist_sync_state();
         Ok(())
     }
 }
@@ -1612,6 +1789,7 @@ mod tests {
             primary_offline: false,
             dirty_dates: HashSet::from(["2024-01-01".into()]),
             pending_primary: Vec::new(),
+            journal_path: None,
         };
         db.on_reconnect();
         assert!(db.dirty_dates.is_empty());
@@ -1651,6 +1829,7 @@ mod tests {
             primary_offline: false,
             dirty_dates: HashSet::from(["2024-01-01".into(), "2024-01-02".into()]),
             pending_primary: Vec::new(),
+            journal_path: None,
         };
         db.on_reconnect();
         // 2024-01-01 synced fine; 2024-01-02 failed and must stay dirty so a
@@ -1992,6 +2171,7 @@ mod tests {
             primary_offline: false,
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
+            journal_path: None,
         };
         db.on_reconnect();
         assert_eq!(
@@ -2025,6 +2205,7 @@ mod tests {
             primary_offline: false,
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
+            journal_path: None,
         };
         db.import_from_json_with_dates(
             r#"{"records":{"2024-01-02":{"a":200}}}"#,
@@ -2083,6 +2264,7 @@ mod tests {
             primary_offline: false,
             dirty_dates: HashSet::from(["2024-01-01".into(), "2024-01-02".into()]),
             pending_primary: Vec::new(),
+            journal_path: None,
         };
         db.on_reconnect();
         assert!(db.disconnected, "partial sync must stay degraded");
@@ -2116,6 +2298,7 @@ mod tests {
             primary_offline: false,
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
+            journal_path: None,
         };
         db.import_from_json_with_dates(
             r#"{"records":{"2024-03-01":{"a":200}}}"#,
@@ -2155,6 +2338,7 @@ mod tests {
             primary_offline: false,
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
+            journal_path: None,
         };
         let apps = HashMap::from([("code.exe".to_string(), (7u64, 1u64))]);
         db.upsert_day_snapshot(
@@ -2206,6 +2390,109 @@ mod tests {
         );
     }
 
+    fn temp_data_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "flowdesk-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn mongo_fallback_writes_survive_restart_and_replay_before_use() {
+        let dir = temp_data_dir("sync-journal-mongo");
+        let primary = FakeBackend::new(BackendType::MongoDb);
+        primary.set_fail_all_writes(true);
+        primary.set_ping_ok(false);
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        {
+            let mut db = Database::with_backends(
+                Box::new(primary.clone()),
+                Some(Box::new(fallback.clone())),
+                Some(&dir),
+            );
+            db.upsert_day_stats(
+                "2024-03-01",
+                &HashMap::from([("a".to_string(), 7u64)]),
+            )
+            .unwrap();
+            db.upsert_daily_summary("2024-03-01", 50, 40).unwrap();
+            assert!(!primary.has_day("2024-03-01"));
+            assert_eq!(fallback.day("2024-03-01").get("a"), Some(&7));
+            assert!(dir.join("sync_journal.json").exists());
+        }
+
+        // Simulate a restart: primary is reachable again, no in-memory state.
+        primary.set_fail_all_writes(false);
+        primary.set_ping_ok(true);
+        let db = Database::connect_with_backends_for_test(
+            Box::new(primary.clone()),
+            Some(Box::new(fallback.clone())),
+            Some(&dir),
+        );
+        assert_eq!(primary.day("2024-03-01").get("a"), Some(&7));
+        assert_eq!(db.get_daily_summary("2024-03-01"), Some((50, 40)));
+        assert!(
+            !fallback.has_day("2024-03-01"),
+            "fallback day clears only after primary confirmed the replay"
+        );
+        assert!(!db.needs_sync());
+        assert!(!dir.join("sync_journal.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sqlite_backup_dirty_journal_survives_until_backup_sync_succeeds() {
+        let dir = temp_data_dir("sync-journal-sqlite");
+        let primary = FakeBackend::new(BackendType::Sqlite);
+        primary.seed_day(
+            "2024-04-01",
+            HashMap::from([("a".into(), 9)]),
+            None,
+            HashMap::new(),
+        );
+        let fallback = FakeBackend::new(BackendType::MongoDb);
+        fallback.set_fail_all_writes(true);
+        {
+            let mut db = Database::with_backends(
+                Box::new(primary.clone()),
+                Some(Box::new(fallback.clone())),
+                Some(&dir),
+            );
+            db.upsert_day_stats(
+                "2024-04-01",
+                &HashMap::from([("a".to_string(), 10u64)]),
+            )
+            .unwrap();
+            assert_eq!(db.dirty_dates, HashSet::from(["2024-04-01".into()]));
+            assert!(dir.join("sync_journal.json").exists());
+        }
+
+        // Restart while the backup is still failing: dirty state stays durable.
+        let mut db = Database::connect_with_backends_for_test(
+            Box::new(primary.clone()),
+            Some(Box::new(fallback.clone())),
+            Some(&dir),
+        );
+        assert_eq!(db.dirty_dates, HashSet::from(["2024-04-01".into()]));
+        assert!(db.needs_sync());
+        assert!(dir.join("sync_journal.json").exists());
+        assert!(!fallback.has_day("2024-04-01"));
+
+        // Backup recovers: the next retry syncs and clears the journal.
+        fallback.set_fail_all_writes(false);
+        assert!(db.try_reconnect());
+        assert_eq!(fallback.day("2024-04-01").get("a"), Some(&10));
+        assert!(!db.needs_sync());
+        assert!(!dir.join("sync_journal.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn mongo_replay_failure_keeps_remaining_writes_and_fallback_day() {
         let primary = FakeBackend::new(BackendType::MongoDb);
@@ -2219,6 +2506,7 @@ mod tests {
             primary_offline: false,
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
+            journal_path: None,
         };
         db.upsert_day_stats("2024-02-01", &HashMap::from([("a".into(), 1)]))
             .unwrap();
