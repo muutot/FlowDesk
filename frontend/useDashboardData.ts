@@ -3,7 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import * as service from "./service";
 import { createStatsRefresh } from "./statsRefresh";
-import { foregroundFetchDecision } from "./foregroundFetch";
+import {
+  createForegroundFetchScheduler,
+  type ForegroundFetchScheduler,
+} from "./foregroundFetch";
 import { setDynamicCategories } from "./fgTheme";
 import type { ForegroundReport, Report, Status } from "./types";
 
@@ -15,11 +18,10 @@ import type { ForegroundReport, Report, Status } from "./types";
  * a permanent spin) and keeps App.tsx focused on rendering.
  *
  * Foreground data changes only on flush / import / category CRUD, so its
- * fetch is throttled to the data's own grain; the report stays live on
- * every revision. `refresh()` bumps the status/report revisions plus a
- * separate foreground revision, so explicit actions (import / export /
- * pause) re-fetch every dataset without ordinary stats updates bypassing
- * the foreground throttle.
+ * fetches go through a scheduler: ordinary stats revisions are throttled to
+ * at most one fetch per 30s (with a trailing refresh), while `refresh()`
+ * bumps a separate foreground revision so explicit actions (import / export /
+ * pause) re-fetch every dataset immediately.
  */
 export function useDashboardData(
   range: { start: string; end: string },
@@ -91,76 +93,59 @@ export function useDashboardData(
   // fetch it with the report so the apps page can show both metrics side by side.
   // The foreground page has its own day/week/month/year picker, independent of
   // the global range bar (different state, different fetch parameters).
-  const fgFetchInflight = useRef(false);
-  const fgRequestSeq = useRef(0);
-  const lastFgFetchAt = useRef(0);
-  const lastFgRangeKey = useRef("");
-  const lastFgRevision = useRef(-1);
+  const fgScheduler = useRef<ForegroundFetchScheduler<ForegroundReport> | null>(
+    null,
+  );
   useEffect(() => {
+    let disposed = false;
+    const scheduler = createForegroundFetchScheduler<ForegroundReport>({
+      hidden: document.hidden,
+      load: (target) =>
+        service.getForegroundTime(target.start, target.end, target.demo),
+      onResult: (r) => {
+        if (disposed) return;
+        setForeground(r);
+        setDynamicCategories(r.categories_meta);
+        // Real app icons resolve fresh while the process runs (self-healing
+        // on icon changes); closed apps fall back to the persistent icons/
+        // cache. Request them after the ranking arrives; results stay cached.
+        service.ingestAppIcons(
+          setAppIcons,
+          r.apps.map((a) => a.app),
+          () => disposed,
+        );
+      },
+      onError: () => {
+        if (!disposed) setForeground(null);
+      },
+    });
+    fgScheduler.current = scheduler;
+    const onVisibility = () => scheduler.setHidden(document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
+      scheduler.dispose();
+      fgScheduler.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const scheduler = fgScheduler.current;
+    if (!scheduler) return;
     if (!demo && !service.desktop) {
+      scheduler.cancel();
       setForeground(null);
       return;
     }
-    const rangeKey = fgRange.start + "|" + fgRange.end;
-    // An explicit request made while another fetch is in flight is dropped by
-    // the pure gate; the effect cleanup then cancels the stale response, and
-    // React starts the new effect with the new foreground revision. The
-    // request sequence guards against a late `.finally()` clearing the newer
-    // request's in-flight flag.
-    const decision = foregroundFetchDecision(
-      {
-        lastAt: lastFgFetchAt.current,
-        lastRangeKey: lastFgRangeKey.current,
-        lastRevision: lastFgRevision.current,
-      },
-      {
-        rangeKey,
-        revision: foregroundRevision,
-        now: Date.now(),
-      },
-    );
-    if (!decision.proceed) return;
-    lastFgRangeKey.current = rangeKey;
-    lastFgRevision.current = foregroundRevision;
-    fgFetchInflight.current = true;
-    const seqRef = fgRequestSeq;
-    let cancelled = false;
-    const fetchForeground = () => {
-      if (cancelled) return;
-      const requestSeq = ++seqRef.current;
-      fgFetchInflight.current = true;
-      service
-        .getForegroundTime(fgRange.start, fgRange.end, demo)
-        .then((r) => {
-          if (cancelled || requestSeq !== seqRef.current) return;
-          setForeground(r);
-          setDynamicCategories(r.categories_meta);
-          // Real app icons resolve fresh while the process runs (self-healing
-          // on icon changes); closed apps fall back to the persistent icons/
-          // cache. Request them after the ranking arrives; results stay cached.
-          service.ingestAppIcons(
-            setAppIcons,
-            r.apps.map((a) => a.app),
-            () => cancelled,
-          );
-        })
-        .catch(() => {
-          if (!cancelled && requestSeq === seqRef.current) setForeground(null);
-        })
-        .finally(() => {
-          if (cancelled || requestSeq !== seqRef.current) return;
-          fgFetchInflight.current = false;
-          lastFgFetchAt.current = Date.now();
-        });
-    };
-    fetchForeground();
-    return () => {
-      // A cancelled fetch must not block the next effect run (StrictMode
-      // remount / dependency change). `requestSeq` below additionally keeps a
-      // late completion from clearing the newer request's in-flight flag.
-      cancelled = true;
-    };
-  }, [fgRange.start, fgRange.end, demo, foregroundRevision]);
+    scheduler.update({
+      rangeKey: `${fgRange.start}|${fgRange.end}|${demo ? "demo" : "live"}`,
+      start: fgRange.start,
+      end: fgRange.end,
+      demo,
+      revision: foregroundRevision,
+    });
+  }, [fgRange.start, fgRange.end, demo, revision, foregroundRevision]);
 
   useEffect(() => {
     let cancelled = false,
