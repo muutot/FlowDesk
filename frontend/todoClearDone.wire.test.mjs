@@ -31,7 +31,7 @@ describe("清空已完成前确认并保存快照", () => {
   });
 
   it("确认弹窗显示完整已完成行数与快照说明后调用快照动作", () => {
-    expect(page).toContain("setClearDoneOpen(true)");
+    expect(page).toContain('setDialog({ kind: "clear-done" })');
     expect(page).toContain(
       "const doneRowCount = items.filter((item) => item.done).length;",
     );

@@ -14,9 +14,7 @@ describe("清单快捷键接线", () => {
       "input, textarea, select, dialog, [role='dialog'], [contenteditable]",
     );
     expect(page).toContain("e.defaultPrevented");
-    expect(page).toContain(
-      "detail || deleteId || clearDoneOpen || filterEditorOpen || reviewOpen",
-    );
+    expect(page).toContain("if (detail || dialog) return;");
   });
 
   it("A、/、J/K、0 与 R 对应清单动作", () => {

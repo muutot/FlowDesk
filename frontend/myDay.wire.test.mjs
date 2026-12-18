@@ -21,7 +21,7 @@ describe("我的今天接线", () => {
       "localStorage.setItem(TODO_MY_DAY_KEY, formatMyDayState(next))",
     );
     expect(page).toContain("if (service.todosDemo) return;");
-    expect(page).toContain("reconcileMyDay(myDay, items)");
+    expect(page).toContain("reconcileLoadedMyDay(myDay, items, itemsLoaded)");
     expect(page).toContain("toggleMyDaySelection(myDayView.state, item.id)");
   });
 
@@ -78,7 +78,7 @@ describe("我的今天接线", () => {
     expect(page).toContain("return reload().then(() => {");
     expect(page).toContain("if (joinMyDay && canJoinMyDay(created))");
     expect(page).toContain(
-      "storeMyDay(toggleMyDaySelection(myDayView.state, created.id));",
+      "storeMyDay((prev) => toggleMyDaySelection(prev, created.id));",
     );
     expect(page).toContain('aria-label="保存并加入我的今天"');
   });

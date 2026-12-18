@@ -235,6 +235,15 @@ function TodoModal({
 
 type TodoTab = "workbench" | "calendar" | "quadrants" | "list" | "meetings";
 
+// Global dialogs live at the TodoPage root instead of inside a tab branch so
+// opening them never depends on which tab is active. Using one discriminated
+// union also prevents two dialogs from being open (or stuck) at the same time.
+type TodoDialog =
+  | { kind: "review" }
+  | { kind: "filter-editor" }
+  | { kind: "clear-done" }
+  | { kind: "delete"; id: string };
+
 const TABS: { key: TodoTab; label: string; icon: typeof LayoutDashboard }[] = [
   { key: "workbench", label: "工作台", icon: LayoutDashboard },
   { key: "calendar", label: "日历", icon: CalendarDays },
@@ -273,8 +282,7 @@ export default function TodoPage() {
   // Set when the todo detail jumps to a linked meeting: the meetings tab opens
   // that meeting's editor once and then clears the request.
   const [openMeetingId, setOpenMeetingId] = useState<string | null>(null);
-  const [deleteId, setDeleteId] = useState<string | null>(null);
-  const [clearDoneOpen, setClearDoneOpen] = useState(false);
+  const [dialog, setDialog] = useState<TodoDialog | null>(null);
   const [smartView, setSmartView] = useState<
     "all" | "today" | "important" | "planned" | "completed"
   >("all");
@@ -342,9 +350,7 @@ export default function TodoPage() {
       }),
     };
   }, [items, myDayView.state]);
-  const [filterEditorOpen, setFilterEditorOpen] = useState(false);
   const [filterEditorError, setFilterEditorError] = useState("");
-  const [reviewOpen, setReviewOpen] = useState(false);
   const [reviewStep, setReviewStep] = useState<WeeklyReviewStep>("inbox");
   const [reviewDecisions, setReviewDecisions] = useState<
     WeeklyReviewDecision[]
@@ -413,6 +419,7 @@ export default function TodoPage() {
         ? (JSON.parse(JSON.stringify(saved)) as TodoSavedFilter)
         : createSavedFilterDraft(savedFilters.map((entry) => entry.id)),
     );
+    setDialog({ kind: "filter-editor" });
   };
   const saveFilter = () => {
     const result = saveSavedFilter(savedFilters, filterDraft);
@@ -422,7 +429,7 @@ export default function TodoPage() {
     }
     storeFilters(result.filters);
     selectFilterView({ type: "saved", id: result.saved.id });
-    setFilterEditorOpen(false);
+    setDialog(null);
   };
 
   const openDetail = (
@@ -543,16 +550,23 @@ export default function TodoPage() {
   const stats = todoStats(items);
   const byId = useMemo(() => new Map(items.map((i) => [i.id, i])), [items]);
   const detail = detailId ? (byId.get(detailId) ?? null) : null;
+  const pendingDelete =
+    dialog?.kind === "delete" ? (byId.get(dialog.id) ?? null) : null;
+  useEffect(() => {
+    if (itemsLoaded && dialog?.kind === "delete" && !byId.has(dialog.id)) {
+      setDialog(null);
+    }
+  }, [byId, dialog, itemsLoaded]);
 
   const deleteItem = (item: TodoItem) => {
     const hasChildren = items.some(
       (candidate) => candidate.parent_id === item.id,
     );
-    if (hasChildren && deleteId !== item.id) {
-      setDeleteId(item.id);
+    if (hasChildren && !(dialog?.kind === "delete" && dialog.id === item.id)) {
+      setDialog({ kind: "delete", id: item.id });
       return;
     }
-    setDeleteId(null);
+    setDialog(null);
     void run(async () => {
       await service.deleteTodo(item.id);
       if (detailId === item.id) setDetailId(null);
@@ -962,8 +976,7 @@ export default function TodoPage() {
           ))
       )
         return;
-      if (detail || deleteId || clearDoneOpen || filterEditorOpen || reviewOpen)
-        return;
+      if (detail || dialog) return;
       if (e.key === "a" || e.key === "A") {
         e.preventDefault();
         listTabShortcut("add");
@@ -982,22 +995,15 @@ export default function TodoPage() {
       } else if (e.key === "r" || e.key === "R") {
         e.preventDefault();
         setTab("list");
-        setReviewOpen(true);
+        setDialog({ kind: "review" });
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [
-    detail,
-    deleteId,
-    clearDoneOpen,
-    filterEditorOpen,
-    reviewOpen,
-    listTabShortcut,
-  ]);
+  }, [detail, dialog, listTabShortcut]);
 
   const doneRowCount = items.filter((item) => item.done).length;
-  const clearDoneDialog = clearDoneOpen && (
+  const clearDoneDialog = dialog?.kind === "clear-done" && (
     <TodoDeleteDialog
       title="清空已完成？"
       message={`将删除 ${doneRowCount} 条已完成的待办（含已完成父项和子项）。`}
@@ -1007,9 +1013,9 @@ export default function TodoPage() {
           : "浏览器演示没有本地快照文件，也不会写入本地数据。"
       }
       confirmLabel="确认清空"
-      onCancel={() => setClearDoneOpen(false)}
+      onCancel={() => setDialog(null)}
       onConfirm={() => {
-        setClearDoneOpen(false);
+        setDialog(null);
         void run(() => service.clearDoneTodosWithSnapshot());
       }}
     />
@@ -1105,7 +1111,7 @@ export default function TodoPage() {
             className="primary-button todo-workbench-review"
             aria-label="开始周回顾"
             title="快捷键：R"
-            onClick={() => setReviewOpen(true)}
+            onClick={() => setDialog({ kind: "review" })}
           >
             <ClipboardCheck size={14} aria-hidden="true" />
             开始五步周回顾
@@ -1143,7 +1149,7 @@ export default function TodoPage() {
                 className="secondary-button todo-review-open"
                 aria-label="开始周回顾"
                 title="快捷键：R"
-                onClick={() => setReviewOpen(true)}
+                onClick={() => setDialog({ kind: "review" })}
               >
                 <ClipboardCheck size={13} aria-hidden="true" />
                 周回顾
@@ -1387,7 +1393,7 @@ export default function TodoPage() {
                       disabled={busy}
                       onClick={() => {
                         if (groups.done.length === 0) return;
-                        setClearDoneOpen(true);
+                        setDialog({ kind: "clear-done" });
                       }}
                     >
                       <Trash2 size={13} />
@@ -1409,405 +1415,395 @@ export default function TodoPage() {
             </>
           )}
 
-          {reviewOpen && (
-            <TodoModal
-              aria-label="周回顾"
-              className="todo-review-dialog"
-              onClose={() => setReviewOpen(false)}
-            >
-              <div className="dialog-heading">
-                <h2>周回顾</h2>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="关闭周回顾"
-                  onClick={() => setReviewOpen(false)}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-              <p className="todo-filter-note">
-                {reviewData.start} ~ {reviewData.end} ·
-                手动整理与决定，不写入待办内容。
-              </p>
-              <div
-                className="todo-review-steps"
-                role="tablist"
-                aria-label="回顾步骤"
-              >
-                {reviewSteps.map((step) => (
-                  <button
-                    key={step.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={reviewStep === step.key}
-                    className={reviewStep === step.key ? "selected" : ""}
-                    onClick={() => {
-                      setReviewStep(step.key);
-                      setReviewChoice("");
-                      setReviewTargetId(null);
-                    }}
-                  >
-                    {step.label}
-                  </button>
-                ))}
-              </div>
-              <div className="todo-review-body" role="tabpanel">
-                {reviewStep === "load" ? (
-                  <>
-                    <p>
-                      本周估时{" "}
-                      {Math.round((reviewData.load.totalMinutes / 60) * 10) /
-                        10}{" "}
-                      小时， 共 {reviewData.load.taskCount} 项带估时任务。
-                    </p>
-                    <div className="todo-review-load">
-                      {reviewData.load.byDay.map((day) => (
-                        <span
-                          key={day.date}
-                          title={`${day.date} · ${day.minutes} 分钟`}
-                        >
-                          <i>{day.date.slice(5)}</i>
-                          <b
-                            style={{
-                              height: `${Math.min(100, day.minutes / 3)}%`,
-                            }}
-                          />
-                        </span>
-                      ))}
-                    </div>
-                    <div
-                      className="todo-review-targets"
-                      role="group"
-                      aria-label="选择本周估时任务"
-                    >
-                      <ul className="todo-list">
-                        {reviewTargets.load.slice(0, 8).map(reviewTargetButton)}
-                      </ul>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <p>
-                      {reviewStep === "inbox"
-                        ? `${reviewTargets.inbox.length} 项未安排任务等待整理。`
-                        : reviewStep === "overdue"
-                          ? `${reviewTargets.overdue.length} 项逾期，截止日不会被回顾改动。`
-                          : reviewStep === "stale"
-                            ? `${reviewTargets.stale.length} 项超过 14 天没有新进展。`
-                            : `${reviewTargets.next_week.length} 项高优先级任务可成为下周重点。`}
-                    </p>
-                    <ul className="todo-list">
-                      {reviewTargets[reviewStep]
-                        .slice(0, 8)
-                        .map(reviewTargetButton)}
-                    </ul>
-                  </>
-                )}
-                <label className="todo-review-choice">
-                  本步决定
-                  <DropdownSelect
-                    ariaLabel="回顾决定"
-                    value={reviewChoice}
-                    options={[
-                      { value: "", label: "请选择" },
-                      ...reviewChoiceOptions[reviewStep].map((choice) => ({
-                        value: choice,
-                        label: choice,
-                      })),
-                    ]}
-                    onChange={setReviewChoice}
-                  />
-                </label>
-                <label className="todo-review-note">
-                  备注（可选）
-                  <input
-                    aria-label="回顾备注"
-                    value={reviewNote}
-                    onChange={(e) => setReviewNote(e.target.value)}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="primary-button"
-                  disabled={!reviewChoice}
-                  onClick={recordReviewDecision}
-                >
-                  记录决定
-                </button>
-              </div>
-              {reviewDecisions.length > 0 && (
-                <div className="todo-review-decisions" role="status">
-                  <b>本轮决定 {reviewDecisions.length} 条</b>
-                  {reviewDecisions.slice(-3).map((decision) => (
-                    <span key={decision.id}>
-                      {
-                        reviewSteps.find((step) => step.key === decision.step)
-                          ?.label
-                      }{" "}
-                      · {decision.decision}
-                      <span className="todo-review-decision-target">
-                        {decision.targetId
-                          ? (byId.get(decision.targetId)?.title ??
-                            "已移除的对象")
-                          : "未选择对象"}
-                      </span>
-                      {decision.note ? ` · ${decision.note}` : ""}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </TodoModal>
-          )}
-
-          {filterEditorOpen && (
-            <TodoModal
-              aria-label="保存筛选"
-              className="todo-filter-dialog"
-              initialFocusRef={filterNameRef}
-              onClose={() => setFilterEditorOpen(false)}
-            >
-              <div className="dialog-heading">
-                <h2>保存筛选</h2>
-                <button
-                  type="button"
-                  className="icon-button"
-                  aria-label="关闭筛选编辑"
-                  onClick={() => setFilterEditorOpen(false)}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-              <p className="todo-filter-note">
-                仅保存在本机浏览器视图设置中，不写入 todos.json。
-              </p>
-              <label className="todo-filter-name">
-                <span>名称</span>
-                <input
-                  ref={filterNameRef}
-                  aria-label="筛选名称"
-                  maxLength={TODO_FILTER_NAME_MAX}
-                  value={filterDraft.name}
-                  onChange={(e) =>
-                    setFilterDraft({ ...filterDraft, name: e.target.value })
-                  }
-                />
-              </label>
-              <div className="todo-filter-match-row">
-                <span
-                  className="todo-filter-label"
-                  id="todo-filter-match-label"
-                >
-                  条件组合
-                </span>
-                <div
-                  className="todo-filter-match"
-                  role="group"
-                  aria-labelledby="todo-filter-match-label"
-                >
-                  {(
-                    [
-                      { value: "all", label: "满足全部" },
-                      { value: "any", label: "满足任一" },
-                    ] as const
-                  ).map((option) => (
-                    <button
-                      key={option.value}
-                      type="button"
-                      aria-pressed={filterDraft.match === option.value}
-                      className={
-                        filterDraft.match === option.value ? "selected" : ""
-                      }
-                      onClick={() =>
-                        setFilterDraft({
-                          ...filterDraft,
-                          match: option.value,
-                        })
-                      }
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="todo-filter-conditions">
-                {filterDraft.conditions.map((condition, index) => {
-                  const operators = SAVED_FILTER_OPERATORS[condition.field];
-                  const values = SAVED_FILTER_VALUES[condition.field];
-                  const needsValue =
-                    condition.operator !== "is_empty" &&
-                    condition.operator !== "not_empty";
-                  const changeCondition = (
-                    patch: Partial<typeof condition>,
-                  ) => {
-                    const next = [...filterDraft.conditions];
-                    next[index] = { ...condition, ...patch };
-                    setFilterDraft({ ...filterDraft, conditions: next });
-                  };
-                  return (
-                    <div
-                      key={index}
-                      className={`todo-filter-condition${
-                        needsValue ? "" : " no-value"
-                      }`}
-                    >
-                      <DropdownSelect
-                        ariaLabel={`第 ${index + 1} 条筛选字段`}
-                        value={condition.field}
-                        options={Object.keys(SAVED_FILTER_OPERATORS).map(
-                          (field) => ({
-                            value: field,
-                            label: {
-                              title: "标题",
-                              notes: "备注",
-                              tags: "标签",
-                              priority: "优先级",
-                              due_date: "截止日期",
-                              status: "状态",
-                            }[field as TodoSavedFilterField],
-                          }),
-                        )}
-                        onChange={(field) => {
-                          const nextField = field as TodoSavedFilterField;
-                          const nextOperator =
-                            SAVED_FILTER_OPERATORS[nextField][0].value;
-                          changeCondition({
-                            field: nextField,
-                            operator: nextOperator,
-                            value: undefined,
-                          });
-                        }}
-                      />
-                      <DropdownSelect
-                        ariaLabel={`第 ${index + 1} 条筛选比较`}
-                        value={condition.operator}
-                        options={operators}
-                        onChange={(operator) =>
-                          changeCondition({
-                            operator: operator as TodoSavedFilterOperator,
-                            value: undefined,
-                          })
-                        }
-                      />
-                      {needsValue && (
-                        <div className="todo-filter-value">
-                          {values.length ? (
-                            <DropdownSelect
-                              ariaLabel={`第 ${index + 1} 条筛选值`}
-                              value={String(condition.value ?? "")}
-                              options={values}
-                              onChange={(value) =>
-                                changeCondition({
-                                  value:
-                                    condition.field === "priority"
-                                      ? Number(value)
-                                      : value,
-                                })
-                              }
-                            />
-                          ) : (
-                            <input
-                              aria-label={`第 ${index + 1} 条筛选值`}
-                              placeholder="输入关键词"
-                              value={String(condition.value ?? "")}
-                              onChange={(e) =>
-                                changeCondition({ value: e.target.value })
-                              }
-                            />
-                          )}
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-label={`删除第 ${index + 1} 条条件`}
-                        disabled={filterDraft.conditions.length === 1}
-                        onClick={() =>
-                          setFilterDraft({
-                            ...filterDraft,
-                            conditions: filterDraft.conditions.filter(
-                              (_, i) => i !== index,
-                            ),
-                          })
-                        }
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-              {filterEditorError && (
-                <p className="error-text" role="alert">
-                  {filterEditorError}
-                </p>
-              )}
-              <div className="todo-filter-actions">
-                {filterDraft.id.trim() !== "" &&
-                  savedFilters.some((entry) => entry.id === filterDraft.id) && (
-                    <button
-                      type="button"
-                      className="secondary-button todo-filter-delete"
-                      onClick={() => {
-                        storeFilters(
-                          savedFilters.filter(
-                            (entry) => entry.id !== filterDraft.id,
-                          ),
-                        );
-                        selectFilterView({ type: "all" });
-                        setFilterEditorOpen(false);
-                      }}
-                    >
-                      删除筛选
-                    </button>
-                  )}
-                <button
-                  type="button"
-                  className="secondary-button"
-                  disabled={
-                    filterDraft.conditions.length >= TODO_FILTER_CONDITIONS_MAX
-                  }
-                  onClick={() =>
-                    setFilterDraft({
-                      ...filterDraft,
-                      conditions: [
-                        ...filterDraft.conditions,
-                        { field: "title", operator: "contains", value: "" },
-                      ],
-                    })
-                  }
-                >
-                  添加条件
-                </button>
-                <button
-                  type="button"
-                  className="primary-button"
-                  onClick={saveFilter}
-                >
-                  保存筛选
-                </button>
-              </div>
-            </TodoModal>
-          )}
-
-          {clearDoneDialog}
-          {deleteId && (
-            <TodoDeleteDialog
-              title="删除待办？"
-              message="该待办含有子项，删除会同时删除所有子项及其下级子项，且不可恢复。"
-              onCancel={() => setDeleteId(null)}
-              onConfirm={() => {
-                const target = byId.get(deleteId);
-                if (target) deleteItem(target);
-              }}
-            />
-          )}
-
           <Note>
             待办只存本机 <code>todos.json</code>
             ，不进入键鼠统计与备份文件；只记录你写的文字，绝不读取输入内容。
           </Note>
         </Panel>
+      )}
+
+      {dialog?.kind === "review" && (
+        <TodoModal
+          aria-label="周回顾"
+          className="todo-review-dialog"
+          onClose={() => setDialog(null)}
+        >
+          <div className="dialog-heading">
+            <h2>周回顾</h2>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="关闭周回顾"
+              onClick={() => setDialog(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <p className="todo-filter-note">
+            {reviewData.start} ~ {reviewData.end} ·
+            手动整理与决定，不写入待办内容。
+          </p>
+          <div
+            className="todo-review-steps"
+            role="tablist"
+            aria-label="回顾步骤"
+          >
+            {reviewSteps.map((step) => (
+              <button
+                key={step.key}
+                type="button"
+                role="tab"
+                aria-selected={reviewStep === step.key}
+                className={reviewStep === step.key ? "selected" : ""}
+                onClick={() => {
+                  setReviewStep(step.key);
+                  setReviewChoice("");
+                  setReviewTargetId(null);
+                }}
+              >
+                {step.label}
+              </button>
+            ))}
+          </div>
+          <div className="todo-review-body" role="tabpanel">
+            {reviewStep === "load" ? (
+              <>
+                <p>
+                  本周估时{" "}
+                  {Math.round((reviewData.load.totalMinutes / 60) * 10) / 10}{" "}
+                  小时， 共 {reviewData.load.taskCount} 项带估时任务。
+                </p>
+                <div className="todo-review-load">
+                  {reviewData.load.byDay.map((day) => (
+                    <span
+                      key={day.date}
+                      title={`${day.date} · ${day.minutes} 分钟`}
+                    >
+                      <i>{day.date.slice(5)}</i>
+                      <b
+                        style={{
+                          height: `${Math.min(100, day.minutes / 3)}%`,
+                        }}
+                      />
+                    </span>
+                  ))}
+                </div>
+                <div
+                  className="todo-review-targets"
+                  role="group"
+                  aria-label="选择本周估时任务"
+                >
+                  <ul className="todo-list">
+                    {reviewTargets.load.slice(0, 8).map(reviewTargetButton)}
+                  </ul>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>
+                  {reviewStep === "inbox"
+                    ? `${reviewTargets.inbox.length} 项未安排任务等待整理。`
+                    : reviewStep === "overdue"
+                      ? `${reviewTargets.overdue.length} 项逾期，截止日不会被回顾改动。`
+                      : reviewStep === "stale"
+                        ? `${reviewTargets.stale.length} 项超过 14 天没有新进展。`
+                        : `${reviewTargets.next_week.length} 项高优先级任务可成为下周重点。`}
+                </p>
+                <ul className="todo-list">
+                  {reviewTargets[reviewStep]
+                    .slice(0, 8)
+                    .map(reviewTargetButton)}
+                </ul>
+              </>
+            )}
+            <label className="todo-review-choice">
+              本步决定
+              <DropdownSelect
+                ariaLabel="回顾决定"
+                value={reviewChoice}
+                options={[
+                  { value: "", label: "请选择" },
+                  ...reviewChoiceOptions[reviewStep].map((choice) => ({
+                    value: choice,
+                    label: choice,
+                  })),
+                ]}
+                onChange={setReviewChoice}
+              />
+            </label>
+            <label className="todo-review-note">
+              备注（可选）
+              <input
+                aria-label="回顾备注"
+                value={reviewNote}
+                onChange={(e) => setReviewNote(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="primary-button"
+              disabled={!reviewChoice}
+              onClick={recordReviewDecision}
+            >
+              记录决定
+            </button>
+          </div>
+          {reviewDecisions.length > 0 && (
+            <div className="todo-review-decisions" role="status">
+              <b>本轮决定 {reviewDecisions.length} 条</b>
+              {reviewDecisions.slice(-3).map((decision) => (
+                <span key={decision.id}>
+                  {
+                    reviewSteps.find((step) => step.key === decision.step)
+                      ?.label
+                  }{" "}
+                  · {decision.decision}
+                  <span className="todo-review-decision-target">
+                    {decision.targetId
+                      ? (byId.get(decision.targetId)?.title ?? "已移除的对象")
+                      : "未选择对象"}
+                  </span>
+                  {decision.note ? ` · ${decision.note}` : ""}
+                </span>
+              ))}
+            </div>
+          )}
+        </TodoModal>
+      )}
+
+      {dialog?.kind === "filter-editor" && (
+        <TodoModal
+          aria-label="保存筛选"
+          className="todo-filter-dialog"
+          initialFocusRef={filterNameRef}
+          onClose={() => setDialog(null)}
+        >
+          <div className="dialog-heading">
+            <h2>保存筛选</h2>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="关闭筛选编辑"
+              onClick={() => setDialog(null)}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <p className="todo-filter-note">
+            仅保存在本机浏览器视图设置中，不写入 todos.json。
+          </p>
+          <label className="todo-filter-name">
+            <span>名称</span>
+            <input
+              ref={filterNameRef}
+              aria-label="筛选名称"
+              maxLength={TODO_FILTER_NAME_MAX}
+              value={filterDraft.name}
+              onChange={(e) =>
+                setFilterDraft({ ...filterDraft, name: e.target.value })
+              }
+            />
+          </label>
+          <div className="todo-filter-match-row">
+            <span className="todo-filter-label" id="todo-filter-match-label">
+              条件组合
+            </span>
+            <div
+              className="todo-filter-match"
+              role="group"
+              aria-labelledby="todo-filter-match-label"
+            >
+              {(
+                [
+                  { value: "all", label: "满足全部" },
+                  { value: "any", label: "满足任一" },
+                ] as const
+              ).map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={filterDraft.match === option.value}
+                  className={
+                    filterDraft.match === option.value ? "selected" : ""
+                  }
+                  onClick={() =>
+                    setFilterDraft({
+                      ...filterDraft,
+                      match: option.value,
+                    })
+                  }
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="todo-filter-conditions">
+            {filterDraft.conditions.map((condition, index) => {
+              const operators = SAVED_FILTER_OPERATORS[condition.field];
+              const values = SAVED_FILTER_VALUES[condition.field];
+              const needsValue =
+                condition.operator !== "is_empty" &&
+                condition.operator !== "not_empty";
+              const changeCondition = (patch: Partial<typeof condition>) => {
+                const next = [...filterDraft.conditions];
+                next[index] = { ...condition, ...patch };
+                setFilterDraft({ ...filterDraft, conditions: next });
+              };
+              return (
+                <div
+                  key={index}
+                  className={`todo-filter-condition${
+                    needsValue ? "" : " no-value"
+                  }`}
+                >
+                  <DropdownSelect
+                    ariaLabel={`第 ${index + 1} 条筛选字段`}
+                    value={condition.field}
+                    options={Object.keys(SAVED_FILTER_OPERATORS).map(
+                      (field) => ({
+                        value: field,
+                        label: {
+                          title: "标题",
+                          notes: "备注",
+                          tags: "标签",
+                          priority: "优先级",
+                          due_date: "截止日期",
+                          status: "状态",
+                        }[field as TodoSavedFilterField],
+                      }),
+                    )}
+                    onChange={(field) => {
+                      const nextField = field as TodoSavedFilterField;
+                      const nextOperator =
+                        SAVED_FILTER_OPERATORS[nextField][0].value;
+                      changeCondition({
+                        field: nextField,
+                        operator: nextOperator,
+                        value: undefined,
+                      });
+                    }}
+                  />
+                  <DropdownSelect
+                    ariaLabel={`第 ${index + 1} 条筛选比较`}
+                    value={condition.operator}
+                    options={operators}
+                    onChange={(operator) =>
+                      changeCondition({
+                        operator: operator as TodoSavedFilterOperator,
+                        value: undefined,
+                      })
+                    }
+                  />
+                  {needsValue && (
+                    <div className="todo-filter-value">
+                      {values.length ? (
+                        <DropdownSelect
+                          ariaLabel={`第 ${index + 1} 条筛选值`}
+                          value={String(condition.value ?? "")}
+                          options={values}
+                          onChange={(value) =>
+                            changeCondition({
+                              value:
+                                condition.field === "priority"
+                                  ? Number(value)
+                                  : value,
+                            })
+                          }
+                        />
+                      ) : (
+                        <input
+                          aria-label={`第 ${index + 1} 条筛选值`}
+                          placeholder="输入关键词"
+                          value={String(condition.value ?? "")}
+                          onChange={(e) =>
+                            changeCondition({ value: e.target.value })
+                          }
+                        />
+                      )}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label={`删除第 ${index + 1} 条条件`}
+                    disabled={filterDraft.conditions.length === 1}
+                    onClick={() =>
+                      setFilterDraft({
+                        ...filterDraft,
+                        conditions: filterDraft.conditions.filter(
+                          (_, i) => i !== index,
+                        ),
+                      })
+                    }
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          {filterEditorError && (
+            <p className="error-text" role="alert">
+              {filterEditorError}
+            </p>
+          )}
+          <div className="todo-filter-actions">
+            {filterDraft.id.trim() !== "" &&
+              savedFilters.some((entry) => entry.id === filterDraft.id) && (
+                <button
+                  type="button"
+                  className="secondary-button todo-filter-delete"
+                  onClick={() => {
+                    storeFilters(
+                      savedFilters.filter(
+                        (entry) => entry.id !== filterDraft.id,
+                      ),
+                    );
+                    selectFilterView({ type: "all" });
+                    setDialog(null);
+                  }}
+                >
+                  删除筛选
+                </button>
+              )}
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={
+                filterDraft.conditions.length >= TODO_FILTER_CONDITIONS_MAX
+              }
+              onClick={() =>
+                setFilterDraft({
+                  ...filterDraft,
+                  conditions: [
+                    ...filterDraft.conditions,
+                    { field: "title", operator: "contains", value: "" },
+                  ],
+                })
+              }
+            >
+              添加条件
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              onClick={saveFilter}
+            >
+              保存筛选
+            </button>
+          </div>
+        </TodoModal>
+      )}
+
+      {clearDoneDialog}
+      {pendingDelete && (
+        <TodoDeleteDialog
+          title="删除待办？"
+          message="该待办含有子项，删除会同时删除所有子项及其下级子项，且不可恢复。"
+          onCancel={() => setDialog(null)}
+          onConfirm={() => deleteItem(pendingDelete)}
+        />
       )}
 
       {detail &&

@@ -421,9 +421,7 @@ describe("清单页键盘快捷键", () => {
       "input, textarea, select, dialog, [role='dialog'], [contenteditable]",
     );
     expect(page).toContain("e.defaultPrevented");
-    expect(page).toContain(
-      "detail || deleteId || clearDoneOpen || filterEditorOpen",
-    );
+    expect(page).toContain("if (detail || dialog) return;");
   });
 
   it("A 新增、/ 搜索、J/K 切换、0 清除筛选", () => {
@@ -605,7 +603,7 @@ describe("有子项删除需确认", () => {
 
   it("删除守卫检查子项，确认框只在有子项时弹出", () => {
     expect(page).toContain("candidate.parent_id === item.id");
-    expect(page).toContain("setDeleteId(item.id)");
+    expect(page).toContain('setDialog({ kind: "delete", id: item.id })');
     expect(page).toContain('title="删除待办？"');
     expect(page).toContain("删除会同时删除所有子项");
     expect(page).toContain("onDelete={deleteItem}");
