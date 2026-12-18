@@ -237,12 +237,14 @@ impl Runtime {
     }
     pub fn flush(&self) -> Result<(), String> {
         let _operation = self.operation.lock();
+        // Even a clean flush retries a degraded database connection so pending
+        // backup/fallback sync work is not stranded while no new input arrives.
+        self.db.lock().try_reconnect();
         // No-op saves must not rewrite the full day or invalidate caches.
         if !self.data.read().has_pending_changes() && self.last_save_error.lock().is_none() {
             return Ok(());
         }
         let result: Result<(), String> = (|| {
-            self.db.lock().try_reconnect();
             let batch = self.data.write().prepare_flush();
             batch.persist(&mut self.db.lock())?;
             self.activity.lock().flush(&batch.activity)?;
@@ -942,7 +944,10 @@ async fn save_loop(
         if *stop.borrow() {
             break;
         }
-        if !rt.data.read().has_pending_changes() && rt.last_save_error.lock().is_none() {
+        if !rt.data.read().has_pending_changes()
+            && rt.last_save_error.lock().is_none()
+            && !rt.db.lock().needs_sync()
+        {
             tokio::select! {
                 result = changes.changed() => { if result.is_err() { break; } },
                 _ = stop.changed() => break,

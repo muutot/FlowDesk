@@ -385,14 +385,95 @@ pub trait DatabaseBackend: Send {
     fn clear_all(&self) -> Result<(), String> {
         panic!("DatabaseBackend::clear_all not implemented for this backend");
     }
+    /// Delete one day from a local offline fallback buffer after the primary
+    /// confirmed that day's replay. Backends that are never used as an
+    /// offline buffer may leave this unsupported.
+    fn clear_day(&self, _date_str: &str) -> Result<(), String> {
+        Err("clear_day is not supported by this backend".to_string())
+    }
+}
+
+/// One offline write buffered in the local fallback while the remote primary
+/// was unavailable. Replayed in order on reconnect; absolute full-day writes
+/// keep retries idempotent.
+#[derive(Clone, Debug)]
+enum PendingPrimaryWrite {
+    Snapshot {
+        date: String,
+        data: HashMap<String, u64>,
+        peaks: (u64, u64),
+        apps: HashMap<String, (u64, u64)>,
+    },
+    Counts {
+        date: String,
+        data: HashMap<String, u64>,
+    },
+    Increment {
+        date: String,
+        data: HashMap<String, u64>,
+    },
+    Summary {
+        date: String,
+        peaks: (u64, u64),
+    },
+    AppStats {
+        date: String,
+        apps: HashMap<String, (u64, u64)>,
+    },
+    ImportAppStats {
+        date: String,
+        apps: HashMap<String, (u64, u64)>,
+        mode: ImportMode,
+    },
+}
+
+impl PendingPrimaryWrite {
+    fn date(&self) -> &str {
+        match self {
+            Self::Snapshot { date, .. }
+            | Self::Counts { date, .. }
+            | Self::Increment { date, .. }
+            | Self::Summary { date, .. }
+            | Self::AppStats { date, .. }
+            | Self::ImportAppStats { date, .. } => date,
+        }
+    }
+
+    fn replay(&self, primary: &dyn DatabaseBackend) -> Result<(), String> {
+        match self {
+            Self::Snapshot {
+                date,
+                data,
+                peaks,
+                apps,
+            } => primary.upsert_day_snapshot(date, data, *peaks, apps),
+            Self::Counts { date, data } => primary.upsert_day_stats(date, data),
+            Self::Increment { date, data } => primary.merge_incremental_stats(date, data),
+            Self::Summary { date, peaks } => {
+                primary.upsert_daily_summary(date, peaks.0, peaks.1)
+            }
+            Self::AppStats { date, apps } => primary.upsert_daily_app_stats(date, apps),
+            Self::ImportAppStats { date, apps, mode } => {
+                primary.import_daily_app_stats(date, apps, *mode)
+            }
+        }
+    }
 }
 
 pub struct Database {
     inner: Box<dyn DatabaseBackend>,
     fallback: Option<Box<dyn DatabaseBackend>>,
     disconnected: bool,
-    /// Dates modified while backup was offline; synced on reconnect.
+    /// MongoDB primary only: the remote primary rejected the last write/ping,
+    /// so writes must go to the local fallback until replay succeeds.
+    primary_offline: bool,
+    /// Dates whose primary data has not yet reached the backup/fallback
+    /// mirror. SQLite primary: dates changed while the backup was offline.
+    /// MongoDB primary: imported dates whose fallback mirror write failed.
     dirty_dates: HashSet<String>,
+    /// MongoDB primary only: offline writes buffered in the local fallback
+    /// that must be replayed to the primary, in order.
+    pending_primary: Vec<PendingPrimaryWrite>,
 }
 
 /// Persisted counters needed to seed today's in-memory base snapshot.
@@ -439,7 +520,9 @@ impl Database {
             inner: Box::new(SqliteBackend::new(cfg)),
             fallback,
             disconnected: false,
+            primary_offline: false,
             dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
         }
     }
 
@@ -463,7 +546,9 @@ impl Database {
             inner: backend,
             fallback,
             disconnected: false,
+            primary_offline: false,
             dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
         }
     }
 
@@ -488,6 +573,11 @@ impl Database {
     /// Full sync all primary data to backup on startup if `sync_on_start` is enabled.
     /// Used when switching to a new backup instance that already has data.
     fn maybe_initial_sync(&mut self, db_cfg: &DatabaseConfig) {
+        // `sqlite.backup` describes the SQLite-primary -> MongoDB backup
+        // topology only. A MongoDB primary uses `mongodb.fallback` instead.
+        if self.inner.backend_type() != BackendType::Sqlite {
+            return;
+        }
         let Some(backup) = db_cfg.sqlite.backup.as_ref() else {
             return;
         };
@@ -570,14 +660,50 @@ impl Database {
     /// retry, because the primary is the read source of truth and returning
     /// `Ok` here would let the flush acknowledge (and clear) a delta whose
     /// data never reached the primary.
-    fn write_with_fallback<F>(
+    /// Buffer one offline write for ordered replay to a MongoDB primary,
+    /// coalescing absolute operations that supersede older queued work.
+    fn push_pending_primary(&mut self, op: PendingPrimaryWrite) {
+        let date = op.date().to_string();
+        match &op {
+            PendingPrimaryWrite::Snapshot { .. } => {
+                // A full snapshot already contains every component of this day.
+                self.pending_primary.retain(|p| p.date() != date);
+            }
+            PendingPrimaryWrite::Counts { .. } => {
+                self.pending_primary.retain(|p| {
+                    p.date() != date
+                        || !matches!(
+                            p,
+                            PendingPrimaryWrite::Counts { .. }
+                                | PendingPrimaryWrite::Increment { .. }
+                        )
+                });
+            }
+            PendingPrimaryWrite::Summary { .. } => {
+                self.pending_primary.retain(|p| {
+                    p.date() != date || !matches!(p, PendingPrimaryWrite::Summary { .. })
+                });
+            }
+            PendingPrimaryWrite::AppStats { .. } => {
+                self.pending_primary.retain(|p| {
+                    p.date() != date || !matches!(p, PendingPrimaryWrite::AppStats { .. })
+                });
+            }
+            PendingPrimaryWrite::Increment { .. } | PendingPrimaryWrite::ImportAppStats { .. } => {}
+        }
+        self.pending_primary.push(op);
+    }
+
+    fn write_with_fallback<F, P>(
         &mut self,
         op_name: &str,
-        date: Option<&str>,
+        date: &str,
+        pending_primary: P,
         primary: F,
     ) -> Result<(), String>
     where
         F: Fn(&dyn DatabaseBackend) -> Result<(), String>,
+        P: FnOnce() -> PendingPrimaryWrite,
     {
         let is_backup_mode =
             self.inner.backend_type() == BackendType::Sqlite && self.fallback.is_some();
@@ -592,45 +718,84 @@ impl Database {
             if let Err(e) = &primary_result {
                 twarn!("database", "Primary {} failed: {}", op_name, e);
             }
-            if let Some(ref fb) = self.fallback {
-                if let Err(e) = primary(fb.as_ref()) {
+            let fb_result = self
+                .fallback
+                .as_ref()
+                .map(|fb| primary(fb.as_ref()));
+            match fb_result {
+                Some(Ok(())) => {
+                    if self.disconnected && primary_result.is_ok() {
+                        self.on_reconnect();
+                    }
+                }
+                Some(Err(e)) => {
                     if !self.disconnected {
                         self.disconnected = true;
                         twarn!("database", "Backup {} failed: {}", op_name, e);
                     }
-                    if let Some(d) = date {
-                        self.dirty_dates.insert(d.to_string());
-                    }
-                } else if self.disconnected && primary_result.is_ok() {
-                    self.on_reconnect();
+                    // Replay is full-day and primary-authoritative, so the
+                    // latest primary state repairs whatever this write missed.
+                    self.dirty_dates.insert(date.to_string());
                 }
+                None => {}
             }
             primary_result
+        } else if self.fallback.is_none() {
+            // No fallback configured: primary is the only backend.
+            primary(self.inner.as_ref())
         } else {
-            // Fallback mode: try primary (MongoDB), fallback to secondary (SQLite) on failure
+            // Fallback mode: remote primary + local SQLite offline buffer.
+            if self.primary_offline {
+                // Probe and drain queued offline writes before sending new
+                // data to the primary so replay order matches write order.
+                self.try_reconnect();
+            }
+            if self.primary_offline {
+                twarn!("database", "Falling back to local SQLite for {}", op_name);
+                let fb_result = self
+                    .fallback
+                    .as_ref()
+                    .map(|fb| primary(fb.as_ref()));
+                return match fb_result {
+                    Some(Ok(())) => {
+                        self.push_pending_primary(pending_primary());
+                        Ok(())
+                    }
+                    Some(Err(e2)) => {
+                        terror!("database", "Fallback {} also failed: {}", op_name, e2);
+                        Err(e2)
+                    }
+                    None => unreachable!("checked fallback is_some"),
+                };
+            }
             match primary(self.inner.as_ref()) {
                 Ok(()) => {
-                    if self.disconnected {
+                    if !self.dirty_dates.is_empty() || self.disconnected {
                         self.on_reconnect();
                     }
                     Ok(())
                 }
                 Err(e) => {
-                    if !self.disconnected {
+                    if !self.primary_offline {
+                        self.primary_offline = true;
                         self.disconnected = true;
                         twarn!("database", "Primary {} failed: {}", op_name, e);
                     }
-                    if let Some(ref fb) = self.fallback {
-                        twarn!("database", "Falling back to local SQLite for {}", op_name);
-                        match primary(fb.as_ref()) {
-                            Ok(()) => Ok(()),
-                            Err(e2) => {
-                                terror!("database", "Fallback {} also failed: {}", op_name, e2);
-                                Err(e2)
-                            }
+                    twarn!("database", "Falling back to local SQLite for {}", op_name);
+                    let fb_result = self
+                        .fallback
+                        .as_ref()
+                        .map(|fb| primary(fb.as_ref()));
+                    match fb_result {
+                        Some(Ok(())) => {
+                            self.push_pending_primary(pending_primary());
+                            Ok(())
                         }
-                    } else {
-                        Err(e)
+                        Some(Err(e2)) => {
+                            terror!("database", "Fallback {} also failed: {}", op_name, e2);
+                            Err(e2)
+                        }
+                        None => unreachable!("checked fallback is_some"),
                     }
                 }
             }
@@ -755,15 +920,19 @@ impl Database {
     }
 
     fn on_reconnect(&mut self) {
-        tinfo!("database", "Primary reconnected");
-        self.disconnected = false;
         match self.inner.backend_type() {
             BackendType::Sqlite => {
+                if self.dirty_dates.is_empty() {
+                    self.disconnected = false;
+                    return;
+                }
+                tinfo!("database", "Primary reconnected");
                 // Both Immediate and Tick must reconcile dirty dates on
                 // reconnect. Tick previously returned here and silently
                 // dropped every date queued while the backup was offline.
                 let dirty = std::mem::take(&mut self.dirty_dates);
-                if dirty.is_empty() {
+                if self.fallback.is_none() {
+                    self.disconnected = false;
                     return;
                 }
                 tinfo!(
@@ -774,20 +943,31 @@ impl Database {
                 let mut pending = Vec::new();
                 let mut total = 0usize;
                 let mut failed = false;
-                if let Some(ref fb) = self.fallback {
-                    for date in &dirty {
-                        match Self::sync_date_to(self.inner.as_ref(), fb.as_ref(), date) {
-                            Ok(n) => total += n,
-                            Err(e) => {
-                                twarn!("database", "Backup sync failed for {}: {}", date, e);
-                                pending.push(date.clone());
-                                failed = true;
-                            }
+                for date in &dirty {
+                    let result = match self.fallback.as_deref() {
+                        Some(fb) => Self::sync_date_to(self.inner.as_ref(), fb, date),
+                        None => unreachable!("checked fallback is_some"),
+                    };
+                    match result {
+                        Ok(n) => total += n,
+                        Err(e) => {
+                            twarn!("database", "Backup sync failed for {}: {}", date, e);
+                            pending.push(date.clone());
+                            failed = true;
                         }
                     }
                 }
                 self.dirty_dates.extend(pending);
-                if !failed {
+                // Stay degraded until every pending date is confirmed by the
+                // backup so try_reconnect keeps retrying the remainder.
+                self.disconnected = !self.dirty_dates.is_empty();
+                if failed {
+                    twarn!(
+                        "database",
+                        "Backup sync incomplete: {} dates still pending",
+                        self.dirty_dates.len()
+                    );
+                } else {
                     tinfo!(
                         "database",
                         "Backup sync complete: synced {} keys across {} dates",
@@ -797,79 +977,155 @@ impl Database {
                 }
             }
             BackendType::MongoDb => {
-                if let Some(ref fb) = self.fallback {
-                    tinfo!("database", "Syncing fallback data to primary...");
-                    let dates = match fb.get_dates() {
-                        Ok(d) => d,
-                        Err(e) => {
-                            twarn!("database", "Failed to read dates from fallback: {}", e);
-                            return;
+                tinfo!("database", "Primary reconnected");
+                // 1. Replay only queued offline writes, in order. A fallback
+                //    may contain stale dates from older runs; they must never
+                //    be treated as authoritative or copied back over primary.
+                let mut primary_failed = false;
+                let mut replayed_dates = HashSet::new();
+                if !self.pending_primary.is_empty() {
+                    if self.fallback.is_some() {
+                        let ops = std::mem::take(&mut self.pending_primary);
+                        let mut iter = ops.into_iter();
+                        let mut remaining = Vec::new();
+                        while let Some(op) = iter.next() {
+                            let date = op.date().to_string();
+                            match op.replay(self.inner.as_ref()) {
+                                Ok(()) => {
+                                    replayed_dates.insert(date);
+                                }
+                                Err(e) => {
+                                    twarn!(
+                                        "database",
+                                        "Replay to primary failed for {}: {}",
+                                        date,
+                                        e
+                                    );
+                                    primary_failed = true;
+                                    remaining.push(op);
+                                    remaining.extend(iter);
+                                    break;
+                                }
+                            }
                         }
-                    };
+                        self.pending_primary = remaining;
+                    } else {
+                        self.pending_primary.clear();
+                    }
+                }
+                self.primary_offline = primary_failed;
+
+                // 2. Clear a fallback day only after the primary confirmed
+                //    every queued operation for that date.
+                for date in replayed_dates {
+                    if self.pending_primary.iter().any(|p| p.date() == date) {
+                        continue;
+                    }
+                    if let Some(fb) = self.fallback.as_deref() {
+                        if let Err(e) = fb.clear_day(&date) {
+                            twarn!(
+                                "database",
+                                "Failed to clear replayed fallback day {}: {}",
+                                date,
+                                e
+                            );
+                        }
+                    }
+                }
+
+                // 3. Retry primary -> fallback mirror writes (for example an
+                //    import that committed on the primary but failed to mirror).
+                if !self.dirty_dates.is_empty() && self.fallback.is_some() {
+                    let dates = std::mem::take(&mut self.dirty_dates);
+                    let mut still_dirty = HashSet::new();
                     let mut total = 0usize;
-                    let mut failed = false;
                     for date in &dates {
-                        match Self::sync_date_to(fb.as_ref(), self.inner.as_ref(), date) {
+                        let result = match self.fallback.as_deref() {
+                            Some(fb) => Self::sync_date_to(self.inner.as_ref(), fb, date),
+                            None => unreachable!("checked fallback is_some"),
+                        };
+                        match result {
                             Ok(n) => total += n,
                             Err(e) => {
-                                twarn!("database", "Sync failed for {}: {}", date, e);
-                                failed = true;
-                                break;
+                                twarn!("database", "Fallback mirror failed for {}: {}", date, e);
+                                still_dirty.insert(date.clone());
                             }
                         }
                     }
-                    // Only clear the fallback once EVERY date (including its
-                    // companion tables) reached the primary; otherwise the
-                    // unsynced dates would be lost forever.
-                    if !failed {
-                        if let Err(e) = fb.clear_all() {
-                            twarn!("database", "Failed to clear synced fallback: {}", e);
-                        }
+                    self.dirty_dates = still_dirty;
+                    if self.dirty_dates.is_empty() {
                         tinfo!(
                             "database",
-                            "Sync complete: synced {} keys across {} dates",
+                            "Fallback mirror complete: synced {} keys across {} dates",
                             total,
                             dates.len()
                         );
+                    } else {
+                        twarn!(
+                            "database",
+                            "Fallback mirror incomplete: {} dates still pending",
+                            self.dirty_dates.len()
+                        );
                     }
+                }
+                self.disconnected = self.primary_offline
+                    || !self.pending_primary.is_empty()
+                    || !self.dirty_dates.is_empty();
+                if !self.disconnected {
+                    tinfo!("database", "Primary reconnect sync complete");
                 }
             }
         }
     }
 
+    /// True when a backend is degraded or still has unsynced writes.
+    pub fn needs_sync(&self) -> bool {
+        self.disconnected
+            || self.primary_offline
+            || !self.pending_primary.is_empty()
+            || !self.dirty_dates.is_empty()
+    }
+
     /// Attempt to reconnect the primary/backup and sync data.
-    /// Returns true if reconnection and sync succeeded.
+    /// Returns true only when every pending write/date reached its target.
     pub fn try_reconnect(&mut self) -> bool {
-        if !self.disconnected {
+        if !self.needs_sync() {
             return true;
         }
         match self.inner.backend_type() {
             BackendType::Sqlite => {
                 // SQLite primary: reconnect backup (MongoDB)
-                if let Some(ref fb) = self.fallback {
-                    match fb.try_ping() {
-                        Ok(()) => {
-                            self.on_reconnect();
-                            true
-                        }
-                        Err(e) => {
-                            twarn!("database", "Backup reconnect ping failed: {}", e);
-                            false
-                        }
+                if self.fallback.is_none() {
+                    self.disconnected = false;
+                    return true;
+                }
+                let ping = match self.fallback.as_ref() {
+                    Some(fb) => fb.try_ping(),
+                    None => unreachable!("checked fallback is_some"),
+                };
+                match ping {
+                    Ok(()) => {
+                        self.on_reconnect();
+                        !self.needs_sync()
                     }
-                } else {
-                    true // no fallback, nothing to reconnect
+                    Err(e) => {
+                        twarn!("database", "Backup reconnect ping failed: {}", e);
+                        self.disconnected = true;
+                        false
+                    }
                 }
             }
             BackendType::MongoDb => {
-                // MongoDB primary: reconnect primary
+                // MongoDB primary: reconnect primary and drain buffered writes.
                 match self.inner.try_ping() {
                     Ok(()) => {
                         self.on_reconnect();
-                        true
+                        !self.needs_sync()
                     }
                     Err(e) => {
                         twarn!("database", "Reconnect ping failed: {}", e);
+                        self.primary_offline = true;
+                        self.disconnected = true;
                         false
                     }
                 }
@@ -898,9 +1154,15 @@ impl Database {
         date_str: &str,
         data: &HashMap<String, u64>,
     ) -> Result<(), String> {
-        self.write_with_fallback("upsert_day_stats", Some(date_str), |b| {
-            b.upsert_day_stats(date_str, data)
-        })
+        self.write_with_fallback(
+            "upsert_day_stats",
+            date_str,
+            || PendingPrimaryWrite::Counts {
+                date: date_str.to_string(),
+                data: data.clone(),
+            },
+            |b| b.upsert_day_stats(date_str, data),
+        )
     }
 
     pub fn upsert_day_snapshot(
@@ -910,9 +1172,17 @@ impl Database {
         peaks: (u64, u64),
         apps: &HashMap<String, (u64, u64)>,
     ) -> Result<(), String> {
-        self.write_with_fallback("upsert_day_snapshot", Some(date_str), |b| {
-            b.upsert_day_snapshot(date_str, data, peaks, apps)
-        })
+        self.write_with_fallback(
+            "upsert_day_snapshot",
+            date_str,
+            || PendingPrimaryWrite::Snapshot {
+                date: date_str.to_string(),
+                data: data.clone(),
+                peaks,
+                apps: apps.clone(),
+            },
+            |b| b.upsert_day_snapshot(date_str, data, peaks, apps),
+        )
     }
 
     pub fn merge_incremental_stats(
@@ -920,9 +1190,15 @@ impl Database {
         date_str: &str,
         data: &HashMap<String, u64>,
     ) -> Result<(), String> {
-        self.write_with_fallback("merge_incremental_stats", Some(date_str), |b| {
-            b.merge_incremental_stats(date_str, data)
-        })
+        self.write_with_fallback(
+            "merge_incremental_stats",
+            date_str,
+            || PendingPrimaryWrite::Increment {
+                date: date_str.to_string(),
+                data: data.clone(),
+            },
+            |b| b.merge_incremental_stats(date_str, data),
+        )
     }
 
     pub fn upsert_daily_summary(
@@ -931,9 +1207,15 @@ impl Database {
         peak_kps: u64,
         peak_cps: u64,
     ) -> Result<(), String> {
-        self.write_with_fallback("upsert_daily_summary", Some(date_str), |b| {
-            b.upsert_daily_summary(date_str, peak_kps, peak_cps)
-        })
+        self.write_with_fallback(
+            "upsert_daily_summary",
+            date_str,
+            || PendingPrimaryWrite::Summary {
+                date: date_str.to_string(),
+                peaks: (peak_kps, peak_cps),
+            },
+            |b| b.upsert_daily_summary(date_str, peak_kps, peak_cps),
+        )
     }
 
     pub fn get_daily_summary(&self, date_str: &str) -> Option<(u64, u64)> {
@@ -955,9 +1237,15 @@ impl Database {
         date_str: &str,
         app_stats: &HashMap<String, (u64, u64)>,
     ) -> Result<(), String> {
-        self.write_with_fallback("upsert_daily_app_stats", Some(date_str), |b| {
-            b.upsert_daily_app_stats(date_str, app_stats)
-        })
+        self.write_with_fallback(
+            "upsert_daily_app_stats",
+            date_str,
+            || PendingPrimaryWrite::AppStats {
+                date: date_str.to_string(),
+                apps: app_stats.clone(),
+            },
+            |b| b.upsert_daily_app_stats(date_str, app_stats),
+        )
     }
 
     pub fn import_daily_app_stats(
@@ -966,9 +1254,16 @@ impl Database {
         app_stats: &HashMap<String, (u64, u64)>,
         mode: ImportMode,
     ) -> Result<(), String> {
-        self.write_with_fallback("import_daily_app_stats", Some(date_str), |b| {
-            b.import_daily_app_stats(date_str, app_stats, mode)
-        })
+        self.write_with_fallback(
+            "import_daily_app_stats",
+            date_str,
+            || PendingPrimaryWrite::ImportAppStats {
+                date: date_str.to_string(),
+                apps: app_stats.clone(),
+                mode,
+            },
+            |b| b.import_daily_app_stats(date_str, app_stats, mode),
+        )
     }
 
     pub fn get_daily_app_stats_range(
@@ -1029,15 +1324,35 @@ impl Database {
         self.inner.import_from_json(json_str, mode)?;
 
         // Mirror the import into the fallback/backup so a later failover does
-        // not silently lose the imported history, and mark the affected dates
-        // dirty so reconnect sync covers them.
-        if let Some(ref mut fb) = self.fallback {
-            if let Err(e) = fb.import_from_json(json_str, mode) {
+        // not silently lose the imported history. The primary is authoritative:
+        // a mirror failure queues primary -> fallback compensation and must
+        // never be reclassified as a fallback -> primary replay.
+        let fb_result = match self.fallback.as_mut() {
+            Some(fb) => Some(fb.import_from_json(json_str, mode)),
+            None => None,
+        };
+        match fb_result {
+            Some(Ok(())) => {
+                for date in &dates {
+                    self.dirty_dates.remove(date);
+                }
+                if self.disconnected
+                    && !self.primary_offline
+                    && self.dirty_dates.is_empty()
+                    && self.pending_primary.is_empty()
+                {
+                    self.disconnected = false;
+                }
+            }
+            Some(Err(e)) => {
                 twarn!("database", "Backup import failed: {}", e);
+                for date in dates {
+                    self.dirty_dates.insert(date);
+                }
                 self.disconnected = true;
             }
+            None => {}
         }
-        self.dirty_dates.extend(dates);
         Ok(())
     }
 }
@@ -1221,7 +1536,9 @@ mod tests {
             inner,
             fallback: Some(backup),
             disconnected: true,
+            primary_offline: false,
             dirty_dates: HashSet::from(["2024-01-01".into()]),
+            pending_primary: Vec::new(),
         };
         db.on_reconnect();
         assert!(db.dirty_dates.is_empty());
@@ -1258,7 +1575,9 @@ mod tests {
             inner,
             fallback: Some(failing),
             disconnected: true,
+            primary_offline: false,
             dirty_dates: HashSet::from(["2024-01-01".into(), "2024-01-02".into()]),
+            pending_primary: Vec::new(),
         };
         db.on_reconnect();
         // 2024-01-01 synced fine; 2024-01-02 failed and must stay dirty so a
@@ -1268,5 +1587,581 @@ mod tests {
             HashSet::from(["2024-01-02".into()]),
             "failed date must remain dirty for a later retry"
         );
+        assert!(
+            db.disconnected,
+            "partial backup sync must keep the connection degraded"
+        );
+        assert!(
+            !db.try_reconnect(),
+            "retry must report failure while a dirty date cannot sync"
+        );
+        assert_eq!(
+            db.dirty_dates,
+            HashSet::from(["2024-01-02".into()])
+        );
+    }
+
+    #[derive(Default)]
+    struct FakeState {
+        days: HashMap<String, HashMap<String, u64>>,
+        summaries: HashMap<String, (u64, u64)>,
+        apps: HashMap<String, HashMap<String, (u64, u64)>>,
+        fail_writes: HashSet<String>,
+        fail_all_writes: bool,
+        fail_import: bool,
+        ping_ok: bool,
+    }
+
+    #[derive(Clone)]
+    struct FakeBackend {
+        kind: BackendType,
+        state: std::sync::Arc<std::sync::Mutex<FakeState>>,
+    }
+
+    impl FakeBackend {
+        fn new(kind: BackendType) -> Self {
+            let state = FakeState {
+                ping_ok: true,
+                ..Default::default()
+            };
+            Self {
+                kind,
+                state: std::sync::Arc::new(std::sync::Mutex::new(state)),
+            }
+        }
+        fn seed_day(
+            &self,
+            date: &str,
+            counts: HashMap<String, u64>,
+            peaks: Option<(u64, u64)>,
+            apps: HashMap<String, HashMap<String, (u64, u64)>>,
+        ) {
+            let mut s = self.state.lock().unwrap();
+            s.days.insert(date.to_string(), counts);
+            if let Some(p) = peaks {
+                s.summaries.insert(date.to_string(), p);
+            }
+            if let Some(a) = apps.get(date) {
+                s.apps.insert(date.to_string(), a.clone());
+            }
+        }
+        fn set_fail_write(&self, date: &str, fail: bool) {
+            let mut s = self.state.lock().unwrap();
+            if fail {
+                s.fail_writes.insert(date.to_string());
+            } else {
+                s.fail_writes.remove(date);
+            }
+        }
+        fn set_fail_import(&self, fail: bool) {
+            self.state.lock().unwrap().fail_import = fail;
+        }
+        fn set_fail_all_writes(&self, fail: bool) {
+            self.state.lock().unwrap().fail_all_writes = fail;
+        }
+        fn set_ping_ok(&self, ok: bool) {
+            self.state.lock().unwrap().ping_ok = ok;
+        }
+        fn day(&self, date: &str) -> HashMap<String, u64> {
+            self.state
+                .lock()
+                .unwrap()
+                .days
+                .get(date)
+                .cloned()
+                .unwrap_or_default()
+        }
+        fn has_day(&self, date: &str) -> bool {
+            self.state.lock().unwrap().days.contains_key(date)
+        }
+    }
+
+    impl FakeBackend {
+        fn write_allowed(&self, date: &str) -> Result<(), String> {
+            let s = self.state.lock().unwrap();
+            if s.fail_all_writes || s.fail_writes.contains(date) {
+                Err(format!("simulated write failure for {date}"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl DatabaseBackend for FakeBackend {
+        fn get_stats_for_day(&self, date: &str) -> Result<HashMap<String, u64>, String> {
+            Ok(self.day(date))
+        }
+        fn get_stats_for_range(&self, start: &str, end: &str) -> Result<HashMap<String, u64>, String> {
+            let s = self.state.lock().unwrap();
+            let mut out = HashMap::new();
+            for (date, counts) in &s.days {
+                if date.as_str() >= start && date.as_str() <= end {
+                    for (k, v) in counts {
+                        *out.entry(k.clone()).or_insert(0) += *v;
+                    }
+                }
+            }
+            Ok(out)
+        }
+        fn get_daily_totals(&self, start: &str, end: &str) -> Result<Vec<(String, u64)>, String> {
+            let s = self.state.lock().unwrap();
+            let mut out: Vec<(String, u64)> = s
+                .days
+                .iter()
+                .filter(|(d, _)| d.as_str() >= start && d.as_str() <= end)
+                .map(|(d, c)| (d.clone(), c.values().sum()))
+                .collect();
+            out.sort();
+            Ok(out)
+        }
+        fn upsert_day_stats(&self, date: &str, data: &HashMap<String, u64>) -> Result<(), String> {
+            self.write_allowed(date)?;
+            let mut s = self.state.lock().unwrap();
+            if data.is_empty() {
+                s.days.remove(date);
+            } else {
+                s.days.insert(date.to_string(), data.clone());
+            }
+            Ok(())
+        }
+        fn upsert_day_snapshot(
+            &self,
+            date: &str,
+            data: &HashMap<String, u64>,
+            peaks: (u64, u64),
+            apps: &HashMap<String, (u64, u64)>,
+        ) -> Result<(), String> {
+            self.write_allowed(date)?;
+            let mut s = self.state.lock().unwrap();
+            if data.is_empty() {
+                s.days.remove(date);
+            } else {
+                s.days.insert(date.to_string(), data.clone());
+            }
+            s.summaries.insert(date.to_string(), peaks);
+            if apps.is_empty() {
+                s.apps.remove(date);
+            } else {
+                s.apps.insert(date.to_string(), apps.clone());
+            }
+            Ok(())
+        }
+        fn merge_incremental_stats(
+            &self,
+            date: &str,
+            data: &HashMap<String, u64>,
+        ) -> Result<(), String> {
+            self.write_allowed(date)?;
+            let mut s = self.state.lock().unwrap();
+            let entry = s.days.entry(date.to_string()).or_default();
+            for (k, v) in data {
+                *entry.entry(k.clone()).or_insert(0) += *v;
+            }
+            Ok(())
+        }
+        fn upsert_daily_summary(&self, date: &str, kps: u64, cps: u64) -> Result<(), String> {
+            self.write_allowed(date)?;
+            self.state
+                .lock()
+                .unwrap()
+                .summaries
+                .insert(date.to_string(), (kps, cps));
+            Ok(())
+        }
+        fn get_daily_summary(&self, date: &str) -> Result<Option<(u64, u64)>, String> {
+            Ok(self.state.lock().unwrap().summaries.get(date).copied())
+        }
+        fn get_daily_summary_range(
+            &self,
+            start: &str,
+            end: &str,
+        ) -> Result<Vec<(String, u64, u64)>, String> {
+            let s = self.state.lock().unwrap();
+            let mut out: Vec<(String, u64, u64)> = s
+                .summaries
+                .iter()
+                .filter(|(d, _)| d.as_str() >= start && d.as_str() <= end)
+                .map(|(d, (a, b))| (d.clone(), *a, *b))
+                .collect();
+            out.sort();
+            Ok(out)
+        }
+        fn upsert_daily_app_stats(
+            &self,
+            date: &str,
+            app_stats: &HashMap<String, (u64, u64)>,
+        ) -> Result<(), String> {
+            self.write_allowed(date)?;
+            let mut s = self.state.lock().unwrap();
+            if app_stats.is_empty() {
+                s.apps.remove(date);
+            } else {
+                s.apps.insert(date.to_string(), app_stats.clone());
+            }
+            Ok(())
+        }
+        fn get_daily_app_stats_range(
+            &self,
+            start: &str,
+            end: &str,
+        ) -> Result<HashMap<String, (u64, u64)>, String> {
+            let s = self.state.lock().unwrap();
+            let mut out = HashMap::new();
+            for (date, apps) in &s.apps {
+                if date.as_str() >= start && date.as_str() <= end {
+                    for (app, (k, c)) in apps {
+                        let e = out.entry(app.clone()).or_insert((0, 0));
+                        e.0 += k;
+                        e.1 += c;
+                    }
+                }
+            }
+            Ok(out)
+        }
+        fn export_to_json(
+            &self,
+            _f: &str,
+            _s: Option<&str>,
+            _e: Option<&str>,
+            _p: &ExportProgress,
+        ) -> Result<String, String> {
+            Ok("{}".into())
+        }
+        fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String> {
+            if self.state.lock().unwrap().fail_import {
+                return Err("simulated import failure".into());
+            }
+            let value: serde_json::Value =
+                serde_json::from_str(json_str).map_err(|e| e.to_string())?;
+            let records = value
+                .get("records")
+                .and_then(|r| r.as_object())
+                .ok_or_else(|| "missing records".to_string())?;
+            for (date, cols) in records {
+                self.write_allowed(date)?;
+                let incoming: HashMap<String, u64> =
+                    serde_json::from_value(cols.clone()).map_err(|e| e.to_string())?;
+                let mut s = self.state.lock().unwrap();
+                match mode {
+                    ImportMode::Overwrite => {
+                        s.days.insert(date.clone(), incoming);
+                    }
+                    ImportMode::Merge => {
+                        let entry = s.days.entry(date.clone()).or_default();
+                        for (k, v) in incoming {
+                            *entry.entry(k).or_insert(0) += v;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+        fn try_ping(&self) -> Result<(), String> {
+            if self.state.lock().unwrap().ping_ok {
+                Ok(())
+            } else {
+                Err("simulated ping failure".into())
+            }
+        }
+        fn backend_type(&self) -> BackendType {
+            self.kind
+        }
+        fn get_dates(&self) -> Result<Vec<String>, String> {
+            let mut dates: Vec<String> = self.state.lock().unwrap().days.keys().cloned().collect();
+            dates.sort();
+            Ok(dates)
+        }
+        fn clear_all(&self) -> Result<(), String> {
+            let mut s = self.state.lock().unwrap();
+            s.days.clear();
+            s.summaries.clear();
+            s.apps.clear();
+            Ok(())
+        }
+        fn clear_day(&self, date: &str) -> Result<(), String> {
+            let mut s = self.state.lock().unwrap();
+            s.days.remove(date);
+            s.summaries.remove(date);
+            s.apps.remove(date);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn mongo_reconnect_does_not_overwrite_primary_with_stale_fallback() {
+        let primary = FakeBackend::new(BackendType::MongoDb);
+        primary.seed_day(
+            "2024-01-01",
+            HashMap::from([("a".into(), 100)]),
+            Some((5, 5)),
+            HashMap::new(),
+        );
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        fallback.seed_day(
+            "2024-01-01",
+            HashMap::from([("a".into(), 50)]),
+            Some((1, 1)),
+            HashMap::new(),
+        );
+        let mut db = Database {
+            inner: Box::new(primary.clone()),
+            fallback: Some(Box::new(fallback.clone())),
+            disconnected: true,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+        };
+        db.on_reconnect();
+        assert_eq!(
+            primary.day("2024-01-01").get("a"),
+            Some(&100),
+            "stale fallback must not lower primary data"
+        );
+        assert_eq!(
+            fallback.day("2024-01-01").get("a"),
+            Some(&50),
+            "fallback must not be cleared when it was not replayed"
+        );
+    }
+
+    #[test]
+    fn import_with_failing_fallback_does_not_let_stale_fallback_overwrite_primary() {
+        let primary = FakeBackend::new(BackendType::MongoDb);
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        fallback.seed_day(
+            "2024-01-02",
+            HashMap::from([("a".into(), 50)]),
+            Some((1, 1)),
+            HashMap::new(),
+        );
+        fallback.set_fail_import(true);
+        fallback.set_fail_write("2024-01-02", true);
+        let mut db = Database {
+            inner: Box::new(primary.clone()),
+            fallback: Some(Box::new(fallback.clone())),
+            disconnected: false,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+        };
+        db.import_from_json_with_dates(
+            r#"{"records":{"2024-01-02":{"a":200}}}"#,
+            ImportMode::Overwrite,
+            vec!["2024-01-02".into()],
+        )
+        .unwrap();
+        assert_eq!(primary.day("2024-01-02").get("a"), Some(&200));
+        // A later successful primary write used to trigger a reconnect that
+        // replayed every stale fallback date over the freshly imported data.
+        db.upsert_day_snapshot(
+            "2024-01-03",
+            &HashMap::from([("b".into(), 1)]),
+            (2, 2),
+            &HashMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            primary.day("2024-01-02").get("a"),
+            Some(&200),
+            "imported primary value must not be overwritten by stale fallback"
+        );
+        assert_eq!(
+            fallback.day("2024-01-02").get("a"),
+            Some(&50),
+            "stale fallback data must not be cleared while compensation is pending"
+        );
+        assert_eq!(
+            db.dirty_dates,
+            HashSet::from(["2024-01-02".into()]),
+            "pending compensation must remain queued"
+        );
+    }
+
+    #[test]
+    fn reconnect_retries_dirty_backup_dates_until_all_succeed() {
+        let primary = FakeBackend::new(BackendType::Sqlite);
+        primary.seed_day(
+            "2024-01-01",
+            HashMap::from([("a".into(), 1)]),
+            None,
+            HashMap::new(),
+        );
+        primary.seed_day(
+            "2024-01-02",
+            HashMap::from([("a".into(), 2)]),
+            None,
+            HashMap::new(),
+        );
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        fallback.set_fail_write("2024-01-02", true);
+        let mut db = Database {
+            inner: Box::new(primary.clone()),
+            fallback: Some(Box::new(fallback.clone())),
+            disconnected: true,
+            primary_offline: false,
+            dirty_dates: HashSet::from(["2024-01-01".into(), "2024-01-02".into()]),
+            pending_primary: Vec::new(),
+        };
+        db.on_reconnect();
+        assert!(db.disconnected, "partial sync must stay degraded");
+        assert_eq!(db.dirty_dates, HashSet::from(["2024-01-02".into()]));
+        assert_eq!(fallback.day("2024-01-01").get("a"), Some(&1));
+        assert!(!fallback.has_day("2024-01-02"));
+        assert!(
+            !db.try_reconnect(),
+            "retry must report false while a dirty date still fails"
+        );
+        assert!(db.disconnected);
+        fallback.set_fail_write("2024-01-02", false);
+        assert!(
+            db.try_reconnect(),
+            "retry that syncs every date must succeed"
+        );
+        assert!(!db.disconnected);
+        assert!(db.dirty_dates.is_empty());
+        assert_eq!(fallback.day("2024-01-02").get("a"), Some(&2));
+    }
+
+    #[test]
+    fn import_mirror_failure_is_compensated_primary_to_backup() {
+        let primary = FakeBackend::new(BackendType::Sqlite);
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        fallback.set_fail_import(true);
+        let mut db = Database {
+            inner: Box::new(primary.clone()),
+            fallback: Some(Box::new(fallback.clone())),
+            disconnected: false,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+        };
+        db.import_from_json_with_dates(
+            r#"{"records":{"2024-03-01":{"a":200}}}"#,
+            ImportMode::Overwrite,
+            vec!["2024-03-01".into()],
+        )
+        .unwrap();
+        assert_eq!(primary.day("2024-03-01").get("a"), Some(&200));
+        assert!(db.disconnected);
+        assert_eq!(db.dirty_dates, HashSet::from(["2024-03-01".into()]));
+        assert!(
+            db.pending_primary.is_empty(),
+            "primary-authoritative import must never queue reverse replay"
+        );
+        fallback.set_fail_import(false);
+        assert!(db.try_reconnect());
+        assert!(!db.disconnected);
+        assert!(db.dirty_dates.is_empty());
+        assert_eq!(
+            fallback.day("2024-03-01").get("a"),
+            Some(&200),
+            "backup must receive the imported value"
+        );
+        assert_eq!(primary.day("2024-03-01").get("a"), Some(&200));
+    }
+
+    #[test]
+    fn mongo_fallback_buffers_offline_writes_and_replays_them_on_reconnect() {
+        let primary = FakeBackend::new(BackendType::MongoDb);
+        primary.set_fail_all_writes(true);
+        primary.set_ping_ok(false);
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        let mut db = Database {
+            inner: Box::new(primary.clone()),
+            fallback: Some(Box::new(fallback.clone())),
+            disconnected: false,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+        };
+        let apps = HashMap::from([("code.exe".to_string(), (7u64, 1u64))]);
+        db.upsert_day_snapshot(
+            "2024-02-01",
+            &HashMap::from([("a".into(), 7)]),
+            (3, 4),
+            &apps,
+        )
+        .unwrap();
+        assert!(db.primary_offline);
+        assert!(db.disconnected);
+        assert!(!primary.has_day("2024-02-01"));
+        assert_eq!(fallback.day("2024-02-01").get("a"), Some(&7));
+        // A newer full snapshot for the same date supersedes the queued one.
+        db.upsert_day_snapshot(
+            "2024-02-01",
+            &HashMap::from([("a".into(), 9)]),
+            (3, 4),
+            &HashMap::from([("code.exe".to_string(), (9u64, 1u64))]),
+        )
+        .unwrap();
+        db.upsert_day_stats("2024-02-02", &HashMap::from([("b".into(), 2)]))
+            .unwrap();
+        assert_eq!(db.pending_primary.len(), 2);
+        assert!(!db.try_reconnect());
+        assert!(db.primary_offline);
+
+        primary.set_fail_all_writes(false);
+        primary.set_ping_ok(true);
+        db.upsert_day_snapshot(
+            "2024-02-01",
+            &HashMap::from([("a".into(), 12)]),
+            (4, 4),
+            &HashMap::from([("code.exe".to_string(), (12u64, 1u64))]),
+        )
+        .unwrap();
+        assert!(!db.disconnected);
+        assert!(!db.primary_offline);
+        assert!(db.pending_primary.is_empty());
+        assert_eq!(
+            primary.day("2024-02-01").get("a"),
+            Some(&12),
+            "buffered snapshot replays before the new primary write"
+        );
+        assert_eq!(primary.day("2024-02-02").get("b"), Some(&2));
+        assert!(
+            !fallback.has_day("2024-02-01") && !fallback.has_day("2024-02-02"),
+            "fallback days are cleared only after primary confirmation"
+        );
+    }
+
+    #[test]
+    fn mongo_replay_failure_keeps_remaining_writes_and_fallback_day() {
+        let primary = FakeBackend::new(BackendType::MongoDb);
+        primary.set_fail_all_writes(true);
+        primary.set_ping_ok(false);
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        let mut db = Database {
+            inner: Box::new(primary.clone()),
+            fallback: Some(Box::new(fallback.clone())),
+            disconnected: false,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+        };
+        db.upsert_day_stats("2024-02-01", &HashMap::from([("a".into(), 1)]))
+            .unwrap();
+        db.upsert_day_stats("2024-02-02", &HashMap::from([("b".into(), 2)]))
+            .unwrap();
+        // Primary accepts the first date but rejects the second during replay.
+        primary.set_fail_all_writes(false);
+        primary.set_fail_write("2024-02-02", true);
+        primary.set_ping_ok(true);
+        assert!(!db.try_reconnect());
+        assert!(db.primary_offline);
+        assert!(db.disconnected);
+        assert_eq!(primary.day("2024-02-01").get("a"), Some(&1));
+        assert!(!primary.has_day("2024-02-02"));
+        assert!(!fallback.has_day("2024-02-01"));
+        assert_eq!(fallback.day("2024-02-02").get("b"), Some(&2));
+        assert_eq!(db.pending_primary.len(), 1);
+        assert_eq!(db.pending_primary[0].date(), "2024-02-02");
+
+        primary.set_fail_write("2024-02-02", false);
+        assert!(db.try_reconnect());
+        assert!(!db.disconnected);
+        assert!(!db.primary_offline);
+        assert!(db.pending_primary.is_empty());
+        assert_eq!(primary.day("2024-02-02").get("b"), Some(&2));
+        assert!(!fallback.has_day("2024-02-02"));
     }
 }

@@ -1295,6 +1295,36 @@ impl DatabaseBackend for SqliteBackend {
         Ok(dates)
     }
 
+    fn clear_day(&self, date_str: &str) -> Result<(), String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("clear day transaction: {e}"))?;
+        for table in [
+            self.table_name.clone(),
+            self.summary_table(),
+            self.app_stats_table(),
+        ] {
+            let exists: bool = {
+                let mut stmt = tx
+                    .prepare_cached(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    )
+                    .map_err(|e| format!("clear day schema check: {e}"))?;
+                stmt.query_row([&table], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0)
+                    > 0
+            };
+            if exists {
+                let sql = format!("DELETE FROM {} WHERE date = ?1", table);
+                tx.execute(&sql, [date_str])
+                    .map_err(|e| format!("clear day {}: {e}", table))?;
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("clear day commit: {e}"))
+    }
+
     fn clear_all(&self) -> Result<(), String> {
         // Clear the main table AND its companions in one transaction. Leaving
         // stale summary/app rows behind would make fallback-to-primary failover
