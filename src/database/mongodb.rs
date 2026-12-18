@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use futures::TryStreamExt;
@@ -15,7 +16,8 @@ use flowdesk_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
     checked_merge_app_stats, checked_merge_counts, update_export_progress, validate_import_count,
-    validate_import_date, write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
+    validate_import_date, write_json_str, BackendType, DatabaseBackend, DayRow, ExportProgress,
+    ImportMode,
 };
 
 /// Plaintext MongoDB storage uses a *wide* document per day:
@@ -120,7 +122,16 @@ pub struct MongoBackend {
     /// cloud only stores ciphertext. When `None`, the legacy plaintext flat
     /// storage is used.
     sync: Option<SyncState>,
+    /// Connection initialization (ping, secure index/migration) runs lazily on
+    /// the first backend operation, never while constructing the runtime, so
+    /// an unreachable remote cannot block application startup.
+    initialized: AtomicBool,
 }
+
+/// Initial remote ping is capped independently of the user-configured driver
+/// timeout so a black-holed host cannot block startup/flush for tens of secs.
+const INITIAL_PING_TIMEOUT: Duration = Duration::from_millis(800);
+const PROBE_PING_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// E2E-encrypted MongoDB operations, isolated from the plaintext data path.
 /// `MongoBackend` delegates to this when `sync` is configured, so the
@@ -312,45 +323,49 @@ impl MongoBackend {
                     db_name: cfg.database.clone(),
                     collection_name: cfg.collection.clone(),
                     sync,
+                    initialized: AtomicBool::new(false),
                 };
             }
         };
 
         let db_name = cfg.database.clone();
         let collection_name = cfg.collection.clone();
-        let backend = Self {
+        Self {
             rt,
             client,
             db_name,
             collection_name,
             sync,
-        };
-        if let Err(e) = backend.init_db() {
-            twarn!("mongodb", "\n⚠ MongoDB connection failed:");
-            twarn!("mongodb", "  {e}");
-            twarn!("mongodb", "  \nPossible causes:");
-            twarn!(
-                "mongodb",
-                "    • Network/firewall blocking Atlas (check your VPN/proxy)"
-            );
-            twarn!("mongodb", "    • IP not whitelisted in Atlas console");
-            twarn!("mongodb", "    • Wrong credentials in config.json");
-            twarn!(
-                "mongodb",
-                "  \nThe application will retry on each data save.\n"
-            );
+            initialized: AtomicBool::new(false),
         }
-        backend
+    }
+
+    fn ping_with_timeout(&self, timeout: Duration) -> Result<(), String> {
+        let db = self.client.database(&self.db_name);
+        self.rt.block_on(async {
+            match tokio::time::timeout(timeout, db.run_command(doc! { "ping": 1 })).await {
+                Ok(Ok(_)) => Ok(()),
+                Ok(Err(e)) => Err(format!("{e}")),
+                Err(_) => Err(format!(
+                    "MongoDB ping timed out after {}ms",
+                    timeout.as_millis()
+                )),
+            }
+        })
+    }
+
+    fn ensure_initialized(&self) -> Result<(), String> {
+        if self.initialized.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.init_db()?;
+        self.initialized.store(true, Ordering::Release);
+        Ok(())
     }
 
     fn init_db(&self) -> Result<(), String> {
         tinfo!("mongodb", "Connecting to MongoDB...");
-        let db = self.client.database(&self.db_name);
-        let ping_result: Result<mongodb::bson::Document, String> = self.rt.block_on(async {
-            db.run_command(doc! { "ping": 1 })
-                .await
-                .map_err(|e| format!("{e}"))
-        });
+        let ping_result = self.ping_with_timeout(INITIAL_PING_TIMEOUT);
         match ping_result {
             Ok(_) => {
                 tinfo!("mongodb", "Connection established.");
@@ -377,7 +392,22 @@ impl MongoBackend {
                 }
                 Ok(())
             }
-            Err(e) => Err(e),
+            Err(e) => {
+                twarn!("mongodb", "\n⚠ MongoDB connection failed:");
+                twarn!("mongodb", "  {e}");
+                twarn!("mongodb", "  \nPossible causes:");
+                twarn!(
+                    "mongodb",
+                    "    • Network/firewall blocking Atlas (check your VPN/proxy)"
+                );
+                twarn!("mongodb", "    • IP not whitelisted in Atlas console");
+                twarn!("mongodb", "    • Wrong credentials in config.json");
+                twarn!(
+                    "mongodb",
+                    "  \nThe application will retry on each data save.\n"
+                );
+                Err(e)
+            }
         }
     }
 
@@ -568,13 +598,167 @@ impl DatabaseBackend for MongoBackend {
         BackendType::MongoDb
     }
 
+    fn ensure_ready(&self) -> Result<(), String> {
+        self.ensure_initialized()
+    }
+
     fn try_ping(&self) -> Result<(), String> {
-        let db = self.client.database(&self.db_name);
+        if !self.initialized.load(Ordering::Acquire) {
+            return self.ensure_initialized();
+        }
+        self.ping_with_timeout(PROBE_PING_TIMEOUT)
+    }
+
+    fn read_day_rows(&self, dates: &[String]) -> Result<Vec<DayRow>, String> {
+        if dates.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.secure_ops().is_some() {
+            let mut rows = Vec::with_capacity(dates.len());
+            for date in dates {
+                rows.push(DayRow {
+                    date: date.clone(),
+                    counts: self.get_stats_for_day(date)?,
+                    peaks: self.get_daily_summary(date)?.unwrap_or((0, 0)),
+                    apps: self.get_daily_app_stats_range(date, date)?,
+                });
+            }
+            return Ok(rows);
+        }
+        let mut sorted = dates.to_vec();
+        sorted.sort();
+        let start = sorted.first().expect("non-empty dates").clone();
+        let end = sorted.last().expect("non-empty dates").clone();
+        // Three range queries total regardless of how many dirty dates exist.
+        let counts_by_day = self.get_stats_by_day(&start, &end)?;
+        let peaks_by_day: HashMap<String, (u64, u64)> = self
+            .get_daily_summary_range(&start, &end)?
+            .into_iter()
+            .map(|(date, kps, cps)| (date, (kps, cps)))
+            .collect();
+        let apps_by_day = self.get_daily_app_stats_by_day(&start, &end)?;
+        let mut rows = Vec::with_capacity(sorted.len());
+        for date in sorted {
+            rows.push(DayRow {
+                counts: counts_by_day.get(&date).cloned().unwrap_or_default(),
+                peaks: peaks_by_day.get(&date).copied().unwrap_or((0, 0)),
+                apps: apps_by_day.get(&date).cloned().unwrap_or_default(),
+                date,
+            });
+        }
+        Ok(rows)
+    }
+
+    fn upsert_day_snapshots(&self, rows: &[DayRow]) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        if self.secure_ops().is_some() {
+            for row in rows {
+                self.upsert_day_snapshot(
+                    &row.date,
+                    &row.counts,
+                    row.peaks,
+                    &row.apps,
+                )?;
+            }
+            return Ok(());
+        }
+        let raw = self.raw_collection();
+        let summary = self.summary_collection();
+        let apps_col = self.app_stats_collection();
         self.rt.block_on(async {
-            db.run_command(doc! { "ping": 1 })
-                .await
-                .map(|_| ())
-                .map_err(|e| format!("{e}"))
+            // Bounded concurrent waves: 3 waves total (counts, summaries,
+            // apps) instead of 3 sequential round trips per dirty date.
+            for chunk in rows.chunks(16) {
+                let mut futures = Vec::with_capacity(chunk.len());
+                for row in chunk {
+                    let raw = raw.clone();
+                    let date = row.date.clone();
+                    let data = row.counts.clone();
+                    futures.push(async move {
+                        let mut stats = Document::new();
+                        let mut any = false;
+                        for (label, count) in &data {
+                            if let Some(col) = label_to_column(label) {
+                                stats.insert(col.into_owned(), *count as i64);
+                                any = true;
+                            }
+                        }
+                        if data.is_empty() || !any {
+                            raw.delete_one(doc! { "_id": &date })
+                                .await
+                                .map(|_| ())
+                                .map_err(|e| format!("delete day stats {date}: {e}"))
+                        } else {
+                            raw.replace_one(
+                                doc! { "_id": &date },
+                                doc! { "_id": &date, "stats": stats },
+                            )
+                            .upsert(true)
+                            .await
+                            .map(|_| ())
+                            .map_err(|e| format!("upsert day stats {date}: {e}"))
+                        }
+                    });
+                }
+                futures::future::try_join_all(futures).await?;
+            }
+            for chunk in rows.chunks(16) {
+                let mut futures = Vec::with_capacity(chunk.len());
+                for row in chunk {
+                    let summary = summary.clone();
+                    let date = row.date.clone();
+                    let (peak_kps, peak_cps) = row.peaks;
+                    futures.push(async move {
+                        summary
+                            .update_one(
+                                doc! { "date": &date },
+                                doc! {
+                                    "$max": {
+                                        "peak_kps": peak_kps as i64,
+                                        "peak_cps": peak_cps as i64,
+                                    }
+                                },
+                            )
+                            .upsert(true)
+                            .await
+                            .map(|_| ())
+                            .map_err(|e| format!("upsert daily summary {date}: {e}"))
+                    });
+                }
+                futures::future::try_join_all(futures).await?;
+            }
+            for chunk in rows.chunks(16) {
+                let mut futures = Vec::with_capacity(chunk.len());
+                for row in chunk {
+                    let col = apps_col.clone();
+                    let date = row.date.clone();
+                    let documents: Vec<AppStatDoc> = row
+                        .apps
+                        .iter()
+                        .map(|(app, (keys, clicks))| AppStatDoc {
+                            date: row.date.clone(),
+                            app: app.clone(),
+                            keys: *keys,
+                            clicks: *clicks,
+                        })
+                        .collect();
+                    futures.push(async move {
+                        col.delete_many(doc! { "date": &date })
+                            .await
+                            .map_err(|e| format!("delete app stats {date}: {e}"))?;
+                        if !documents.is_empty() {
+                            col.insert_many(documents)
+                                .await
+                                .map_err(|e| format!("insert app stats {date}: {e}"))?;
+                        }
+                        Ok::<(), String>(())
+                    });
+                }
+                futures::future::try_join_all(futures).await?;
+            }
+            Ok::<(), String>(())
         })
     }
 

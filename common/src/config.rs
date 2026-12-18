@@ -155,11 +155,11 @@ fn default_ssl() -> bool {
 }
 
 fn default_connect_timeout_ms() -> u64 {
-    15000
+    3000
 }
 
 fn default_server_selection_timeout_ms() -> u64 {
-    30000
+    5000
 }
 
 impl Default for MongoConfig {

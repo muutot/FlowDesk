@@ -124,4 +124,14 @@ mod tests {
         assert!(redacted.contains("appName=x@y"), "{redacted}");
         assert!(!redacted.contains("p@ss"), "{redacted}");
     }
+
+    #[test]
+    fn default_mongo_timeouts_are_short_and_built_into_uri() {
+        let cfg = MongoConfig::default();
+        assert_eq!(cfg.connect_timeout_ms, 3000);
+        assert_eq!(cfg.server_selection_timeout_ms, 5000);
+        let uri = build_uri(&cfg);
+        assert!(uri.contains("connectTimeoutMS=3000"), "{uri}");
+        assert!(uri.contains("serverSelectionTimeoutMS=5000"), "{uri}");
+    }
 }
