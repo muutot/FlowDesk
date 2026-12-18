@@ -5,7 +5,7 @@ use crate::{
     config::{Config, FallbackSyncMode},
     data::MonitorData,
     database::{Database, ImportMode},
-    listener, tinfo, twarn,
+    listener, terror, tinfo, twarn,
 };
 use chrono::{Duration, Local, Utc};
 use parking_lot::{Mutex, RwLock};
@@ -163,7 +163,9 @@ impl Runtime {
                 }
                 let db = Database::connect(&config.database, Some(&dir))
                     .map_err(|e| format!("数据库配置无效: {}", e))?;
-                let data = MonitorData::new(&db);
+                let data = MonitorData::new(&db).map_err(|e| {
+                    format!("读取今日基础统计失败，拒绝启动以避免覆盖已保存记录：{e}")
+                })?;
                 let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
                 let foreground_path = db_dir.join("foreground.sqlite");
                 Ok::<_, String>((config, db, data, activity, foreground_path))
@@ -898,27 +900,35 @@ impl Runtime {
         // A partial failure (e.g. day stats written but activity replace
         // failed) must not discard the pending in-memory increments; restoring
         // the previous paused state keeps the collector in a known state.
-        match &result {
-            Ok(()) => {
-                let mut loaded = MonitorData::new(&db);
-                loaded.paused = paused;
-                // Carry the revision handle across the snapshot swap so the
-                // cached report is always invalidated by the import.
-                {
-                    let guard = self.data.read();
-                    loaded.revision = Arc::clone(&guard.revision);
-                    loaded.persist_revision = Arc::clone(&guard.persist_revision);
-                }
-                loaded.revision.fetch_add(1, Ordering::Relaxed);
-                loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
-                *self.data.write() = loaded;
-            }
-            Err(_) => {
-                self.data.write().paused = paused;
-                self.change_tx.send_modify(|_| ());
-            }
+        if let Err(err) = result {
+            self.data.write().paused = paused;
+            self.change_tx.send_modify(|_| ());
+            return Err(err);
         }
-        result
+        let mut loaded = match MonitorData::new(&db) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                // The import already committed to the database. Keep the
+                // collector paused and the previous snapshot in place instead
+                // of swapping in an empty base whose next flush would replace
+                // the freshly imported day.
+                terror!("runtime", "Import committed but reload failed: {}", err);
+                self.change_tx.send_modify(|_| ());
+                return Err(format!("导入已写入数据库，但重新加载今日统计失败：{err}"));
+            }
+        };
+        loaded.paused = paused;
+        // Carry the revision handle across the snapshot swap so the
+        // cached report is always invalidated by the import.
+        {
+            let guard = self.data.read();
+            loaded.revision = Arc::clone(&guard.revision);
+            loaded.persist_revision = Arc::clone(&guard.persist_revision);
+        }
+        loaded.revision.fetch_add(1, Ordering::Relaxed);
+        loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
+        *self.data.write() = loaded;
+        Ok(())
     }
 }
 /// Block on changes when clean; arm one fixed deadline only while dirty.
@@ -1062,9 +1072,8 @@ fn load_config(dir: &Path, db_dir: &Path) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn runtime() -> Runtime {
-        let db = Database::new(":memory:");
-        let data = MonitorData::new(&db);
+    fn runtime_with_db(db: Database) -> Runtime {
+        let data = MonitorData::new(&db).unwrap();
         let (changes, _) = watch::channel(());
         let (shutdown, _) = watch::channel(false);
         Runtime {
@@ -1092,6 +1101,9 @@ mod tests {
             report_cache: Mutex::new(None),
             previous_cache: Mutex::new(None),
         }
+    }
+    fn runtime() -> Runtime {
+        runtime_with_db(Database::new(":memory:"))
     }
     fn seed(rt: &Runtime) {
         let mut d = rt.data.write();
@@ -1434,5 +1446,72 @@ mod tests {
         // And a fresh report does not resurrect the pre-import counts.
         let r = rt.report(&today, &today).unwrap();
         assert_eq!(r["current"]["totals"]["total"], 100);
+    }
+
+    #[test]
+    fn import_reload_failure_keeps_previous_snapshot_and_pauses() {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let path = std::env::temp_dir().join(format!(
+            "flowdesk-import-reload-{}-{}.sqlite",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path_str = path.to_string_lossy().to_string();
+        let mut db = Database::new(&path_str);
+        db.upsert_day_stats(&today, &HashMap::from([("a".to_string(), 1u64)]))
+            .unwrap();
+        let rt = runtime_with_db(db);
+        assert_eq!(rt.data.read().get_key_counts().get("a"), Some(&1));
+
+        // Corrupt today's row after the snapshot was loaded so the import
+        // itself can commit another date, but the post-import reload fails.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE daily_stats SET c41 = 'broken' WHERE date = ?1",
+                [&today],
+            )
+            .unwrap();
+        }
+        let imported = json!({
+            "records": { "2024-01-02": { "a": 5u64 } }
+        })
+        .to_string();
+        let err = rt
+            .import(&imported, ImportMode::Merge)
+            .expect_err("corrupt today row must fail the reload");
+        assert!(err.contains("重新加载今日统计失败"), "{err}");
+
+        // The committed import stays in the database, today's row was not
+        // overwritten and the previous in-memory snapshot remains paused
+        // instead of being swapped for an empty base.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let imported_a: i64 = conn
+            .query_row(
+                "SELECT c41 FROM daily_stats WHERE date = '2024-01-02'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(imported_a, 5);
+        let today_a: String = conn
+            .query_row(
+                "SELECT c41 FROM daily_stats WHERE date = ?1",
+                [&today],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(today_a, "broken");
+        drop(conn);
+        assert_eq!(rt.data.read().get_key_counts().get("a"), Some(&1));
+        assert!(rt.data.read().paused);
+
+        drop(rt);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
     }
 }

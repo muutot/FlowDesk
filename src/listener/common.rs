@@ -99,7 +99,7 @@ mod tests {
     fn callback() -> CallbackData {
         let db = Database::new(":memory:");
         CallbackData {
-            data: Arc::new(RwLock::new(MonitorData::new(&db))),
+            data: Arc::new(RwLock::new(MonitorData::new(&db).unwrap())),
             change_tx: watch::channel(()).0,
             app_monitor: Arc::new(AppMonitor::new()),
             feedback: Some(Arc::new(InputFeedback::default())),

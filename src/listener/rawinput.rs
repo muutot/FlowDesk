@@ -234,7 +234,7 @@ mod tests {
     fn raw_keyboard_events_reach_counts_and_optional_feedback() {
         let db = crate::database::Database::new(":memory:");
         let cb = common::CallbackData {
-            data: Arc::new(RwLock::new(MonitorData::new(&db))),
+            data: Arc::new(RwLock::new(MonitorData::new(&db).unwrap())),
             change_tx: watch::channel(()).0,
             app_monitor: Arc::new(AppMonitor::new()),
             feedback: Some(Arc::new(super::super::InputFeedback::default())),

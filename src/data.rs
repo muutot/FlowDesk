@@ -5,7 +5,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Local, TimeZone};
 
-use crate::{database::Database, tinfo};
+use crate::{
+    database::{Database, DayBase},
+    tinfo,
+};
 
 /// Which input class an event belongs to — drives the peak-rate accounting.
 /// `Keyboard` feeds KPS (keys per second), `MouseClick` feeds CPS (clicks
@@ -109,11 +112,22 @@ fn local_date(epoch_secs: i64) -> String {
 }
 
 impl MonitorData {
-    pub fn new(db: &Database) -> Self {
+    /// Load today's persisted base snapshot.
+    ///
+    /// Fails when the base cannot be read: starting from an empty base would
+    /// make the first full-day snapshot replace the stored day with only the
+    /// events recorded since startup.
+    pub fn new(db: &Database) -> Result<Self, String> {
         let today_str = Local::now().format("%Y-%m-%d").to_string();
-        let base = db.get_stats_for_day(&today_str);
+        let DayBase {
+            counts: base,
+            peaks,
+            apps: app_base,
+        } = db
+            .load_day_base_checked(&today_str)
+            .map_err(|e| format!("读取今日（{today_str}）基础统计失败：{e}"))?;
         // Resume today's peak from a previous session if it was already saved.
-        let (peak_kps, peak_cps) = db.get_daily_summary(&today_str).unwrap_or((0, 0));
+        let (peak_kps, peak_cps) = peaks.unwrap_or((0, 0));
 
         tinfo!("data", "Data loading...");
         if base.is_empty() {
@@ -130,9 +144,8 @@ impl MonitorData {
             );
         }
 
-        let app_base = db.get_daily_app_stats_range(&today_str, &today_str);
         let start_epoch = now_secs();
-        Self {
+        Ok(Self {
             base_counts: base,
             incremental_counts: HashMap::new(),
             today: today_str,
@@ -149,7 +162,7 @@ impl MonitorData {
             pending_days: Vec::new(),
             revision: Arc::new(AtomicU64::new(0)),
             persist_revision: Arc::new(AtomicU64::new(0)),
-        }
+        })
     }
 
     /// Record an input event of the given kind. Always increments the
@@ -486,10 +499,10 @@ mod tests {
     #[test]
     fn app_counts_resume_after_restart() {
         let mut db = make_db();
-        let mut d = MonitorData::new(&db);
+        let mut d = MonitorData::new(&db).unwrap();
         d.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
         d.flush_checked(&mut db).unwrap();
-        let mut loaded = MonitorData::new(&db);
+        let mut loaded = MonitorData::new(&db).unwrap();
         loaded.record_event("a", EventKind::Keyboard, &Arc::from("test.exe"));
         assert_eq!(loaded.app_counts()["test.exe"].0, 2);
     }
@@ -808,5 +821,75 @@ mod tests {
         );
         // Scroll (Other) does NOT contribute to keys/clicks per app.
         assert_eq!(app_stats.get("code.exe").map(|(_, c)| c), Some(&0u64));
+    }
+
+    #[test]
+    fn read_error_refuses_to_seed_base_and_preserves_day() {
+        let today = make_today();
+        let path = std::env::temp_dir().join(format!(
+            "flowdesk-c1-probe-{}-{}.sqlite",
+            std::process::id(),
+            now_secs()
+        ));
+        let path_str = path.to_string_lossy().to_string();
+        let mut db = Database::new(&path_str);
+        let mut base = HashMap::new();
+        base.insert("a".to_string(), 10);
+        base.insert("b".to_string(), 7);
+        db.upsert_day_stats(&today, &base).unwrap();
+        db.upsert_daily_summary(&today, 20, 30).unwrap();
+        db.upsert_daily_app_stats(
+            &today,
+            &HashMap::from([("test.exe".to_string(), (10u64, 5u64))]),
+        )
+        .unwrap();
+
+        // Corrupt one integer cell so reading today's wide row fails.
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute(
+                "UPDATE daily_stats SET c41 = 'broken' WHERE date = ?1",
+                [&today],
+            )
+            .unwrap();
+        }
+
+        // A read failure must refuse to construct a snapshot instead of
+        // silently starting from an empty base whose next flush would replace
+        // the stored day with only post-startup events.
+        let err = MonitorData::new(&db)
+            .err()
+            .expect("corrupt day must fail to load");
+        assert!(err.contains("基础统计"), "{err}");
+
+        // No snapshot write may have happened: the seeded day is untouched.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let (a, b, peaks): (String, i64, i64) = conn
+            .query_row(
+                "SELECT s.c41, s.c42, m.peak_kps FROM daily_stats s \
+                 JOIN daily_stats_summary m ON m.date = s.date WHERE s.date = ?1",
+                [&today],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(a, "broken");
+        assert_eq!(b, 7, "seeded key counts must remain intact");
+        assert_eq!(peaks, 20);
+
+        // Repairing the cell makes the persisted base loadable again.
+        conn.execute("UPDATE daily_stats SET c41 = 10 WHERE date = ?1", [&today])
+            .unwrap();
+        drop(conn);
+        let loaded = MonitorData::new(&db).unwrap();
+        assert_eq!(loaded.get_key_counts().get("a"), Some(&10));
+        assert_eq!(loaded.get_key_counts().get("b"), Some(&7));
+        assert_eq!((loaded.peak_kps, loaded.peak_cps), (20, 30));
+        assert_eq!(loaded.app_counts().get("test.exe"), Some(&(10, 5)));
+
+        drop(loaded);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
+        let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
     }
 }

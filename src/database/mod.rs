@@ -327,6 +327,19 @@ pub struct Database {
     dirty_dates: HashSet<String>,
 }
 
+/// Persisted counters needed to seed today's in-memory base snapshot.
+///
+/// Loaded through [`Database::load_day_base_checked`]: a read failure must
+/// abort initialization instead of silently yielding an empty base, because
+/// the next full-day snapshot write would replace the stored day with only
+/// the events recorded since startup.
+#[derive(Debug, Default, Clone)]
+pub struct DayBase {
+    pub counts: HashMap<String, u64>,
+    pub peaks: Option<(u64, u64)>,
+    pub apps: HashMap<String, (u64, u64)>,
+}
+
 impl Database {
     pub fn new_sqlite(
         cfg: &SqliteConfig,
@@ -562,12 +575,44 @@ impl Database {
     ) -> Result<T, String> {
         query(self.inner.as_ref()).or_else(|error| {
             if let Some(fallback) = &self.fallback {
+                twarn!(
+                    "database",
+                    "Primary read failed ({}), reading from fallback",
+                    error
+                );
                 query(fallback.as_ref()).map_err(|e| format!("Primary: {}; fallback: {}", error, e))
             } else {
                 Err(error)
             }
         })
     }
+
+    /// Checked read used to seed a destructive full-day snapshot base.
+    ///
+    /// In backup mode (local SQLite primary + remote backup) only the primary
+    /// is authoritative: the backup may lag behind or be empty, so reading it
+    /// as a base could let the next full-day replace erase newer primary rows.
+    /// In fallback mode (remote primary + local SQLite fallback) the fallback
+    /// is the offline write target, so reading it is valid.
+    fn read_base_checked<T>(
+        &self,
+        query: impl Fn(&dyn DatabaseBackend) -> Result<T, String>,
+    ) -> Result<T, String> {
+        match self.inner.backend_type() {
+            BackendType::Sqlite => query(self.inner.as_ref()),
+            BackendType::MongoDb => self.read_checked(query),
+        }
+    }
+
+    /// Load today's persisted counts, peaks and per-app totals or fail.
+    pub fn load_day_base_checked(&self, date: &str) -> Result<DayBase, String> {
+        Ok(DayBase {
+            counts: self.read_base_checked(|b| b.get_stats_for_day(date))?,
+            peaks: self.read_base_checked(|b| b.get_daily_summary(date))?,
+            apps: self.read_base_checked(|b| b.get_daily_app_stats_range(date, date))?,
+        })
+    }
+
     pub fn dates_checked(&self) -> Result<Vec<String>, String> {
         self.read_checked(|b| b.get_dates())
     }
@@ -576,6 +621,9 @@ impl Database {
     }
     pub fn stats_day_checked(&self, date: &str) -> Result<HashMap<String, u64>, String> {
         self.read_checked(|b| b.get_stats_for_day(date))
+    }
+    pub fn summary_day_checked(&self, date: &str) -> Result<Option<(u64, u64)>, String> {
+        self.read_checked(|b| b.get_daily_summary(date))
     }
     pub fn stats_by_day_checked(
         &self,
