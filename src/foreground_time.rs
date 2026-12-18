@@ -1138,11 +1138,39 @@ impl Sampler {
     pub fn snapshot(&self) -> Result<Vec<UsageBackupRow>, String> {
         self.store.snapshot()
     }
-    pub fn replace_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
-        self.store.replace_import(rows)
+    /// Restore foreground usage with an import fence: seal the currently open
+    /// session at the import boundary (so its pre-import seconds are kept for
+    /// Merge and replaced by Overwrite when the date is in the backup), then
+    /// reset the sampler state before writing backup rows. Holding the sampler
+    /// locks across the store transaction stops focus/tick callbacks from
+    /// sealing the old session into freshly restored data.
+    pub fn import_at(
+        &self,
+        rows: &[UsageBackupRow],
+        mode: crate::database::ImportMode,
+        now: i64,
+    ) -> Result<(), String> {
+        let mut open = self.open.lock();
+        let mut prev_tick = self.prev_tick.lock();
+        let snapshot = open.clone();
+        if !snapshot.app.is_empty() {
+            let effective_seal = now.max(snapshot.started);
+            let segments = split_session_segments(snapshot.started, effective_seal);
+            self.store.add_segments_at(&snapshot.app, &segments)?;
+        }
+        *open = OpenSession::default();
+        *prev_tick = None;
+        match mode {
+            crate::database::ImportMode::Merge => self.store.merge_import(rows),
+            crate::database::ImportMode::Overwrite => self.store.replace_import(rows),
+        }
     }
-    pub fn merge_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
-        self.store.merge_import(rows)
+    pub fn import_backup(
+        &self,
+        rows: &[UsageBackupRow],
+        mode: crate::database::ImportMode,
+    ) -> Result<(), String> {
+        self.import_at(rows, mode, now_secs())
     }
     /// Merge one app identity into another, including all historical buckets.
     pub fn merge_app(&self, from: &str, to: &str) -> Result<(), String> {
@@ -1735,6 +1763,56 @@ mod tests {
 
     fn test_sampler() -> Arc<Sampler> {
         Sampler::new(Path::new(":memory:"), Arc::new(crate::app_monitor::AppMonitor::new())).unwrap()
+    }
+
+    #[test]
+    fn import_fences_and_resets_open_session_before_restoring() {
+        let sampler = test_sampler();
+        let base = Local
+            .with_ymd_and_hms(2026, 1, 15, 10, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        let date = date_of(base);
+        // A 30-second session is open when the user restores a backup whose
+        // same date contains 60 seconds for another app.
+        sampler
+            .on_focus_change(Arc::from("code.exe"), 0, base)
+            .unwrap();
+        let backup = vec![UsageBackupRow {
+            date: date.clone(),
+            app: "chrome.exe".into(),
+            seconds: 60,
+        }];
+        sampler
+            .import_at(&backup, crate::database::ImportMode::Overwrite, base + 30)
+            .unwrap();
+        // Finishing after the import must not seal the old session into the
+        // freshly restored day (that used to report 60 + 90 = 150).
+        sampler.finish_at(base + 90).unwrap();
+        let rows = sampler.report(&date, &date).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].app, "chrome.exe");
+        assert_eq!(rows[0].seconds, 60);
+
+        // Merge keeps the sealed pre-import session and adds backup values.
+        sampler
+            .on_focus_change(Arc::from("code.exe"), 0, base + 100)
+            .unwrap();
+        let merge = vec![UsageBackupRow {
+            date: date.clone(),
+            app: "chrome.exe".into(),
+            seconds: 40,
+        }];
+        sampler
+            .import_at(&merge, crate::database::ImportMode::Merge, base + 130)
+            .unwrap();
+        sampler.finish_at(base + 200).unwrap();
+        let rows = sampler.report(&date, &date).unwrap();
+        let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+        let chrome = rows.iter().find(|r| r.app == "chrome.exe").unwrap();
+        assert_eq!(code.seconds, 30, "pre-import open session is sealed once");
+        assert_eq!(chrome.seconds, 100, "merge adds 40 to the restored 60");
     }
 
     #[test]

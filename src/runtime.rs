@@ -891,10 +891,7 @@ impl Runtime {
             }
             self.activity.lock().replace_import(&rows)?;
             if let Some(fg) = &foreground_rows {
-                match mode {
-                    ImportMode::Merge => self.foreground.merge_import(fg)?,
-                    ImportMode::Overwrite => self.foreground.replace_import(fg)?,
-                }
+                self.foreground.import_backup(fg, mode)?;
             }
             Ok::<_, String>(())
         })();
