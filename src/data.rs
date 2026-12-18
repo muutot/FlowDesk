@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -57,6 +57,14 @@ pub struct MonitorData {
     pub activity: crate::analytics::ActivityBuffer,
     pub paused: bool,
     pending_days: Vec<DaySnapshot>,
+    /// Dates in `pending_days` whose snapshot only contains in-memory deltas
+    /// because the day was left before its persisted base had been loaded.
+    /// They are merged with the persisted base before any report or flush.
+    pending_need_base: HashSet<String>,
+    /// True when `today` was entered by rotation without loading its persisted
+    /// base into `base_counts`/`app_base` yet. Existing increments are kept and
+    /// merged additively when the base is loaded.
+    current_need_base: bool,
     pub base_counts: HashMap<String, u64>,
     pub incremental_counts: HashMap<String, u64>,
     pub today: String,
@@ -160,6 +168,8 @@ impl MonitorData {
             activity: Default::default(),
             paused: false,
             pending_days: Vec::new(),
+            pending_need_base: HashSet::new(),
+            current_need_base: false,
             revision: Arc::new(AtomicU64::new(0)),
             persist_revision: Arc::new(AtomicU64::new(0)),
         })
@@ -238,19 +248,64 @@ impl MonitorData {
 
     /// Rotate at the EVENT boundary, not at the save timer; midnight input must
     /// never be added to yesterday. Old snapshots survive failed writes.
+    ///
+    /// A date change also happens when the system clock jumps backwards or a
+    /// user returns to an earlier date. The target day's persisted base must be
+    /// restored (not silently replaced by only new events), and a snapshot that
+    /// was already pending for the target day is restored instead of being
+    /// appended a second time. Days left before their base was loaded are kept
+    /// as deltas and merged with the persisted base before report/flush.
     fn rotate_day(&mut self, date: &str) {
         if self.today == date {
             return;
         }
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.persist_revision.fetch_add(1, Ordering::Relaxed);
-        self.pending_days.push(DaySnapshot {
-            date: self.today.clone(),
+        let old_date = std::mem::replace(&mut self.today, date.to_owned());
+        let old_was_delta = self.current_need_base;
+        let snapshot = DaySnapshot {
+            date: old_date.clone(),
             counts: self.get_key_counts(),
             apps: self.app_counts(),
             peaks: self.peaks(),
-        });
-        self.today = date.to_owned();
+        };
+        if let Some(index) = self.pending_days.iter().position(|d| d.date == old_date) {
+            // Normally a date is only pending while it is not the current day
+            // (restoring removes it from pending_days), but merge defensively
+            // so repeated rotations can never duplicate a pending snapshot.
+            let existing_was_delta = self.pending_need_base.contains(&old_date);
+            if existing_was_delta || old_was_delta {
+                let existing = &mut self.pending_days[index];
+                for (key, value) in &snapshot.counts {
+                    *existing.counts.entry(key.clone()).or_insert(0) += *value;
+                }
+                for (app, (keys, clicks)) in &snapshot.apps {
+                    let entry = existing.apps.entry(app.clone()).or_insert((0, 0));
+                    entry.0 += *keys;
+                    entry.1 += *clicks;
+                }
+                existing.peaks = (
+                    existing.peaks.0.max(snapshot.peaks.0),
+                    existing.peaks.1.max(snapshot.peaks.1),
+                );
+                // A merged snapshot is a full-day snapshot as soon as either
+                // side already contained its persisted base.
+                if !existing_was_delta || !old_was_delta {
+                    self.pending_need_base.remove(&old_date);
+                } else {
+                    self.pending_need_base.insert(old_date.clone());
+                }
+            } else {
+                self.pending_days[index] = snapshot;
+                self.pending_need_base.remove(&old_date);
+            }
+        } else {
+            self.pending_days.push(snapshot);
+            if old_was_delta {
+                self.pending_need_base.insert(old_date.clone());
+            }
+        }
+        // Reset the live day accumulators before restoring the target day.
         self.base_counts.clear();
         self.incremental_counts.clear();
         self.app_base.clear();
@@ -261,6 +316,84 @@ impl MonitorData {
         self.cur_sec_clicks = 0;
         self.cur_sec_epoch = now_secs();
         self.today_minute = now_secs_i64().div_euclid(60);
+        self.current_need_base = false;
+
+        if let Some(index) = self.pending_days.iter().position(|d| d.date == date) {
+            let restored = self.pending_days.remove(index);
+            let was_delta = self.pending_need_base.remove(date);
+            if was_delta {
+                // The snapshot is only the delta accumulated during an earlier
+                // visit whose base was never loaded. Keep that delta and load
+                // the persisted base additively before the next report/flush.
+                self.incremental_counts = restored.counts;
+                self.app_incr = restored
+                    .apps
+                    .into_iter()
+                    .map(|(app, counts)| (Arc::from(app.as_str()), counts))
+                    .collect();
+                self.peak_kps = restored.peaks.0;
+                self.peak_cps = restored.peaks.1;
+                self.current_need_base = true;
+            } else {
+                self.base_counts = restored.counts;
+                self.app_base = restored.apps;
+                self.peak_kps = restored.peaks.0;
+                self.peak_cps = restored.peaks.1;
+            }
+        } else {
+            self.current_need_base = true;
+        }
+    }
+
+    /// Load the persisted base for the current day and any pending delta days.
+    ///
+    /// Called with the database lock held (outside the input hot path) before
+    /// reading a report, writing a flush or exporting a snapshot. Fails without
+    /// mutating flags on read errors so a later retry cannot overwrite a day
+    /// whose persisted counts could not be read.
+    pub fn ensure_day_bases(&mut self, db: &Database) -> Result<(), String> {
+        if self.current_need_base {
+            let base = db
+                .load_day_base_checked(&self.today)
+                .map_err(|e| format!("读取 {} 基础统计失败：{e}", self.today))?;
+            self.base_counts = base.counts;
+            self.app_base = base.apps;
+            if let Some((peak_kps, peak_cps)) = base.peaks {
+                self.peak_kps = self.peak_kps.max(peak_kps);
+                self.peak_cps = self.peak_cps.max(peak_cps);
+            }
+            self.current_need_base = false;
+        }
+        let pending_dates: Vec<String> = self.pending_need_base.iter().cloned().collect();
+        for date in pending_dates {
+            let Some(index) = self.pending_days.iter().position(|d| d.date == date) else {
+                self.pending_need_base.remove(&date);
+                continue;
+            };
+            let base = db
+                .load_day_base_checked(&date)
+                .map_err(|e| format!("读取 {date} 基础统计失败：{e}"))?;
+            let mut counts = base.counts;
+            for (key, value) in &self.pending_days[index].counts {
+                *counts.entry(key.clone()).or_insert(0) += *value;
+            }
+            let mut apps = base.apps;
+            for (app, (keys, clicks)) in &self.pending_days[index].apps {
+                let entry = apps.entry(app.clone()).or_insert((0, 0));
+                entry.0 += *keys;
+                entry.1 += *clicks;
+            }
+            let pending_peaks = self.pending_days[index].peaks;
+            let base_peaks = base.peaks.unwrap_or((0, 0));
+            self.pending_days[index].counts = counts;
+            self.pending_days[index].apps = apps;
+            self.pending_days[index].peaks = (
+                base_peaks.0.max(pending_peaks.0),
+                base_peaks.1.max(pending_peaks.1),
+            );
+            self.pending_need_base.remove(&date);
+        }
+        Ok(())
     }
     /// Monotonic revision of report-relevant in-memory data.
     pub fn revision(&self) -> u64 {
@@ -350,7 +483,7 @@ impl MonitorData {
             || !self.app_incr.is_empty()
             || !self.activity.pending.is_empty()
     }
-    pub fn prepare_flush(&mut self) -> FlushBatch {
+    fn sync_local_date(&mut self) {
         // Reuse the minute cache; `record_event` keeps it current on the hot
         // path. If no event has arrived yet, resolve once here.
         let sec = now_secs_i64();
@@ -362,6 +495,8 @@ impl MonitorData {
             self.today_minute = minute;
             self.rotate_day(&date);
         }
+    }
+    fn build_flush_batch(&self) -> FlushBatch {
         FlushBatch {
             days: self.pending_days.clone(),
             current: DaySnapshot {
@@ -379,6 +514,19 @@ impl MonitorData {
             activity: self.activity.pending.clone(),
         }
     }
+    pub fn prepare_flush(&mut self) -> FlushBatch {
+        self.sync_local_date();
+        self.build_flush_batch()
+    }
+    /// Prepare a flush after loading any deferred persisted day bases. Callers
+    /// with a database handle must use this (rather than `prepare_flush`) so a
+    /// rollback to an earlier day cannot overwrite that day with a delta-only
+    /// snapshot.
+    pub fn prepare_flush_checked(&mut self, db: &Database) -> Result<FlushBatch, String> {
+        self.sync_local_date();
+        self.ensure_day_bases(db)?;
+        Ok(self.build_flush_batch())
+    }
     pub fn acknowledge_flush(&mut self, batch: &FlushBatch) {
         // A flush moves counts between in-memory and persisted state; the
         // external snapshot is unchanged but cached reports must be refreshed
@@ -394,6 +542,13 @@ impl MonitorData {
                     saved.date == d.date && saved.counts == d.counts && saved.apps == d.apps
                 })
         });
+        let pending_dates: HashSet<&str> = self
+            .pending_days
+            .iter()
+            .map(|d| d.date.as_str())
+            .collect();
+        self.pending_need_base
+            .retain(|date| pending_dates.contains(date.as_str()));
         if self.today == batch.current.date {
             self.base_counts = batch.current.counts.clone();
             self.app_base = batch.current.apps.clone();
@@ -425,7 +580,7 @@ impl MonitorData {
             .retain(|_, n| n.keys + n.clicks + n.scrolls > 0);
     }
     pub fn flush_checked(&mut self, db: &mut Database) -> Result<(), String> {
-        let batch = self.prepare_flush();
+        let batch = self.prepare_flush_checked(db)?;
         batch.persist(db)?;
         self.acknowledge_flush(&batch);
         Ok(())
@@ -536,6 +691,8 @@ mod tests {
             activity: Default::default(),
             paused: false,
             pending_days: Vec::new(),
+            pending_need_base: HashSet::new(),
+            current_need_base: false,
             revision: Arc::new(AtomicU64::new(0)),
             persist_revision: Arc::new(AtomicU64::new(0)),
         }
@@ -639,6 +796,8 @@ mod tests {
             activity: Default::default(),
             paused: false,
             pending_days: Vec::new(),
+            pending_need_base: HashSet::new(),
+            current_need_base: false,
             revision: Arc::new(AtomicU64::new(0)),
             persist_revision: Arc::new(AtomicU64::new(0)),
         };
@@ -760,6 +919,8 @@ mod tests {
             activity: Default::default(),
             paused: false,
             pending_days: Vec::new(),
+            pending_need_base: HashSet::new(),
+            current_need_base: false,
             revision: Arc::new(AtomicU64::new(0)),
             persist_revision: Arc::new(AtomicU64::new(0)),
         };
@@ -821,6 +982,146 @@ mod tests {
         );
         // Scroll (Other) does NOT contribute to keys/clicks per app.
         assert_eq!(app_stats.get("code.exe").map(|(_, c)| c), Some(&0u64));
+    }
+
+    fn seed_day(
+        db: &mut Database,
+        date: &str,
+        counts: &[(&str, u64)],
+        peaks: (u64, u64),
+        apps: &[(&str, (u64, u64))],
+    ) {
+        let counts: HashMap<String, u64> = counts
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), *v))
+            .collect();
+        let apps: HashMap<String, (u64, u64)> = apps
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), *v))
+            .collect();
+        db.upsert_day_snapshot(date, &counts, peaks, &apps)
+            .unwrap();
+    }
+
+    #[test]
+    fn clock_rollback_restores_pending_and_persisted_bases_without_duplicates() {
+        let mut db = make_db();
+        let today = make_today();
+        let future = "2099-01-01";
+        let earlier = "2000-01-01";
+        seed_day(
+            &mut db,
+            &today,
+            &[("a", 10)],
+            (3, 4),
+            &[("code.exe", (10, 2))],
+        );
+        seed_day(
+            &mut db,
+            earlier,
+            &[("b", 5)],
+            (2, 2),
+            &[("early.exe", (5, 2))],
+        );
+
+        let mut data = MonitorData::new(&db).unwrap();
+        assert_eq!(data.base_counts.get("a"), Some(&10));
+        data.incremental_counts.insert("a".into(), 1);
+        data.app_incr.insert(Arc::from("code.exe"), (1, 0));
+
+        // Leave today without flushing, accumulate a delta on the next day,
+        // then return to today. The pending today snapshot must be restored
+        // (base included) rather than duplicated.
+        data.rotate_day(future);
+        assert_eq!(data.pending_days.len(), 1);
+        assert_eq!(data.pending_days[0].date, today);
+        assert!(data.current_need_base);
+        data.incremental_counts.insert("c".into(), 2);
+        data.app_incr.insert(Arc::from("future.exe"), (2, 0));
+        data.rotate_day(&today);
+        assert_eq!(data.today, today);
+        assert!(!data.current_need_base);
+        assert_eq!(data.base_counts.get("a"), Some(&11));
+        assert_eq!(data.app_base.get("code.exe"), Some(&(11, 2)));
+        assert_eq!(data.peaks(), (3, 4));
+        assert_eq!(data.pending_days.len(), 1);
+        assert_eq!(data.pending_days[0].date, future);
+        assert!(data.pending_need_base.contains(future));
+        assert!(
+            data.pending_days.iter().filter(|d| d.date == today).count() == 0,
+            "restored day must not stay duplicated in pending_days"
+        );
+
+        data.flush_checked(&mut db).unwrap();
+        assert_eq!(db.get_stats_for_day(&today).get("a"), Some(&11));
+        assert_eq!(
+            db.get_daily_app_stats_range(&today, &today)
+                .get("code.exe"),
+            Some(&(11, 2))
+        );
+        assert_eq!(db.get_stats_for_day(future).get("c"), Some(&2));
+        assert!(data.pending_days.is_empty());
+
+        // Roll back to an earlier persisted day and back again. The earlier
+        // day's persisted base must survive when its pending delta flushes.
+        data.rotate_day(earlier);
+        assert_eq!(data.today, earlier);
+        assert!(data.current_need_base);
+        data.incremental_counts.insert("b".into(), 1);
+        data.app_incr.insert(Arc::from("early.exe"), (1, 0));
+        data.rotate_day(&today);
+        assert_eq!(data.base_counts.get("a"), Some(&11));
+        assert_eq!(data.pending_days.len(), 1);
+        assert_eq!(data.pending_days[0].date, earlier);
+        assert!(data.pending_need_base.contains(earlier));
+
+        data.flush_checked(&mut db).unwrap();
+        assert_eq!(db.get_stats_for_day(earlier).get("b"), Some(&6));
+        assert_eq!(
+            db.get_daily_app_stats_range(earlier, earlier)
+                .get("early.exe"),
+            Some(&(6, 2))
+        );
+        assert_eq!(db.get_stats_for_day(&today).get("a"), Some(&11));
+        assert!(data.pending_days.is_empty());
+        assert!(data.pending_need_base.is_empty());
+    }
+
+    #[test]
+    fn day_rollover_loads_target_base_before_merging_new_events() {
+        let mut db = make_db();
+        let today = make_today();
+        seed_day(
+            &mut db,
+            &today,
+            &[("a", 10)],
+            (3, 4),
+            &[("code.exe", (10, 2))],
+        );
+        let mut data = make_empty();
+        data.today = "2000-01-01".into();
+        data.today_minute = -1;
+        data.base_counts.insert("a".into(), 99);
+
+        // Force a rollover to the real local today, then flush.
+        data.increase_count("b");
+        assert_eq!(data.today, today);
+        assert!(data.current_need_base);
+        data.flush_checked(&mut db).unwrap();
+
+        assert_eq!(data.base_counts.get("a"), Some(&10));
+        assert_eq!(data.base_counts.get("b"), Some(&1));
+        assert_eq!(data.app_base.get("code.exe"), Some(&(10, 2)));
+        let saved = db.get_stats_for_day(&today);
+        assert_eq!(saved.get("a"), Some(&10));
+        assert_eq!(saved.get("b"), Some(&1));
+        assert_eq!(
+            db.get_daily_app_stats_range(&today, &today)
+                .get("code.exe"),
+            Some(&(10, 2))
+        );
+        assert_eq!(db.get_stats_for_day("2000-01-01").get("a"), Some(&99));
+        assert!(data.pending_days.is_empty());
     }
 
     #[test]

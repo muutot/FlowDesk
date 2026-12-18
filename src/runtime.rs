@@ -266,8 +266,13 @@ impl Runtime {
             return Ok(());
         }
         let result: Result<(), String> = (|| {
-            let batch = self.data.write().prepare_flush();
-            batch.persist(&mut self.db.lock())?;
+            let mut db = self.db.lock();
+            let batch = {
+                let mut data = self.data.write();
+                data.prepare_flush_checked(&db)?
+            };
+            batch.persist(&mut db)?;
+            drop(db);
             self.activity.lock().flush(&batch.activity)?;
             self.data.write().acknowledge_flush(&batch);
             Ok(())
@@ -621,8 +626,10 @@ impl Runtime {
     fn period(&self, start: &str, end: &str) -> Result<Value, String> {
         // Keep lock order consistent with flush; persisted + pending is one snapshot.
         let (live_counts, live_apps, live_peaks, pending, live_revision) = {
-            let d = self.data.read();
-            (
+            let db = self.db.lock();
+            let mut d = self.data.write();
+            d.ensure_day_bases(&db)?;
+            let snapshot = (
                 d.counts_in_range(start, end),
                 d.apps_in_range(start, end),
                 d.peaks_in_range(start, end),
@@ -633,7 +640,10 @@ impl Runtime {
                     .map(|(key, row)| (key.clone(), row.clone()))
                     .collect::<BTreeMap<_, _>>(),
                 d.revision(),
-            )
+            );
+            drop(d);
+            drop(db);
+            snapshot
         };
         // Same capture instant as the report's live totals, so a delayed
         // report cannot double-count or roll back the fast key display.
@@ -739,12 +749,17 @@ impl Runtime {
         // Freeze the live part at one instant while excluding saves/imports.
         // Release the data lock before DB queries so capture is not blocked.
         let (days, pending, unflushed) = {
-            let data = self.data.read();
-            (
+            let db = self.db.lock();
+            let mut data = self.data.write();
+            data.ensure_day_bases(&db)?;
+            let snapshot = (
                 data.snapshot_days(),
                 data.activity.pending.clone(),
                 data.has_pending_changes(),
-            )
+            );
+            drop(data);
+            drop(db);
+            snapshot
         };
         let db = self.db.lock();
         let mut legacy: Value =
