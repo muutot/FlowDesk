@@ -144,6 +144,24 @@ export function reconcileMyDay(
   };
 }
 
+/**
+ * First paint has `items = []` while listTodos is still in flight. Reconciling
+ * against that placeholder would treat every saved id as deleted and wipe My
+ * Day (including the demo fixtures). Only reconcile once the first todo load
+ * actually succeeded; before that, keep the hydrated state untouched.
+ */
+export function reconcileLoadedMyDay(
+  state: MyDayState,
+  items: TodoItem[],
+  loaded: boolean,
+  now: Date = new Date(),
+): MyDayReconcile {
+  if (!loaded) {
+    return { state, changed: false, rolled: false, clockBack: false };
+  }
+  return reconcileMyDay(state, items, now);
+}
+
 export function myDayEstimatedMinutes(selectedItems: TodoItem[]): number {
   return selectedItems.reduce((total, item) => {
     const minutes = item.duration_minutes;

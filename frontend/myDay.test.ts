@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TodoItem } from "./types";
+import todoPageSource from "./TodoPage.tsx?raw";
 import {
   MY_DAY_FOCUS_MAX,
   MY_DAY_IDS_MAX,
@@ -10,6 +11,7 @@ import {
   myDayEstimatedMinutes,
   parseMyDayState,
   promoteMyDayLeftover,
+  reconcileLoadedMyDay,
   reconcileMyDay,
   reorderMyDaySelection,
   toggleMyDayFocus,
@@ -247,5 +249,81 @@ describe("我的今天本地选择状态", () => {
     );
     expect(reconcile.changed).toBe(false);
     expect(reconcile.state.selectedIds).toEqual(["c", "a", "b"]);
+  });
+});
+
+describe("我的今天首屏加载生命周期", () => {
+  it("items 尚未加载时不按空列表剔除已保存的选择", () => {
+    const saved = state({
+      selectedIds: ["a", "b"],
+      focusIds: ["a"],
+      leftoverIds: ["c"],
+      leftoverFrom: "2026-12-30",
+    });
+    const beforeLoad = reconcileLoadedMyDay(saved, [], false, now);
+    expect(beforeLoad.state).toBe(saved);
+    expect(beforeLoad.changed).toBe(false);
+    expect(beforeLoad.rolled).toBe(false);
+
+    const afterLoad = reconcileLoadedMyDay(
+      beforeLoad.state,
+      [item("a"), item("b"), item("c")],
+      true,
+      now,
+    );
+    expect(afterLoad.state.selectedIds).toEqual(["a", "b"]);
+    expect(afterLoad.state.focusIds).toEqual(["a"]);
+    expect(afterLoad.state.leftoverIds).toEqual(["c"]);
+    expect(afterLoad.changed).toBe(false);
+  });
+
+  it("演示模式预置状态同样在加载前保留，加载后保持稳定", () => {
+    const demo = state({
+      selectedIds: ["demo-weekly-materials", "demo-paper", "demo-review"],
+      focusIds: ["demo-weekly-materials", "demo-paper"],
+      leftoverIds: ["demo-profile"],
+      leftoverFrom: "2026-12-30",
+    });
+    expect(reconcileLoadedMyDay(demo, [], false, now).state).toBe(demo);
+    const loaded = reconcileLoadedMyDay(
+      demo,
+      [
+        item("demo-weekly-materials"),
+        item("demo-paper"),
+        item("demo-review"),
+        item("demo-profile"),
+      ],
+      true,
+      now,
+    );
+    expect(loaded.changed).toBe(false);
+    expect(loaded.state.selectedIds).toEqual(demo.selectedIds);
+  });
+
+  it("跨天启动在加载完成后把昨日选择转入待整理", () => {
+    const saved = state({
+      day: "2026-12-30",
+      selectedIds: ["a"],
+      focusIds: ["a"],
+    });
+    expect(reconcileLoadedMyDay(saved, [], false, now).state).toBe(saved);
+    const loaded = reconcileLoadedMyDay(saved, [item("a")], true, now);
+    expect(loaded.rolled).toBe(true);
+    expect(loaded.state.day).toBe("2026-12-31");
+    expect(loaded.state.selectedIds).toEqual([]);
+    expect(loaded.state.leftoverIds).toEqual(["a"]);
+    expect(loaded.state.leftoverFrom).toBe("2026-12-30");
+  });
+
+  it("页面在首次加载成功前不 reconcile，异步加入今天用函数式更新", () => {
+    expect(todoPageSource).toMatch(
+      /reconcileLoadedMyDay\(\s*myDay,\s*items,\s*itemsLoaded\s*\)/,
+    );
+    expect(todoPageSource).toMatch(
+      /if \(todoResult\.status === "fulfilled"\) \{\s*setItems\(todoResult\.value\);\s*setItemsLoaded\(true\);/,
+    );
+    expect(todoPageSource).toMatch(
+      /storeMyDay\(\s*\(prev\)\s*=>\s*toggleMyDaySelection\(prev,\s*created\.id\)\s*\)/,
+    );
   });
 });

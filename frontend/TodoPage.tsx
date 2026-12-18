@@ -49,7 +49,7 @@ import {
   formatMyDayState,
   parseMyDayState,
   promoteMyDayLeftover,
-  reconcileMyDay,
+  reconcileLoadedMyDay,
   reorderMyDaySelection,
   toggleMyDayFocus,
   toggleMyDaySelection,
@@ -255,6 +255,7 @@ export default function TodoPage() {
   const filterNameRef = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState<TodoTab>("workbench");
   const [items, setItems] = useState<TodoItem[]>([]);
+  const [itemsLoaded, setItemsLoaded] = useState(false);
   const [meetings, setMeetings] = useState<MeetingItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState("");
@@ -302,10 +303,29 @@ export default function TodoPage() {
       : (parseMyDayState(localStorage.getItem(TODO_MY_DAY_KEY)) ??
         emptyMyDayState()),
   );
-  const myDayView = useMemo(() => reconcileMyDay(myDay, items), [myDay, items]);
+  const myDayRef = useRef(myDay);
+  const storeMyDay = useCallback(
+    (update: MyDayState | ((prev: MyDayState) => MyDayState)) => {
+      const next =
+        typeof update === "function" ? update(myDayRef.current) : update;
+      myDayRef.current = next;
+      setMyDay(next);
+      if (service.todosDemo) return;
+      try {
+        localStorage.setItem(TODO_MY_DAY_KEY, formatMyDayState(next));
+      } catch {
+        // View preferences are optional; storage denial must not block the list.
+      }
+    },
+    [],
+  );
+  const myDayView = useMemo(
+    () => reconcileLoadedMyDay(myDay, items, itemsLoaded),
+    [itemsLoaded, items, myDay],
+  );
   useEffect(() => {
-    if (myDayView.changed) setMyDay(myDayView.state);
-  }, [myDayView]);
+    if (itemsLoaded && myDayView.changed) storeMyDay(myDayView.state);
+  }, [itemsLoaded, myDayView, storeMyDay]);
   const myDayItems = useMemo(() => {
     const byId = new Map(
       items.filter(canJoinMyDay).map((item) => [item.id, item]),
@@ -369,15 +389,6 @@ export default function TodoPage() {
     setExpandedParents((prev) =>
       prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id],
     );
-  };
-  const storeMyDay = (next: MyDayState) => {
-    setMyDay(next);
-    if (service.todosDemo) return;
-    try {
-      localStorage.setItem(TODO_MY_DAY_KEY, formatMyDayState(next));
-    } catch {
-      // View preferences are optional; storage denial must not block the list.
-    }
   };
   const storeFilters = (next: TodoSavedFilter[]) => {
     setSavedFilters(next);
@@ -484,7 +495,10 @@ export default function TodoPage() {
         service.listTodos(),
         service.listMeetings(),
       ]);
-      if (todoResult.status === "fulfilled") setItems(todoResult.value);
+      if (todoResult.status === "fulfilled") {
+        setItems(todoResult.value);
+        setItemsLoaded(true);
+      }
       if (meetingResult.status === "fulfilled")
         setMeetings(meetingResult.value);
       const failure =
@@ -551,7 +565,7 @@ export default function TodoPage() {
         setCancelledQuickAddTokens([]);
         return reload().then(() => {
           if (joinMyDay && canJoinMyDay(created))
-            storeMyDay(toggleMyDaySelection(myDayView.state, created.id));
+            storeMyDay((prev) => toggleMyDaySelection(prev, created.id));
         });
       })
       .catch((e) => setError(String(e)))
