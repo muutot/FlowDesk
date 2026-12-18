@@ -45,6 +45,82 @@ export const TODO_FILTER_CONDITIONS_MAX = 8;
 const TEXT_FIELDS: TodoSavedFilterField[] = ["title", "notes", "tags"];
 const DATE_FIELDS: TodoSavedFilterField[] = ["due_date"];
 
+let savedFilterIdCounter = 0;
+
+/** Fresh, non-empty identifier for a new filter draft; never collides with
+ *  an existing id even when Date.now()/Math.random() repeat in one tick. */
+export function createSavedFilterId(
+  existingIds: Iterable<string> = [],
+): string {
+  const taken = new Set(existingIds);
+  let id = "";
+  do {
+    savedFilterIdCounter += 1;
+    id = `filter-${Date.now().toString(36)}-${savedFilterIdCounter.toString(36)}-${Math.random()
+      .toString(36)
+      .slice(2, 8)}`;
+  } while (taken.has(id));
+  return id;
+}
+
+export function createSavedFilterDraft(
+  existingIds: Iterable<string> = [],
+): TodoSavedFilter {
+  return {
+    id: createSavedFilterId(existingIds),
+    name: "",
+    match: "all",
+    conditions: [{ field: "title", operator: "contains", value: "" }],
+  };
+}
+
+export type SaveSavedFilterResult =
+  | {
+      ok: true;
+      filters: TodoSavedFilter[];
+      saved: TodoSavedFilter;
+      created: boolean;
+    }
+  | { ok: false; error: string };
+
+/** Validate and upsert one draft; write and parse boundaries both require a
+ *  non-empty id so an unsaved draft can never overwrite a saved filter. */
+export function saveSavedFilter(
+  filters: TodoSavedFilter[],
+  draft: TodoSavedFilter,
+): SaveSavedFilterResult {
+  const id = draft.id.trim();
+  if (!id) return { ok: false, error: "筛选标识无效，请重新新建" };
+  const name = draft.name.trim();
+  if (!name) return { ok: false, error: "请填写筛选名称" };
+  const conditions: TodoSavedFilterCondition[] = draft.conditions.flatMap(
+    (condition): TodoSavedFilterCondition[] => {
+      if (
+        condition.operator === "is_empty" ||
+        condition.operator === "not_empty"
+      )
+        return [{ field: condition.field, operator: condition.operator }];
+      const value = condition.value;
+      if (value === undefined || value === "") return [];
+      return [{ ...condition, value }];
+    },
+  );
+  if (!conditions.length) return { ok: false, error: "至少填写一个有效条件" };
+  const saved: TodoSavedFilter = {
+    ...draft,
+    id,
+    name: name.slice(0, TODO_FILTER_NAME_MAX),
+    conditions,
+  };
+  const exists = filters.some((entry) => entry.id === id);
+  if (!exists && filters.length >= TODO_FILTER_MAX)
+    return { ok: false, error: `最多保存 ${TODO_FILTER_MAX} 个筛选` };
+  const nextFilters = exists
+    ? filters.map((entry) => (entry.id === id ? saved : entry))
+    : [...filters, saved];
+  return { ok: true, filters: nextFilters, saved, created: !exists };
+}
+
 const pad = (n: number) => String(n).padStart(2, "0");
 const dayKey = (d: Date) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -101,11 +177,12 @@ export function parseSavedFilters(raw: string | null): TodoSavedFilter[] {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
+    const seenIds = new Set<string>();
     return parsed.slice(0, TODO_FILTER_MAX).flatMap((entry) => {
       if (!isObject(entry)) return [];
       const id = typeof entry.id === "string" ? entry.id.trim() : "";
       const name = typeof entry.name === "string" ? entry.name.trim() : "";
-      if (!id || !name) return [];
+      if (!id || !name || seenIds.has(id)) return [];
       const conditions = Array.isArray(entry.conditions)
         ? entry.conditions
             .slice(0, TODO_FILTER_CONDITIONS_MAX)
@@ -113,6 +190,7 @@ export function parseSavedFilters(raw: string | null): TodoSavedFilter[] {
             .filter((c): c is TodoSavedFilterCondition => Boolean(c))
         : [];
       if (!conditions.length) return [];
+      seenIds.add(id);
       return [
         {
           id,
@@ -139,8 +217,10 @@ export function parseFilterView(raw: string | null): TodoSavedFilterView {
       isObject(parsed) &&
       parsed.type === "saved" &&
       typeof parsed.id === "string"
-    )
-      return { type: "saved", id: parsed.id };
+    ) {
+      const id = parsed.id.trim();
+      if (id) return { type: "saved", id };
+    }
   } catch {
     // Malformed view preference just falls back to all tasks.
   }

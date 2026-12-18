@@ -58,17 +58,18 @@ import {
 import {
   TODO_FILTER_CONDITIONS_MAX,
   TODO_FILTER_KEY,
-  TODO_FILTER_MAX,
   TODO_FILTER_NAME_MAX,
   TODO_FILTER_VIEW_KEY,
   SAVED_FILTER_OPERATORS,
   SAVED_FILTER_VALUES,
+  createSavedFilterDraft,
   filterDescription,
   formatFilterView,
   formatSavedFilters,
   matchesSavedFilter,
   parseFilterView,
   parseSavedFilters,
+  saveSavedFilter,
   type TodoSavedFilter,
   type TodoSavedFilterField,
   type TodoSavedFilterOperator,
@@ -351,12 +352,9 @@ export default function TodoPage() {
   const [reviewNote, setReviewNote] = useState("");
   const [reviewChoice, setReviewChoice] = useState("");
   const [reviewTargetId, setReviewTargetId] = useState<string | null>(null);
-  const [filterDraft, setFilterDraft] = useState<TodoSavedFilter>({
-    id: "",
-    name: "",
-    match: "all",
-    conditions: [{ field: "title", operator: "contains", value: "" }],
-  });
+  const [filterDraft, setFilterDraft] = useState<TodoSavedFilter>(() =>
+    createSavedFilterDraft(),
+  );
   const childViewOptions = [
     { value: "collapsed", label: "折叠子项" },
     ...TODO_CHILD_PREVIEW_LIMITS.map((limit) => ({
@@ -408,65 +406,23 @@ export default function TodoPage() {
       // Ignore private-mode storage errors.
     }
   };
-  const resetFilterDraft = () =>
-    setFilterDraft({
-      id: "",
-      name: "",
-      match: "all",
-      conditions: [{ field: "title", operator: "contains", value: "" }],
-    });
   const openFilterEditor = (saved?: TodoSavedFilter) => {
     setFilterEditorError("");
     setFilterDraft(
       saved
         ? (JSON.parse(JSON.stringify(saved)) as TodoSavedFilter)
-        : {
-            id: `filter-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-            name: "",
-            match: "all",
-            conditions: [{ field: "title", operator: "contains", value: "" }],
-          },
+        : createSavedFilterDraft(savedFilters.map((entry) => entry.id)),
     );
   };
   const saveFilter = () => {
-    const name = filterDraft.name.trim();
-    if (!name) {
-      setFilterEditorError("请填写筛选名称");
+    const result = saveSavedFilter(savedFilters, filterDraft);
+    if (!result.ok) {
+      setFilterEditorError(result.error);
       return;
     }
-    const conditions = filterDraft.conditions.flatMap((condition) => {
-      if (
-        condition.operator === "is_empty" ||
-        condition.operator === "not_empty"
-      )
-        return [condition];
-      const value = condition.value;
-      if (value === undefined || value === "") return [];
-      return [{ ...condition, value }];
-    });
-    if (!conditions.length) {
-      setFilterEditorError("至少填写一个有效条件");
-      return;
-    }
-    const next: TodoSavedFilter = {
-      ...filterDraft,
-      name,
-      conditions,
-    };
-    const exists = savedFilters.some((entry) => entry.id === next.id);
-    storeFilters(
-      exists
-        ? savedFilters.map((entry) => (entry.id === next.id ? next : entry))
-        : savedFilters.length < TODO_FILTER_MAX
-          ? [...savedFilters, next]
-          : savedFilters,
-    );
-    if (!exists && savedFilters.length >= TODO_FILTER_MAX)
-      setFilterEditorError(`最多保存 ${TODO_FILTER_MAX} 个筛选`);
-    else {
-      selectFilterView({ type: "saved", id: next.id });
-      setFilterEditorOpen(false);
-    }
+    storeFilters(result.filters);
+    selectFilterView({ type: "saved", id: result.saved.id });
+    setFilterEditorOpen(false);
   };
 
   const openDetail = (
@@ -1214,10 +1170,7 @@ export default function TodoPage() {
                 type="button"
                 className="secondary-button todo-filter-edit"
                 aria-label="新建保存筛选"
-                onClick={() => {
-                  resetFilterDraft();
-                  setFilterEditorOpen(true);
-                }}
+                onClick={() => openFilterEditor()}
               >
                 <Filter size={13} aria-hidden="true" />
                 新筛选
@@ -1790,23 +1743,24 @@ export default function TodoPage() {
                 </p>
               )}
               <div className="todo-filter-actions">
-                {savedFilters.some((entry) => entry.id === filterDraft.id) && (
-                  <button
-                    type="button"
-                    className="secondary-button todo-filter-delete"
-                    onClick={() => {
-                      storeFilters(
-                        savedFilters.filter(
-                          (entry) => entry.id !== filterDraft.id,
-                        ),
-                      );
-                      selectFilterView({ type: "all" });
-                      setFilterEditorOpen(false);
-                    }}
-                  >
-                    删除筛选
-                  </button>
-                )}
+                {filterDraft.id.trim() !== "" &&
+                  savedFilters.some((entry) => entry.id === filterDraft.id) && (
+                    <button
+                      type="button"
+                      className="secondary-button todo-filter-delete"
+                      onClick={() => {
+                        storeFilters(
+                          savedFilters.filter(
+                            (entry) => entry.id !== filterDraft.id,
+                          ),
+                        );
+                        selectFilterView({ type: "all" });
+                        setFilterEditorOpen(false);
+                      }}
+                    >
+                      删除筛选
+                    </button>
+                  )}
                 <button
                   type="button"
                   className="secondary-button"

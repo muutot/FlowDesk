@@ -19,6 +19,16 @@ describe("保存筛选接线", () => {
     expect(css).toContain(".todo-filter-dialog {");
   });
 
+  it("新建筛选走草稿工厂，保存经纯函数校验，删除按钮只针对已保存 ID", () => {
+    expect(page).toContain("createSavedFilterDraft");
+    expect(page).toContain("saveSavedFilter(savedFilters, filterDraft)");
+    expect(page).not.toContain("resetFilterDraft");
+    expect(page).toMatch(/onClick=\{\(\) => openFilterEditor\(\)\}/);
+    expect(page).toMatch(
+      /filterDraft\.id\.trim\(\) !== ""\s*&&\s*savedFilters\.some\(/,
+    );
+  });
+
   it("筛选与周回顾弹窗挂到 body 的视口级遮罩，不被面板裁剪", () => {
     expect(page).toContain("function TodoModal(");
     expect(page).toContain("createPortal(");

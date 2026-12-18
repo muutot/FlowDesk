@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { TodoItem } from "./types";
 import {
   TODO_FILTER_MAX,
+  createSavedFilterDraft,
+  createSavedFilterId,
   formatFilterView,
   formatSavedFilters,
   matchesSavedFilter,
   parseFilterView,
   parseSavedFilters,
+  saveSavedFilter,
   type TodoSavedFilter,
 } from "./savedFilters";
 
@@ -76,6 +79,16 @@ describe("本地保存筛选", () => {
   it("当前视图偏好只接受有效 ID", () => {
     expect(parseFilterView(null)).toEqual({ type: "all" });
     expect(parseFilterView("{")).toEqual({ type: "all" });
+    expect(parseFilterView('{"type":"saved","id":""}')).toEqual({
+      type: "all",
+    });
+    expect(parseFilterView('{"type":"saved","id":"   "}')).toEqual({
+      type: "all",
+    });
+    expect(parseFilterView('{"type":"saved","id":" f "}')).toEqual({
+      type: "saved",
+      id: "f",
+    });
     expect(
       parseFilterView(formatFilterView({ type: "saved", id: "f" })),
     ).toEqual({
@@ -199,5 +212,117 @@ describe("本地保存筛选", () => {
     expect(matchesSavedFilter(filter(conditions, "any"), item(), now)).toBe(
       true,
     );
+  });
+
+  it("新建筛选草稿带唯一非空 ID，即使时间与随机数相同", () => {
+    const originalNow = Date.now;
+    const originalRandom = Math.random;
+    Date.now = () => 1;
+    Math.random = () => 0.5;
+    try {
+      const ids = new Set([
+        createSavedFilterId(),
+        createSavedFilterId(),
+        createSavedFilterId(),
+      ]);
+      expect(ids.size).toBe(3);
+      for (const id of ids) expect(id.trim()).not.toBe("");
+    } finally {
+      Date.now = originalNow;
+      Math.random = originalRandom;
+    }
+    const a = createSavedFilterDraft();
+    const b = createSavedFilterDraft([a.id]);
+    expect(a.id).not.toBe("");
+    expect(b.id).not.toBe("");
+    expect(a.id).not.toBe(b.id);
+  });
+
+  it("连续保存新筛选 A/B 并存且不覆盖，刷新往返后仍有效", () => {
+    const baseA = createSavedFilterDraft();
+    const baseB = createSavedFilterDraft([baseA.id]);
+    const resultA = saveSavedFilter([], {
+      ...baseA,
+      name: "筛选 A",
+      conditions: [{ field: "title", operator: "contains", value: "周报" }],
+    });
+    if (!resultA.ok) throw new Error(resultA.error);
+    const resultB = saveSavedFilter(resultA.filters, {
+      ...baseB,
+      name: "筛选 B",
+      conditions: [{ field: "priority", operator: "gte", value: 3 }],
+    });
+    if (!resultB.ok) throw new Error(resultB.error);
+    expect(resultB.filters).toHaveLength(2);
+    expect(resultB.saved.id).not.toBe(resultA.saved.id);
+    const reloaded = parseSavedFilters(formatSavedFilters(resultB.filters));
+    expect(reloaded.map((entry) => entry.name)).toEqual(["筛选 A", "筛选 B"]);
+    expect(new Set(reloaded.map((entry) => entry.id)).size).toBe(2);
+    expect(
+      parseFilterView(
+        formatFilterView({ type: "saved", id: resultB.saved.id }),
+      ),
+    ).toEqual({ type: "saved", id: resultB.saved.id });
+
+    const updated = saveSavedFilter(resultB.filters, {
+      ...resultA.saved,
+      name: "筛选 A2",
+    });
+    if (!updated.ok) throw new Error(updated.error);
+    expect(updated.created).toBe(false);
+    expect(updated.filters).toHaveLength(2);
+    expect(
+      updated.filters.find((entry) => entry.id === resultA.saved.id)?.name,
+    ).toBe("筛选 A2");
+  });
+
+  it("保存时拒绝空 ID、空名称与空条件", () => {
+    const draft = createSavedFilterDraft();
+    const validName = "有效筛选";
+    const validCondition = {
+      field: "title" as const,
+      operator: "contains" as const,
+      value: "a",
+    };
+    expect(
+      saveSavedFilter([], {
+        ...draft,
+        id: "  ",
+        name: validName,
+        conditions: [validCondition],
+      }),
+    ).toEqual({ ok: false, error: "筛选标识无效，请重新新建" });
+    expect(
+      saveSavedFilter([], {
+        ...draft,
+        name: "  ",
+        conditions: [validCondition],
+      }),
+    ).toEqual({ ok: false, error: "请填写筛选名称" });
+    expect(
+      saveSavedFilter([], {
+        ...draft,
+        name: validName,
+        conditions: [{ field: "title", operator: "contains", value: "" }],
+      }),
+    ).toEqual({ ok: false, error: "至少填写一个有效条件" });
+  });
+
+  it("解析时丢弃重复 ID 的条目，避免更新时互相覆盖", () => {
+    const raw = JSON.stringify([
+      {
+        id: "dup",
+        name: "第一条",
+        conditions: [{ field: "title", operator: "contains", value: "a" }],
+      },
+      {
+        id: "dup",
+        name: "第二条",
+        conditions: [{ field: "title", operator: "contains", value: "b" }],
+      },
+    ]);
+    expect(parseSavedFilters(raw).map((entry) => entry.name)).toEqual([
+      "第一条",
+    ]);
   });
 });
