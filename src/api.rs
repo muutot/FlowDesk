@@ -146,17 +146,26 @@ async fn get_daily_totals(
     let db = state.db.clone();
     let start = params.start.clone();
     let end = params.end.clone();
-    let result = tokio::task::spawn_blocking(move || {
+    let result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
-        db.get_daily_totals(&start, &end)
+        db.daily_totals_checked(&start, &end)
     })
     .await
-    .map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Database query failed."})),
-        )
-    })?;
+    {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": err})),
+            ));
+        }
+        Err(_) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "Database query failed."})),
+            ));
+        }
+    };
     let series: Vec<Value> = result
         .into_iter()
         .map(|(date, total)| json!({ "date": date, "total": total }))
@@ -185,17 +194,26 @@ async fn get_daily_summary(
     let db = state.db.clone();
     let start = params.start.clone();
     let end = params.end.clone();
-    let result = tokio::task::spawn_blocking(move || {
+    let result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
-        db.get_daily_summary_range(&start, &end)
+        db.peaks_checked(&start, &end)
     })
     .await
-    .map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Database query failed."})),
-        )
-    })?;
+    {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": err})),
+            ));
+        }
+        Err(_) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "Database query failed."})),
+            ));
+        }
+    };
     let series: Vec<Value> = result
         .into_iter()
         .map(|(date, kps, cps)| json!({ "date": date, "peak_kps": kps, "peak_cps": cps }))
@@ -225,17 +243,26 @@ async fn get_daily_app_stats(
     let db = state.db.clone();
     let start = params.start.clone();
     let end = params.end.clone();
-    let result = tokio::task::spawn_blocking(move || {
+    let result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
-        db.get_daily_app_stats_range(&start, &end)
+        db.apps_checked(&start, &end)
     })
     .await
-    .map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Database query failed."})),
-        )
-    })?;
+    {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": err})),
+            ));
+        }
+        Err(_) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "Database query failed."})),
+            ));
+        }
+    };
 
     // Sort by total activity (keys + clicks) descending for a ranking view.
     let mut ranked: Vec<(String, u64, u64)> = result
@@ -273,17 +300,26 @@ async fn get_history(
     let db = state.db.clone();
     let start = params.start.clone();
     let end = params.end.clone();
-    let result = tokio::task::spawn_blocking(move || {
+    let result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
-        db.get_stats_for_range(&start, &end)
+        db.stats_range_checked(&start, &end)
     })
     .await
-    .map_err(|_| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "Database query failed."})),
-        )
-    })?;
+    {
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": err})),
+            ));
+        }
+        Err(_) => {
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "Database query failed."})),
+            ));
+        }
+    };
     Ok(Json(json!(result)))
 }
 
@@ -365,11 +401,23 @@ async fn export_handler(
 
     let json_result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
-        db.export_to_json(&fmt_owned, start.as_deref(), end.as_deref(), &export_prog)
+        db.export_range_checked(
+            &fmt_owned,
+            start.as_deref(),
+            end.as_deref(),
+            &export_prog,
+        )
     })
     .await
     {
-        Ok(result) => result,
+        Ok(Ok(result)) => result,
+        Ok(Err(err)) => {
+            signal_done(&progress, &state.export_sessions, &session_id);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": err})),
+            ));
+        }
         Err(_) => {
             signal_done(&progress, &state.export_sessions, &session_id);
             return Err((

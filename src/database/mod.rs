@@ -520,6 +520,40 @@ pub struct Database {
     /// that must be replayed to the primary, in order.
     pending_primary: Vec<PendingPrimaryWrite>,
     journal_path: Option<PathBuf>,
+    /// Set when a checked read had to use the local fallback; cleared by
+    /// callers before building a fresh report so degraded data is explicit.
+    read_degraded: AtomicBool,
+}
+
+/// A checked read falling back to an empty result must not masquerade as a
+/// valid zero/empty dataset while the primary is unavailable.
+trait ReadEmpty {
+    fn read_is_empty(&self) -> bool;
+}
+
+impl<K, V, S: std::hash::BuildHasher> ReadEmpty for HashMap<K, V, S> {
+    fn read_is_empty(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+impl<T> ReadEmpty for Vec<T> {
+    fn read_is_empty(&self) -> bool {
+        self.is_empty()
+    }
+}
+
+impl<T> ReadEmpty for Option<T> {
+    fn read_is_empty(&self) -> bool {
+        self.is_none()
+    }
+}
+
+impl ReadEmpty for String {
+    fn read_is_empty(&self) -> bool {
+        let trimmed = self.trim();
+        trimmed.is_empty() || trimmed == "{}" || trimmed == "[]"
+    }
 }
 
 /// Persisted counters needed to seed today's in-memory base snapshot.
@@ -556,6 +590,7 @@ impl Database {
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
             journal_path: data_dir.map(|dir| dir.join("sync_journal.json")),
+            read_degraded: AtomicBool::new(false),
         };
         db.load_sync_journal();
         db
@@ -1006,48 +1041,96 @@ impl Database {
         }
     }
 
-    fn read_checked<T>(
+    /// Reset the degraded-read marker before building a fresh report.
+    pub fn reset_read_degraded(&self) {
+        self.read_degraded.store(false, Ordering::Relaxed);
+    }
+
+    pub fn read_degraded(&self) -> bool {
+        self.read_degraded.load(Ordering::Relaxed)
+    }
+
+    /// Fallible read: errors are never converted into empty defaults. In
+    /// fallback mode an empty local result is also refused because it cannot
+    /// be distinguished from a missing day while the primary is unreachable.
+    fn read_checked<T: ReadEmpty>(
         &self,
         query: impl Fn(&dyn DatabaseBackend) -> Result<T, String>,
     ) -> Result<T, String> {
-        query(self.inner.as_ref()).or_else(|error| {
-            if let Some(fallback) = &self.fallback {
+        match query(self.inner.as_ref()) {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                // SQLite primary + Mongo backup: the backup is a mirror and may
+                // lag behind or be empty, so it is not a read fallback.
+                if self.inner.backend_type() == BackendType::Sqlite {
+                    return Err(error);
+                }
+                let Some(fallback) = &self.fallback else {
+                    return Err(error);
+                };
                 twarn!(
                     "database",
                     "Primary read failed ({}), reading from fallback",
                     error
                 );
-                query(fallback.as_ref()).map_err(|e| format!("Primary: {}; fallback: {}", error, e))
-            } else {
-                Err(error)
+                match query(fallback.as_ref()) {
+                    Ok(value) if !value.read_is_empty() => {
+                        self.read_degraded.store(true, Ordering::Relaxed);
+                        Ok(value)
+                    }
+                    Ok(_) => Err(format!(
+                        "Primary: {}; fallback returned no data for this query",
+                        error
+                    )),
+                    Err(fallback_err) => Err(format!(
+                        "Primary: {}; fallback: {}",
+                        error, fallback_err
+                    )),
+                }
             }
-        })
-    }
-
-    /// Checked read used to seed a destructive full-day snapshot base.
-    ///
-    /// In backup mode (local SQLite primary + remote backup) only the primary
-    /// is authoritative: the backup may lag behind or be empty, so reading it
-    /// as a base could let the next full-day replace erase newer primary rows.
-    /// In fallback mode (remote primary + local SQLite fallback) the fallback
-    /// is the offline write target, so reading it is valid.
-    fn read_base_checked<T>(
-        &self,
-        query: impl Fn(&dyn DatabaseBackend) -> Result<T, String>,
-    ) -> Result<T, String> {
-        match self.inner.backend_type() {
-            BackendType::Sqlite => query(self.inner.as_ref()),
-            BackendType::MongoDb => self.read_checked(query),
         }
     }
 
     /// Load today's persisted counts, peaks and per-app totals or fail.
+    /// In MongoDB-primary fallback mode, using the local fallback is allowed
+    /// only when it actually holds data for the day; an empty fallback while
+    /// the primary read fails must abort startup instead of seeding an empty
+    /// base whose next flush would overwrite stored counts.
     pub fn load_day_base_checked(&self, date: &str) -> Result<DayBase, String> {
-        Ok(DayBase {
-            counts: self.read_base_checked(|b| b.get_local_stats_for_day(date))?,
-            peaks: self.read_base_checked(|b| b.get_daily_summary(date))?,
-            apps: self.read_base_checked(|b| b.get_local_daily_app_stats(date))?,
-        })
+        let query = |backend: &dyn DatabaseBackend| -> Result<DayBase, String> {
+            Ok(DayBase {
+                counts: backend.get_local_stats_for_day(date)?,
+                peaks: backend.get_daily_summary(date)?,
+                apps: backend.get_local_daily_app_stats(date)?,
+            })
+        };
+        match self.inner.backend_type() {
+            BackendType::Sqlite => query(self.inner.as_ref()),
+            BackendType::MongoDb => match query(self.inner.as_ref()) {
+                Ok(base) => Ok(base),
+                Err(primary_err) => {
+                    let Some(fallback) = &self.fallback else {
+                        return Err(primary_err);
+                    };
+                    twarn!(
+                        "database",
+                        "Primary base read failed ({}), trying fallback",
+                        primary_err
+                    );
+                    let base = query(fallback.as_ref()).map_err(|fallback_err| {
+                        format!("Primary: {}; fallback: {}", primary_err, fallback_err)
+                    })?;
+                    if base.counts.is_empty() && base.peaks.is_none() && base.apps.is_empty() {
+                        return Err(format!(
+                            "Primary: {}; fallback has no base data for {}",
+                            primary_err, date
+                        ));
+                    }
+                    self.read_degraded.store(true, Ordering::Relaxed);
+                    Ok(base)
+                }
+            },
+        }
     }
 
     pub fn dates_checked(&self) -> Result<Vec<String>, String> {
@@ -1055,6 +1138,29 @@ impl Database {
     }
     pub fn export_checked(&self) -> Result<String, String> {
         self.read_checked(|b| b.export_to_json("nested", None, None, &ExportProgress::new()))
+    }
+    pub fn export_range_checked(
+        &self,
+        format: &str,
+        start: Option<&str>,
+        end: Option<&str>,
+        progress: &ExportProgress,
+    ) -> Result<String, String> {
+        self.read_checked(|b| b.export_to_json(format, start, end, progress))
+    }
+    pub fn stats_range_checked(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<HashMap<String, u64>, String> {
+        self.read_checked(|b| b.get_stats_for_range(start, end))
+    }
+    pub fn daily_totals_checked(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<Vec<(String, u64)>, String> {
+        self.read_checked(|b| b.get_daily_totals(start, end))
     }
     pub fn stats_day_checked(&self, date: &str) -> Result<HashMap<String, u64>, String> {
         self.read_checked(|b| b.get_stats_for_day(date))
@@ -1587,7 +1693,7 @@ impl Database {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -1790,6 +1896,7 @@ mod tests {
             dirty_dates: HashSet::from(["2024-01-01".into()]),
             pending_primary: Vec::new(),
             journal_path: None,
+            read_degraded: AtomicBool::new(false),
         };
         db.on_reconnect();
         assert!(db.dirty_dates.is_empty());
@@ -1830,6 +1937,7 @@ mod tests {
             dirty_dates: HashSet::from(["2024-01-01".into(), "2024-01-02".into()]),
             pending_primary: Vec::new(),
             journal_path: None,
+            read_degraded: AtomicBool::new(false),
         };
         db.on_reconnect();
         // 2024-01-01 synced fine; 2024-01-02 failed and must stay dirty so a
@@ -1861,17 +1969,34 @@ mod tests {
         fail_writes: HashSet<String>,
         fail_all_writes: bool,
         fail_import: bool,
+        fail_reads: bool,
         ping_ok: bool,
     }
 
     #[derive(Clone)]
-    struct FakeBackend {
+    pub(crate) struct FakeBackend {
         kind: BackendType,
         state: std::sync::Arc<std::sync::Mutex<FakeState>>,
     }
 
+    pub(crate) fn database_with_fake_backends(
+        primary: FakeBackend,
+        fallback: FakeBackend,
+    ) -> Database {
+        Database {
+            inner: Box::new(primary),
+            fallback: Some(Box::new(fallback)),
+            disconnected: false,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+            journal_path: None,
+            read_degraded: AtomicBool::new(false),
+        }
+    }
+
     impl FakeBackend {
-        fn new(kind: BackendType) -> Self {
+        pub(crate) fn new(kind: BackendType) -> Self {
             let state = FakeState {
                 ping_ok: true,
                 ..Default::default()
@@ -1881,7 +2006,7 @@ mod tests {
                 state: std::sync::Arc::new(std::sync::Mutex::new(state)),
             }
         }
-        fn seed_day(
+        pub(crate) fn seed_day(
             &self,
             date: &str,
             counts: HashMap<String, u64>,
@@ -1911,6 +2036,9 @@ mod tests {
         fn set_fail_all_writes(&self, fail: bool) {
             self.state.lock().unwrap().fail_all_writes = fail;
         }
+        pub(crate) fn set_fail_reads(&self, fail: bool) {
+            self.state.lock().unwrap().fail_reads = fail;
+        }
         fn set_ping_ok(&self, ok: bool) {
             self.state.lock().unwrap().ping_ok = ok;
         }
@@ -1937,13 +2065,22 @@ mod tests {
                 Ok(())
             }
         }
+        fn read_allowed(&self) -> Result<(), String> {
+            if self.state.lock().unwrap().fail_reads {
+                Err("simulated read failure".into())
+            } else {
+                Ok(())
+            }
+        }
     }
 
     impl DatabaseBackend for FakeBackend {
         fn get_stats_for_day(&self, date: &str) -> Result<HashMap<String, u64>, String> {
+            self.read_allowed()?;
             Ok(self.day(date))
         }
         fn get_stats_for_range(&self, start: &str, end: &str) -> Result<HashMap<String, u64>, String> {
+            self.read_allowed()?;
             let s = self.state.lock().unwrap();
             let mut out = HashMap::new();
             for (date, counts) in &s.days {
@@ -1956,6 +2093,7 @@ mod tests {
             Ok(out)
         }
         fn get_daily_totals(&self, start: &str, end: &str) -> Result<Vec<(String, u64)>, String> {
+            self.read_allowed()?;
             let s = self.state.lock().unwrap();
             let mut out: Vec<(String, u64)> = s
                 .days
@@ -1965,6 +2103,12 @@ mod tests {
                 .collect();
             out.sort();
             Ok(out)
+        }
+        fn get_dates(&self) -> Result<Vec<String>, String> {
+            self.read_allowed()?;
+            let mut dates: Vec<String> = self.state.lock().unwrap().days.keys().cloned().collect();
+            dates.sort();
+            Ok(dates)
         }
         fn upsert_day_stats(&self, date: &str, data: &HashMap<String, u64>) -> Result<(), String> {
             self.write_allowed(date)?;
@@ -2030,6 +2174,7 @@ mod tests {
             Ok(())
         }
         fn get_daily_summary(&self, date: &str) -> Result<Option<(u64, u64)>, String> {
+            self.read_allowed()?;
             Ok(self.state.lock().unwrap().summaries.get(date).copied())
         }
         fn get_daily_summary_range(
@@ -2037,6 +2182,7 @@ mod tests {
             start: &str,
             end: &str,
         ) -> Result<Vec<(String, u64, u64)>, String> {
+            self.read_allowed()?;
             let s = self.state.lock().unwrap();
             let mut out: Vec<(String, u64, u64)> = s
                 .summaries
@@ -2066,6 +2212,7 @@ mod tests {
             start: &str,
             end: &str,
         ) -> Result<HashMap<String, (u64, u64)>, String> {
+            self.read_allowed()?;
             let s = self.state.lock().unwrap();
             let mut out = HashMap::new();
             for (date, apps) in &s.apps {
@@ -2086,6 +2233,7 @@ mod tests {
             _e: Option<&str>,
             _p: &ExportProgress,
         ) -> Result<String, String> {
+            self.read_allowed()?;
             Ok("{}".into())
         }
         fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String> {
@@ -2127,11 +2275,6 @@ mod tests {
         fn backend_type(&self) -> BackendType {
             self.kind
         }
-        fn get_dates(&self) -> Result<Vec<String>, String> {
-            let mut dates: Vec<String> = self.state.lock().unwrap().days.keys().cloned().collect();
-            dates.sort();
-            Ok(dates)
-        }
         fn clear_all(&self) -> Result<(), String> {
             let mut s = self.state.lock().unwrap();
             s.days.clear();
@@ -2172,6 +2315,7 @@ mod tests {
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
             journal_path: None,
+            read_degraded: AtomicBool::new(false),
         };
         db.on_reconnect();
         assert_eq!(
@@ -2206,6 +2350,7 @@ mod tests {
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
             journal_path: None,
+            read_degraded: AtomicBool::new(false),
         };
         db.import_from_json_with_dates(
             r#"{"records":{"2024-01-02":{"a":200}}}"#,
@@ -2265,6 +2410,7 @@ mod tests {
             dirty_dates: HashSet::from(["2024-01-01".into(), "2024-01-02".into()]),
             pending_primary: Vec::new(),
             journal_path: None,
+            read_degraded: AtomicBool::new(false),
         };
         db.on_reconnect();
         assert!(db.disconnected, "partial sync must stay degraded");
@@ -2299,6 +2445,7 @@ mod tests {
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
             journal_path: None,
+            read_degraded: AtomicBool::new(false),
         };
         db.import_from_json_with_dates(
             r#"{"records":{"2024-03-01":{"a":200}}}"#,
@@ -2339,6 +2486,7 @@ mod tests {
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
             journal_path: None,
+            read_degraded: AtomicBool::new(false),
         };
         let apps = HashMap::from([("code.exe".to_string(), (7u64, 1u64))]);
         db.upsert_day_snapshot(
@@ -2494,6 +2642,124 @@ mod tests {
     }
 
     #[test]
+    fn empty_fallback_reads_fail_instead_of_returning_zero() {
+        let primary = FakeBackend::new(BackendType::MongoDb);
+        primary.seed_day(
+            "2024-05-01",
+            HashMap::from([("a".into(), 10)]),
+            Some((2, 3)),
+            HashMap::from([(
+                "2024-05-01".to_string(),
+                HashMap::from([("app.exe".to_string(), (5u64, 2u64))]),
+            )]),
+        );
+        primary.set_fail_reads(true);
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        let db = Database {
+            inner: Box::new(primary.clone()),
+            fallback: Some(Box::new(fallback.clone())),
+            disconnected: false,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+            journal_path: None,
+            read_degraded: AtomicBool::new(false),
+        };
+        assert!(db.load_day_base_checked("2024-05-01").is_err());
+        assert!(db
+            .stats_by_day_checked("2024-05-01", "2024-05-01")
+            .is_err());
+        assert!(db
+            .apps_by_day_checked("2024-05-01", "2024-05-01")
+            .is_err());
+        assert!(db.peaks_checked("2024-05-01", "2024-05-01").is_err());
+        assert!(db
+            .stats_range_checked("2024-05-01", "2024-05-01")
+            .is_err());
+        assert!(db
+            .daily_totals_checked("2024-05-01", "2024-05-01")
+            .is_err());
+        assert!(db
+            .export_range_checked("nested", None, None, &ExportProgress::new())
+            .is_err());
+        assert!(!db.read_degraded());
+    }
+
+    #[test]
+    fn fallback_with_data_is_read_but_marked_degraded() {
+        let primary = FakeBackend::new(BackendType::MongoDb);
+        primary.seed_day(
+            "2024-05-01",
+            HashMap::from([("a".into(), 10)]),
+            Some((2, 3)),
+            HashMap::from([(
+                "2024-05-01".to_string(),
+                HashMap::from([("app.exe".to_string(), (5u64, 2u64))]),
+            )]),
+        );
+        primary.set_fail_reads(true);
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        fallback.seed_day(
+            "2024-05-01",
+            HashMap::from([("a".into(), 7)]),
+            Some((1, 2)),
+            HashMap::from([(
+                "2024-05-01".to_string(),
+                HashMap::from([("app.exe".to_string(), (3u64, 1u64))]),
+            )]),
+        );
+        let db = Database {
+            inner: Box::new(primary.clone()),
+            fallback: Some(Box::new(fallback.clone())),
+            disconnected: false,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+            journal_path: None,
+            read_degraded: AtomicBool::new(false),
+        };
+        let base = db.load_day_base_checked("2024-05-01").unwrap();
+        assert_eq!(base.counts.get("a"), Some(&7));
+        assert_eq!(base.peaks, Some((1, 2)));
+        assert_eq!(base.apps.get("app.exe"), Some(&(3, 1)));
+        assert!(db.read_degraded());
+        db.reset_read_degraded();
+        assert!(!db.read_degraded());
+        let stats = db
+            .stats_by_day_checked("2024-05-01", "2024-05-01")
+            .unwrap();
+        assert_eq!(stats["2024-05-01"]["a"], 7);
+        assert!(db.read_degraded());
+    }
+
+    #[test]
+    fn sqlite_primary_read_failure_does_not_use_empty_backup() {
+        let primary = FakeBackend::new(BackendType::Sqlite);
+        primary.seed_day(
+            "2024-05-01",
+            HashMap::from([("a".into(), 10)]),
+            Some((2, 3)),
+            HashMap::new(),
+        );
+        primary.set_fail_reads(true);
+        let backup = FakeBackend::new(BackendType::MongoDb);
+        let db = Database {
+            inner: Box::new(primary.clone()),
+            fallback: Some(Box::new(backup.clone())),
+            disconnected: false,
+            primary_offline: false,
+            dirty_dates: HashSet::new(),
+            pending_primary: Vec::new(),
+            journal_path: None,
+            read_degraded: AtomicBool::new(false),
+        };
+        assert!(db.load_day_base_checked("2024-05-01").is_err());
+        assert!(db
+            .stats_by_day_checked("2024-05-01", "2024-05-01")
+            .is_err());
+    }
+
+    #[test]
     fn mongo_replay_failure_keeps_remaining_writes_and_fallback_day() {
         let primary = FakeBackend::new(BackendType::MongoDb);
         primary.set_fail_all_writes(true);
@@ -2507,6 +2773,7 @@ mod tests {
             dirty_dates: HashSet::new(),
             pending_primary: Vec::new(),
             journal_path: None,
+            read_degraded: AtomicBool::new(false),
         };
         db.upsert_day_stats("2024-02-01", &HashMap::from([("a".into(), 1)]))
             .unwrap();

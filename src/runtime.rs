@@ -577,6 +577,7 @@ impl Runtime {
             }
         }
         let key = (start.to_string(), end.to_string(), revision);
+        self.db.lock().reset_read_degraded();
         let (a, b) = analytics::validate_range(start, end)?;
         let days = (b - a).num_days() + 1;
         let previous_start = (a - Duration::days(days)).to_string();
@@ -607,8 +608,12 @@ impl Runtime {
         // Unwrap the shared previous-period value once per cache miss (the
         // previous_cache keeps its own Arc); `json!` needs an owned Value.
         let previous = Arc::unwrap_or_clone(previous);
+        let degraded = {
+            let db = self.db.lock();
+            db.read_degraded() || db.needs_sync()
+        };
         let value = Arc::new(json!({
-            "start":start,"end":end,"previous_start":previous_start,"previous_end":previous_end,"current":current,"previous":previous
+            "start":start,"end":end,"previous_start":previous_start,"previous_end":previous_end,"current":current,"previous":previous,"degraded":degraded
         }));
         *self.report_cache.lock() = Some((key, value.clone()));
         Ok(value)
@@ -1920,6 +1925,33 @@ mod tests {
         let _ = std::fs::remove_file(base.join("monitor.sqlite-shm"));
         let _ = std::fs::remove_file(&journal_path);
         let _ = std::fs::remove_dir(&base);
+    }
+
+    #[test]
+    fn report_fails_instead_of_zeros_when_primary_unavailable_and_fallback_empty() {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let primary = crate::database::tests::FakeBackend::new(
+            crate::database::BackendType::MongoDb,
+        );
+        primary.seed_day(
+            &today,
+            HashMap::from([("a".into(), 5)]),
+            Some((1, 1)),
+            HashMap::new(),
+        );
+        let fallback = crate::database::tests::FakeBackend::new(
+            crate::database::BackendType::Sqlite,
+        );
+        let db = crate::database::tests::database_with_fake_backends(
+            primary.clone(),
+            fallback,
+        );
+        let rt = runtime_with_db(db);
+        primary.set_fail_reads(true);
+        let err = rt
+            .report(&today, &today)
+            .expect_err("report must not silently return zeros");
+        assert!(err.contains("fallback returned no data"), "{err}");
     }
 
     #[test]
