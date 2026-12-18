@@ -81,3 +81,38 @@ describe("待办页布局约束", () => {
     expect(css).not.toMatch(/\.todo-done-children \{[^}]*position:\s*absolute/);
   });
 });
+
+describe("月历事件 chip 宽度预算", () => {
+  const monthCell = css.match(/\.meeting-month-cell\s*\{([^}]*)\}/)?.[1] ?? "";
+  const monthTitle =
+    css.match(/\.meeting-month-cell \.meeting-chip-title\s*\{([^}]*)\}/)?.[1] ??
+    "";
+  const compactStart = css.indexOf("@container month-cell (max-width: 120px)");
+  const tinyStart = css.indexOf("@container month-cell (max-width: 78px)");
+
+  it("按单元格容器宽度分档，不再依赖低于最小窗口的视口断点", () => {
+    expect(monthCell).toContain("container-type: inline-size");
+    expect(monthCell).toContain("container-name: month-cell");
+    expect(compactStart).toBeGreaterThan(-1);
+    expect(tinyStart).toBeGreaterThan(compactStart);
+    const hideRule =
+      ".meeting-month-cell .meeting-chip-time { display: none; }";
+    expect(css.split(hideRule).length - 1).toBe(1);
+    expect(css.indexOf(hideRule)).toBeGreaterThan(compactStart);
+    const lastViewportBreakpoint = css.lastIndexOf("@media (max-width: 760px)");
+    expect(
+      css.slice(lastViewportBreakpoint, lastViewportBreakpoint + 500),
+    ).not.toContain("meeting-chip-time");
+  });
+
+  it("标题保持为主 flex 项且最小宽度 3em，紧凑时两行、极窄时隐藏图标", () => {
+    expect(monthTitle).toMatch(/flex:\s*1 1 3em/);
+    expect(monthTitle).toMatch(/min-width:\s*3em/);
+    expect(css.slice(compactStart, compactStart + 500)).toContain(
+      "-webkit-line-clamp: 2",
+    );
+    expect(css.slice(tinyStart, tinyStart + 250)).toContain(
+      ".meeting-month-cell .meeting-chip-icon { display: none; }",
+    );
+  });
+});

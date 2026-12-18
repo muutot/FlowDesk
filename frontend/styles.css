@@ -5216,14 +5216,38 @@ textarea { font-size: inherit; }
 .meeting-week-empty { padding: 2px; color: var(--faint); font-size: var(--font-caption); }
 
 /* Month view */
-.meeting-month-cell { min-height: 98px; }
+.meeting-month-cell {
+  min-height: 98px; min-width: 0;
+  /* Each cell is its own size container so chips adapt to the real column
+     width instead of the viewport (the 900px minimum window has ~72px of
+     cell content width, far below the 760px media breakpoint). */
+  container-type: inline-size; container-name: month-cell;
+}
 .meeting-month-head {
   display: flex; align-items: center; justify-content: space-between;
   gap: 4px; min-height: 16px;
 }
 .meeting-today-tag { color: var(--accent-blue); font-size: var(--font-caption); font-weight: 600; }
 .meeting-month-items { gap: 3px; }
-.meeting-month-cell .meeting-event-chip { padding: 1px 4px; gap: 3px; }
+.meeting-month-cell .meeting-event-chip {
+  padding: 1px 4px; gap: 3px; align-items: flex-start;
+}
+.meeting-month-cell .meeting-chip-title {
+  /* Title is the primary flex item; never squeeze it below three glyphs. */
+  flex: 1 1 3em; min-width: 3em;
+}
+/* Compact / tiny cells: time and icon are secondary, so hide them before
+   they crowd out the title, and allow the title up to two lines. */
+@container month-cell (max-width: 120px) {
+  .meeting-month-cell .meeting-chip-time { display: none; }
+  .meeting-month-cell .meeting-chip-title {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+}
+@container month-cell (max-width: 78px) {
+  .meeting-month-cell .meeting-chip-icon { display: none; }
+}
 .meeting-more {
   align-self: flex-start; padding: 0; border: 0; background: transparent;
   color: var(--faint); font: inherit; font-size: var(--font-caption); cursor: pointer;
@@ -5687,7 +5711,6 @@ textarea { font-size: inherit; }
 @media (max-width: 760px) {
   .meeting-week-grid { grid-template-columns: 1fr; }
   .meeting-month-cell { min-height: 70px; }
-  .meeting-month-cell .meeting-chip-time { display: none; }
   .meeting-repeat-summary { margin-left: 0; }
   .meeting-day-card { flex-direction: column; gap: 6px; }
   .meeting-day-time {

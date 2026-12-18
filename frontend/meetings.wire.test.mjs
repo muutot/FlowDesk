@@ -66,6 +66,18 @@ describe("会议页签与日历视图接线", () => {
     expect(css).toContain(".meeting-week-pair {");
   });
 
+  it("月视图 chip 按单元格容器宽度分档，待办与会议共用同一套预算", () => {
+    expect(component).toContain("todo-month-cell meeting-month-cell");
+    expect(calendar).toContain("todo-month-cell meeting-month-cell");
+    expect(component).toContain("meeting-chip-time");
+    expect(calendar).toContain("meeting-chip-time");
+    expect(css).toContain("container-name: month-cell");
+    expect(css).toContain("@container month-cell (max-width: 120px)");
+    expect(css).toContain(
+      ".meeting-month-cell .meeting-chip-time { display: none; }",
+    );
+  });
+
   it("待办日历接入会议日历的视图外观并保留待办交互", () => {
     expect(calendar).toContain('title="待办日历"');
     expect(calendar).toContain('eyebrow="CALENDAR"');
