@@ -182,6 +182,35 @@ fn parse_import_records(
     Ok(map)
 }
 
+/// Build the full set of plaintext day documents for an import. All counts
+/// are validated/merged here, before any network mutation, so a failure can
+/// never leave previously stored days deleted.
+fn build_plaintext_import_docs(
+    records_map: &HashMap<String, HashMap<String, u64>>,
+    mut existing_map: HashMap<String, HashMap<String, u64>>,
+    mode: ImportMode,
+) -> Result<Vec<(String, Document)>, String> {
+    let mut docs = Vec::with_capacity(records_map.len());
+    for (date, incoming) in records_map {
+        let merged = match mode {
+            ImportMode::Overwrite => incoming.clone(),
+            ImportMode::Merge => {
+                let mut merged = existing_map.remove(date.as_str()).unwrap_or_default();
+                checked_merge_counts(&mut merged, incoming, date)?;
+                merged
+            }
+        };
+        let mut stats = Document::new();
+        for (label, count) in merged {
+            if let Some(col) = label_to_column(&label) {
+                stats.insert(col.into_owned(), count as i64);
+            }
+        }
+        docs.push((date.clone(), doc! { "_id": date, "stats": stats }));
+    }
+    Ok(docs)
+}
+
 /// Additional authenticated data binding a secure blob to its storage context.
 fn secure_blob_aad(collection_name: &str, kind: &str, device_id: &str, date: &str) -> Vec<u8> {
     format!("{collection_name}\0{kind}\0{device_id}\0{date}").into_bytes()
@@ -1191,78 +1220,42 @@ impl DatabaseBackend for MongoBackend {
         }
 
         let total = records_map.len();
-        let dates: Vec<&str> = records_map.keys().map(|s| s.as_str()).collect();
         let raw = self.raw_collection();
-
-        self.rt.block_on(async {
-            if mode == ImportMode::Overwrite {
-                raw.delete_many(doc! { "_id": { "$in": &dates } })
-                    .await
-                    .map_err(|e| format!("delete: {e}"))?;
-
-                let docs: Vec<Document> = records_map
-                    .iter()
-                    .map(|(date, data)| {
-                        let mut stats = Document::new();
-                        for (label, count) in data {
-                            if let Some(col) = label_to_column(label) {
-                                stats.insert(col.into_owned(), *count as i64);
-                            }
-                        }
-                        doc! { "_id": date, "stats": stats }
-                    })
-                    .collect();
-
-                if !docs.is_empty() {
-                    raw.insert_many(docs)
-                        .await
-                        .map_err(|e| format!("insert: {e}"))?;
-                }
-            } else {
+        let existing_map = if mode == ImportMode::Merge {
+            let dates: Vec<String> = records_map.keys().cloned().collect();
+            self.rt.block_on(async {
                 let filter = doc! { "_id": { "$in": &dates } };
-                let mut existing_map: HashMap<String, HashMap<String, u64>> = HashMap::new();
+                let mut existing: HashMap<String, HashMap<String, u64>> = HashMap::new();
+                let mut cursor = raw
+                    .find(filter)
+                    .await
+                    .map_err(|e| format!("query for merge: {e}"))?;
+                while let Some(d) = cursor
+                    .try_next()
+                    .await
+                    .map_err(|e| format!("cursor: {e}"))?
                 {
-                    let mut cursor = raw
-                        .find(filter)
-                        .await
-                        .map_err(|e| format!("query for merge: {e}"))?;
-                    while let Some(d) = cursor
-                        .try_next()
-                        .await
-                        .map_err(|e| format!("cursor: {e}"))?
-                    {
-                        let date = d.get_str("_id").ok().map(String::from);
-                        let map = wide_doc_to_map(&d);
-                        if let Some(date) = date {
-                            existing_map.insert(date, map);
-                        }
+                    if let Some(date) = d.get_str("_id").ok().map(String::from) {
+                        existing.insert(date, wide_doc_to_map(&d));
                     }
                 }
+                Ok::<_, String>(existing)
+            })?
+        } else {
+            HashMap::new()
+        };
 
-                raw.delete_many(doc! { "_id": { "$in": &dates } })
+        // Build and validate every document BEFORE touching the collection.
+        // The old delete_many-then-insert flow permanently lost existing days
+        // when a later overflow check or insert failed; per-date upserts are
+        // atomic and make retries idempotent.
+        let docs = build_plaintext_import_docs(&records_map, existing_map, mode)?;
+        self.rt.block_on(async {
+            for (date, document) in docs {
+                raw.replace_one(doc! { "_id": &date }, document)
+                    .upsert(true)
                     .await
-                    .map_err(|e| format!("delete for merge: {e}"))?;
-
-                let docs: Vec<Document> = records_map
-                    .iter()
-                    .map(|(date, incoming)| -> Result<Document, String> {
-                        let mut merged = existing_map.remove(date.as_str()).unwrap_or_default();
-                        checked_merge_counts(&mut merged, incoming, date)?;
-                        let mut stats = Document::new();
-                        for (label, count) in merged.iter() {
-                            if let Some(col) = label_to_column(label) {
-                                stats.insert(col.into_owned(), *count as i64);
-                            }
-                        }
-                        Ok(doc! { "_id": date, "stats": stats })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-
-                if !docs.is_empty() {
-                    raw.insert_many(docs)
-                        .await
-                        .map_err(|e| format!("insert merged: {e}"))?;
-                }
+                    .map_err(|e| format!("replace imported day {date}: {e}"))?;
             }
             Ok::<(), String>(())
         })?;
@@ -2077,6 +2070,44 @@ mod import_validation_tests {
             i64::MAX as u64 + 1
         );
         assert!(backend.import_from_json(&flat, ImportMode::Overwrite).is_err());
+    }
+
+    #[test]
+    fn plaintext_import_plan_validates_merge_before_any_write() {
+        let mut incoming = HashMap::new();
+        incoming.insert(
+            "2024-01-01".to_string(),
+            HashMap::from([("a".to_string(), i64::MAX as u64)]),
+        );
+        let existing = HashMap::from([(
+            "2024-01-01".to_string(),
+            HashMap::from([("a".to_string(), 10u64)]),
+        )]);
+        assert!(
+            build_plaintext_import_docs(&incoming, existing.clone(), ImportMode::Merge).is_err(),
+            "overflow must fail before any document mutation"
+        );
+
+        // Overwrite replaces exactly and ignores the stored value.
+        let docs =
+            build_plaintext_import_docs(&incoming, existing.clone(), ImportMode::Overwrite)
+                .unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(
+            wide_doc_to_map(&docs[0].1).get("a"),
+            Some(&(i64::MAX as u64))
+        );
+
+        // Merge adds incoming counts to existing labels and keeps the rest.
+        let mut small = HashMap::new();
+        small.insert(
+            "2024-01-01".to_string(),
+            HashMap::from([("b".to_string(), 3u64)]),
+        );
+        let docs = build_plaintext_import_docs(&small, existing, ImportMode::Merge).unwrap();
+        let map = wide_doc_to_map(&docs[0].1);
+        assert_eq!(map.get("a"), Some(&10));
+        assert_eq!(map.get("b"), Some(&3));
     }
 
     #[test]
