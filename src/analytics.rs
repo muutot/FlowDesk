@@ -217,6 +217,44 @@ impl ActivityStore {
         }
         tx.commit().map_err(|e| e.to_string())
     }
+
+    /// Add imported rows to existing minute buckets (merge mode). Counters are
+    /// added and active-second bitmaps are unioned, matching live delta flush
+    /// semantics. Rehydration and all upserts share one transaction.
+    pub fn merge_import(&mut self, rows: &[Bucket]) -> Result<(), String> {
+        for b in rows {
+            i64::try_from(b.keys).map_err(|_| "按键计数过大")?;
+            i64::try_from(b.clicks).map_err(|_| "点击计数过大")?;
+            i64::try_from(b.scrolls).map_err(|_| "滚动计数过大")?;
+            i64::try_from(b.active_mask).map_err(|_| "活动秒位图无效")?;
+        }
+        let tx = self.conn.transaction().map_err(|e| e.to_string())?;
+        crate::activity_archive::rehydrate_days(
+            &tx,
+            rows.iter()
+                .map(|row| crate::activity_archive::utc_day(row.minute)),
+        )?;
+        for b in rows {
+            tx.execute(
+                "INSERT INTO minute_activity VALUES(?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT(minute,app) DO UPDATE SET date=excluded.date,
+                 keys=keys+excluded.keys, clicks=clicks+excluded.clicks,
+                 scrolls=scrolls+excluded.scrolls,
+                 active_mask=active_mask | excluded.active_mask",
+                params![
+                    b.minute,
+                    b.date,
+                    b.app,
+                    i64::try_from(b.keys).map_err(|_| "按键计数过大")?,
+                    i64::try_from(b.clicks).map_err(|_| "点击计数过大")?,
+                    i64::try_from(b.scrolls).map_err(|_| "滚动计数过大")?,
+                    i64::try_from(b.active_mask).map_err(|_| "活动秒位图无效")?
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
     pub fn coverage_start(&self) -> Option<String> {
         crate::activity_archive::coverage_start(&self.conn)
             .ok()
@@ -469,6 +507,39 @@ mod tests {
         assert_eq!(r.session_count, 2);
         assert_eq!(r.longest_session_seconds, 2);
     }
+    #[test]
+    fn merge_import_adds_counters_and_unions_active_masks() {
+        let mut store = ActivityStore::open(std::path::Path::new(":memory:")).unwrap();
+        let base = Bucket {
+            minute: 0,
+            date: "2026-11-28".into(),
+            app: "a.exe".into(),
+            keys: 3,
+            clicks: 1,
+            scrolls: 2,
+            active_mask: 0b0011,
+        };
+        store.replace_import(&[base.clone()]).unwrap();
+        store.merge_import(&[base.clone()]).unwrap();
+        let got = store.range("2026-11-28", "2026-11-28").unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].keys, 6);
+        assert_eq!(got[0].clicks, 2);
+        assert_eq!(got[0].scrolls, 4);
+        assert_eq!(got[0].active_mask, 0b0011, "same seconds are not double counted");
+        let extra = Bucket {
+            active_mask: 0b0100,
+            keys: 1,
+            clicks: 1,
+            scrolls: 1,
+            ..base
+        };
+        store.merge_import(&[extra]).unwrap();
+        let got = store.range("2026-11-28", "2026-11-28").unwrap();
+        assert_eq!(got[0].keys, 7);
+        assert_eq!(got[0].active_mask, 0b0111);
+    }
+
     #[test]
     fn pending_flush_is_atomic_and_masks_union() {
         let mut s = ActivityStore::open(std::path::Path::new(":memory:")).unwrap();

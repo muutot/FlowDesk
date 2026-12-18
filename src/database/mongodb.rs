@@ -841,6 +841,29 @@ impl DatabaseBackend for MongoBackend {
         })
     }
 
+    fn replace_daily_summary(
+        &self,
+        date_str: &str,
+        peak_kps: u64,
+        peak_cps: u64,
+    ) -> Result<(), String> {
+        self.rt.block_on(async {
+            let col = self.summary_collection();
+            let filter = doc! { "date": date_str };
+            let update = doc! {
+                "$set": {
+                    "peak_kps": peak_kps as i64,
+                    "peak_cps": peak_cps as i64,
+                }
+            };
+            col.update_one(filter, update)
+                .upsert(true)
+                .await
+                .map_err(|e| format!("replace daily summary: {e}"))?;
+            Ok(())
+        })
+    }
+
     fn get_daily_summary(&self, date_str: &str) -> Result<Option<(u64, u64)>, String> {
         self.rt.block_on(async {
             let col = self.summary_collection();

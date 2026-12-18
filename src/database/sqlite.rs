@@ -826,6 +826,30 @@ impl DatabaseBackend for SqliteBackend {
         self.write_daily_summary(&self.conn, date_str, (peak_kps, peak_cps))
     }
 
+    fn replace_daily_summary(
+        &self,
+        date_str: &str,
+        peak_kps: u64,
+        peak_cps: u64,
+    ) -> Result<(), String> {
+        let peak_kps =
+            i64::try_from(peak_kps).map_err(|_| "daily peak exceeds supported range".to_string())?;
+        let peak_cps =
+            i64::try_from(peak_cps).map_err(|_| "daily peak exceeds supported range".to_string())?;
+        let table = self.summary_table();
+        let sql = format!(
+            "INSERT INTO {table} (date, peak_kps, peak_cps) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(date) DO UPDATE SET \
+             peak_kps = excluded.peak_kps, peak_cps = excluded.peak_cps"
+        );
+        self.conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare replace daily summary: {e}"))?
+            .execute(rusqlite::params![date_str, peak_kps, peak_cps])
+            .map_err(|e| format!("replace daily summary: {e}"))?;
+        Ok(())
+    }
+
     fn get_daily_summary(&self, date_str: &str) -> Result<Option<(u64, u64)>, String> {
         let summary = self.summary_table();
         let sql = format!("SELECT peak_kps, peak_cps FROM {} WHERE date = ?1", summary);

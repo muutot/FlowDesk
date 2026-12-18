@@ -886,10 +886,16 @@ impl Runtime {
         let result = (|| {
             db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates)?;
             for meta in metadata {
-                db.upsert_daily_summary(&meta.date, meta.peak_kps, meta.peak_cps)?;
+                db.import_daily_summary(&meta.date, meta.peak_kps, meta.peak_cps, mode)?;
                 db.import_daily_app_stats(&meta.date, &meta.apps, mode)?;
             }
-            self.activity.lock().replace_import(&rows)?;
+            {
+                let mut activity = self.activity.lock();
+                match mode {
+                    ImportMode::Merge => activity.merge_import(&rows)?,
+                    ImportMode::Overwrite => activity.replace_import(&rows)?,
+                }
+            }
             if let Some(fg) = &foreground_rows {
                 self.foreground.import_backup(fg, mode)?;
             }

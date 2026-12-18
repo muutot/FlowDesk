@@ -284,6 +284,38 @@ pub trait DatabaseBackend: Send {
         peak_kps: u64,
         peak_cps: u64,
     ) -> Result<(), String>;
+    /// Exact replacement of a day's peak summary (used by Overwrite import so
+    /// restoring an older backup can lower a stored peak).
+    fn replace_daily_summary(
+        &self,
+        _date_str: &str,
+        _peak_kps: u64,
+        _peak_cps: u64,
+    ) -> Result<(), String> {
+        Err("replace_daily_summary is not implemented for this backend".to_string())
+    }
+    /// Apply imported peaks with mode semantics: Overwrite replaces exactly,
+    /// Merge keeps the per-component maximum (peaks cannot be added).
+    fn import_daily_summary(
+        &self,
+        date_str: &str,
+        peak_kps: u64,
+        peak_cps: u64,
+        mode: ImportMode,
+    ) -> Result<(), String> {
+        match mode {
+            ImportMode::Overwrite => self.replace_daily_summary(date_str, peak_kps, peak_cps),
+            ImportMode::Merge => {
+                let (existing_kps, existing_cps) =
+                    self.get_daily_summary(date_str)?.unwrap_or((0, 0));
+                self.upsert_daily_summary(
+                    date_str,
+                    existing_kps.max(peak_kps),
+                    existing_cps.max(peak_cps),
+                )
+            }
+        }
+    }
     /// Load the daily peak (kps, cps) for a date, if recorded.
     ///
     /// No default: silently returning `None` would hide a missing
@@ -415,6 +447,7 @@ enum PendingPrimaryWrite {
     Summary {
         date: String,
         peaks: (u64, u64),
+        mode: ImportMode,
     },
     AppStats {
         date: String,
@@ -449,8 +482,8 @@ impl PendingPrimaryWrite {
             } => primary.upsert_day_snapshot(date, data, *peaks, apps),
             Self::Counts { date, data } => primary.upsert_day_stats(date, data),
             Self::Increment { date, data } => primary.merge_incremental_stats(date, data),
-            Self::Summary { date, peaks } => {
-                primary.upsert_daily_summary(date, peaks.0, peaks.1)
+            Self::Summary { date, peaks, mode } => {
+                primary.import_daily_summary(date, peaks.0, peaks.1, *mode)
             }
             Self::AppStats { date, apps } => primary.upsert_daily_app_stats(date, apps),
             Self::ImportAppStats { date, apps, mode } => {
@@ -680,9 +713,8 @@ impl Database {
                 });
             }
             PendingPrimaryWrite::Summary { .. } => {
-                self.pending_primary.retain(|p| {
-                    p.date() != date || !matches!(p, PendingPrimaryWrite::Summary { .. })
-                });
+                // Keep earlier summaries: a Merge after an Overwrite (or a
+                // later lower peak) must replay in order.
             }
             PendingPrimaryWrite::AppStats { .. } => {
                 self.pending_primary.retain(|p| {
@@ -1213,8 +1245,28 @@ impl Database {
             || PendingPrimaryWrite::Summary {
                 date: date_str.to_string(),
                 peaks: (peak_kps, peak_cps),
+                mode: ImportMode::Merge,
             },
             |b| b.upsert_daily_summary(date_str, peak_kps, peak_cps),
+        )
+    }
+
+    pub fn import_daily_summary(
+        &mut self,
+        date_str: &str,
+        peak_kps: u64,
+        peak_cps: u64,
+        mode: ImportMode,
+    ) -> Result<(), String> {
+        self.write_with_fallback(
+            "import_daily_summary",
+            date_str,
+            || PendingPrimaryWrite::Summary {
+                date: date_str.to_string(),
+                peaks: (peak_kps, peak_cps),
+                mode,
+            },
+            |b| b.import_daily_summary(date_str, peak_kps, peak_cps, mode),
         )
     }
 
@@ -1404,6 +1456,24 @@ mod tests {
     }
 
     #[test]
+    fn import_daily_summary_overwrite_lowers_peaks_and_merge_keeps_max() {
+        let mut db = Database::new(":memory:");
+        let date = "2026-01-03";
+        db.upsert_daily_summary(date, 100, 80).unwrap();
+        // Live upsert remains monotonic.
+        db.upsert_daily_summary(date, 10, 20).unwrap();
+        assert_eq!(db.get_daily_summary(date), Some((100, 80)));
+        // Overwrite import replaces exactly, allowing a lower peak backup.
+        db.import_daily_summary(date, 20, 10, ImportMode::Overwrite)
+            .unwrap();
+        assert_eq!(db.get_daily_summary(date), Some((20, 10)));
+        // Merge keeps the per-component maximum.
+        db.import_daily_summary(date, 30, 5, ImportMode::Merge)
+            .unwrap();
+        assert_eq!(db.get_daily_summary(date), Some((30, 10)));
+    }
+
+    #[test]
     fn import_without_fallback_still_succeeds() {
         let mut db = Database::new(":memory:");
         let json = r#"{"records":{"2024-01-01":{"a":5}}}"#;
@@ -1488,6 +1558,9 @@ mod tests {
             Ok(())
         }
         fn upsert_daily_summary(&self, _d: &str, _k: u64, _c: u64) -> Result<(), String> {
+            Ok(())
+        }
+        fn replace_daily_summary(&self, _d: &str, _k: u64, _c: u64) -> Result<(), String> {
             Ok(())
         }
         fn upsert_daily_app_stats(
@@ -1760,6 +1833,15 @@ mod tests {
             Ok(())
         }
         fn upsert_daily_summary(&self, date: &str, kps: u64, cps: u64) -> Result<(), String> {
+            self.write_allowed(date)?;
+            self.state
+                .lock()
+                .unwrap()
+                .summaries
+                .insert(date.to_string(), (kps, cps));
+            Ok(())
+        }
+        fn replace_daily_summary(&self, date: &str, kps: u64, cps: u64) -> Result<(), String> {
             self.write_allowed(date)?;
             self.state
                 .lock()
