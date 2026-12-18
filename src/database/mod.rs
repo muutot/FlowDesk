@@ -65,9 +65,18 @@ pub(crate) fn validate_import_count(v: u64) -> Result<u64, String> {
 }
 
 pub(crate) fn validate_import_date(date: &str) -> Result<(), String> {
-    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
-        .map(|_| ())
-        .map_err(|_| format!("Invalid date '{}': expected YYYY-MM-DD format", date))
+    let b = date.as_bytes();
+    let shape_ok = b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b.iter()
+            .enumerate()
+            .all(|(i, c)| matches!(i, 4 | 7) || c.is_ascii_digit());
+    if shape_ok && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok() {
+        Ok(())
+    } else {
+        Err(format!("Invalid date '{}': expected YYYY-MM-DD format", date))
+    }
 }
 
 /// Merge full-day counts with checked addition. Both SQLite and Mongo write
@@ -86,6 +95,31 @@ pub(crate) fn checked_merge_counts(
             .ok_or_else(|| format!("Import merge overflow for '{}' on '{}'", key, date))?;
         validate_import_count(next)?;
         base.insert(key.clone(), next);
+    }
+    Ok(())
+}
+
+/// Merge per-app `(keys, clicks)` totals with checked addition. Used by
+/// logical-day Merge imports so app statistics follow the same additive
+/// contract as per-key counts.
+pub(crate) fn checked_merge_app_stats(
+    base: &mut HashMap<String, (u64, u64)>,
+    incoming: &HashMap<String, (u64, u64)>,
+    date: &str,
+) -> Result<(), String> {
+    for (app, &(keys, clicks)) in incoming {
+        let entry = base.entry(app.clone()).or_insert((0, 0));
+        let next_keys = entry
+            .0
+            .checked_add(keys)
+            .ok_or_else(|| format!("Import merge overflow for '{}' on '{}'", app, date))?;
+        let next_clicks = entry
+            .1
+            .checked_add(clicks)
+            .ok_or_else(|| format!("Import merge overflow for '{}' on '{}'", app, date))?;
+        validate_import_count(next_keys)?;
+        validate_import_count(next_clicks)?;
+        *entry = (next_keys, next_clicks);
     }
     Ok(())
 }
@@ -180,6 +214,15 @@ impl BackendType {
 
 pub trait DatabaseBackend: Send {
     fn get_stats_for_day(&self, date_str: &str) -> Result<HashMap<String, u64>, String>;
+    /// Counts this device itself persisted for `date_str`.
+    ///
+    /// This is the only valid base for a full-day snapshot write. Backends
+    /// that aggregate multiple device snapshots for reporting (E2E secure
+    /// MongoDB) override it to filter by the local `device_id`; writing an
+    /// aggregate back into one device's snapshot would double count.
+    fn get_local_stats_for_day(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
+        self.get_stats_for_day(date_str)
+    }
     fn get_stats_for_range(
         &self,
         start_date: &str,
@@ -277,6 +320,31 @@ pub trait DatabaseBackend: Send {
         _end_date: &str,
     ) -> Result<HashMap<String, (u64, u64)>, String> {
         panic!("DatabaseBackend::get_daily_app_stats_range not implemented for this backend");
+    }
+    /// Per-app totals persisted by this device itself for one date (the base
+    /// for a full-day snapshot, analogous to `get_local_stats_for_day`).
+    fn get_local_daily_app_stats(
+        &self,
+        date_str: &str,
+    ) -> Result<HashMap<String, (u64, u64)>, String> {
+        self.get_daily_app_stats_range(date_str, date_str)
+    }
+    /// Apply imported per-app totals for one date with logical-day semantics:
+    /// `Overwrite` replaces the date's app totals, `Merge` adds to them.
+    fn import_daily_app_stats(
+        &self,
+        date_str: &str,
+        app_stats: &HashMap<String, (u64, u64)>,
+        mode: ImportMode,
+    ) -> Result<(), String> {
+        match mode {
+            ImportMode::Overwrite => self.upsert_daily_app_stats(date_str, app_stats),
+            ImportMode::Merge => {
+                let mut merged = self.get_daily_app_stats_range(date_str, date_str)?;
+                checked_merge_app_stats(&mut merged, app_stats, date_str)?;
+                self.upsert_daily_app_stats(date_str, &merged)
+            }
+        }
     }
     /// Per-day per-app stats in one call (see `get_stats_by_day`).
     fn get_daily_app_stats_by_day(
@@ -607,9 +675,9 @@ impl Database {
     /// Load today's persisted counts, peaks and per-app totals or fail.
     pub fn load_day_base_checked(&self, date: &str) -> Result<DayBase, String> {
         Ok(DayBase {
-            counts: self.read_base_checked(|b| b.get_stats_for_day(date))?,
+            counts: self.read_base_checked(|b| b.get_local_stats_for_day(date))?,
             peaks: self.read_base_checked(|b| b.get_daily_summary(date))?,
-            apps: self.read_base_checked(|b| b.get_daily_app_stats_range(date, date))?,
+            apps: self.read_base_checked(|b| b.get_local_daily_app_stats(date))?,
         })
     }
 
@@ -892,6 +960,17 @@ impl Database {
         })
     }
 
+    pub fn import_daily_app_stats(
+        &mut self,
+        date_str: &str,
+        app_stats: &HashMap<String, (u64, u64)>,
+        mode: ImportMode,
+    ) -> Result<(), String> {
+        self.write_with_fallback("import_daily_app_stats", Some(date_str), |b| {
+            b.import_daily_app_stats(date_str, app_stats, mode)
+        })
+    }
+
     pub fn get_daily_app_stats_range(
         &self,
         start_date: &str,
@@ -1015,6 +1094,46 @@ mod tests {
         let json = r#"{"records":{"2024-01-01":{"a":5}}}"#;
         db.import_from_json(json, ImportMode::Overwrite).unwrap();
         assert_eq!(db.get_stats_for_day("2024-01-01").get("a"), Some(&5));
+    }
+
+    #[test]
+    fn import_daily_app_stats_merge_adds_and_overwrite_replaces() {
+        let mut db = Database::new(":memory:");
+        let date = "2026-01-02";
+        let base = HashMap::from([("code.exe".to_string(), (3u64, 1u64))]);
+        db.upsert_daily_app_stats(date, &base).unwrap();
+        db.import_daily_app_stats(
+            date,
+            &HashMap::from([
+                ("code.exe".to_string(), (2u64, 4u64)),
+                ("browser.exe".to_string(), (1u64, 0u64)),
+            ]),
+            ImportMode::Merge,
+        )
+        .unwrap();
+        let merged = db.get_daily_app_stats_range(date, date);
+        assert_eq!(merged.get("code.exe"), Some(&(5, 5)));
+        assert_eq!(merged.get("browser.exe"), Some(&(1, 0)));
+
+        // Overflow is rejected before the stored totals change.
+        assert!(db
+            .import_daily_app_stats(
+                date,
+                &HashMap::from([("code.exe".to_string(), (i64::MAX as u64, 0u64))]),
+                ImportMode::Merge,
+            )
+            .is_err());
+        assert_eq!(db.get_daily_app_stats_range(date, date), merged);
+
+        db.import_daily_app_stats(
+            date,
+            &HashMap::from([("code.exe".to_string(), (7u64, 0u64))]),
+            ImportMode::Overwrite,
+        )
+        .unwrap();
+        let replaced = db.get_daily_app_stats_range(date, date);
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced.get("code.exe"), Some(&(7, 0)));
     }
 
     /// In-memory backend that fails upserts for one configured date, so we can

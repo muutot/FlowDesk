@@ -36,6 +36,8 @@ mod imp {
     const VERSION_V1: u8 = 0x01;
     /// Wire-format version byte for the cached-key (v2) envelope.
     const VERSION_V2: u8 = 0x02;
+    /// Wire-format version byte for the cached-key + AAD (v3) envelope.
+    const VERSION_V3: u8 = 0x03;
 
     pub(super) fn is_supported() -> bool {
         true
@@ -199,12 +201,47 @@ mod imp {
     /// The 4-byte hash prefix lets us verify integrity/existence before the
     /// GCM tag check and gives a stable per-record identity (idempotency).
     pub(super) fn encrypt_v2(plaintext: &[u8], key: &[u8; KEY_LEN]) -> Result<String, String> {
+        encrypt_envelope(VERSION_V2, plaintext, key, &[])
+    }
+
+    /// Decrypt a v2 envelope with the cached key.
+    pub(super) fn decrypt_v2(b64: &str, key: &[u8; KEY_LEN]) -> Result<Vec<u8>, String> {
+        decrypt_envelope(VERSION_V2, b64, key, &[])
+    }
+
+    /// Encrypt a v3 envelope: same layout as v2, but the GCM tag also
+    /// authenticates `aad`, binding the ciphertext to its storage context
+    /// (collection, record kind, device_id, date).
+    pub(super) fn encrypt_v3(
+        plaintext: &[u8],
+        key: &[u8; KEY_LEN],
+        aad: &[u8],
+    ) -> Result<String, String> {
+        encrypt_envelope(VERSION_V3, plaintext, key, aad)
+    }
+
+    /// Decrypt a v3 envelope; fails if `aad` differs from the value used to
+    /// encrypt it (the blob was moved between records/contexts).
+    pub(super) fn decrypt_v3(
+        b64: &str,
+        key: &[u8; KEY_LEN],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        decrypt_envelope(VERSION_V3, b64, key, aad)
+    }
+
+    fn encrypt_envelope(
+        version: u8,
+        plaintext: &[u8],
+        key: &[u8; KEY_LEN],
+        aad: &[u8],
+    ) -> Result<String, String> {
         let mut nonce = [0u8; NONCE_LEN];
         gen_random(&mut nonce)?;
-        let (ct, tag) = aes_gcm_encrypt(key, &nonce, plaintext)?;
+        let (ct, tag) = aes_gcm_encrypt(key, &nonce, plaintext, aad)?;
         let hash = sha256(&concat_nonce_tag_ct(&nonce, &tag, &ct))?;
         let mut buf = Vec::with_capacity(1 + NONCE_LEN + TAG_LEN + 4 + ct.len());
-        buf.push(VERSION_V2);
+        buf.push(version);
         buf.extend_from_slice(&nonce);
         buf.extend_from_slice(&tag);
         buf.extend_from_slice(&hash[..4]);
@@ -212,15 +249,23 @@ mod imp {
         Ok(base64_encode(&buf))
     }
 
-    /// Decrypt a v2 envelope with the cached key.
-    pub(super) fn decrypt_v2(b64: &str, key: &[u8; KEY_LEN]) -> Result<Vec<u8>, String> {
+    fn decrypt_envelope(
+        version: u8,
+        b64: &str,
+        key: &[u8; KEY_LEN],
+        aad: &[u8],
+    ) -> Result<Vec<u8>, String> {
         let buf = base64_decode(b64)?;
         // 1 (ver) + 12 (nonce) + 16 (tag) + 4 (hash) + >=0 (ct)
         if buf.len() < 1 + NONCE_LEN + TAG_LEN + 4 {
             return Err("ciphertext too short".into());
         }
-        if buf[0] != VERSION_V2 {
-            return Err("not a v2 envelope".into());
+        if buf[0] != version {
+            return Err(if version == VERSION_V3 {
+                "not a v3 envelope".into()
+            } else {
+                "not a v2 envelope".into()
+            });
         }
         let nonce = &buf[1..1 + NONCE_LEN];
         let tag = &buf[1 + NONCE_LEN..1 + NONCE_LEN + TAG_LEN];
@@ -237,7 +282,7 @@ mod imp {
             return Err("ciphertext hash mismatch (tampered or wrong data)".into());
         }
 
-        aes_gcm_decrypt(&key, &nonce_arr, &tag_arr, ct)
+        aes_gcm_decrypt(&key, &nonce_arr, &tag_arr, ct, aad)
     }
 
     fn concat_nonce_tag_ct(nonce: &[u8], tag: &[u8], ct: &[u8]) -> Vec<u8> {
@@ -263,6 +308,7 @@ mod imp {
         key: &[u8; KEY_LEN],
         nonce: &[u8; NONCE_LEN],
         plaintext: &[u8],
+        aad: &[u8],
     ) -> Result<(Vec<u8>, [u8; TAG_LEN]), String> {
         unsafe {
             let mut h_alg: BCRYPT_ALG_HANDLE = null_mut();
@@ -319,8 +365,12 @@ mod imp {
                 dwInfoVersion: BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO_VERSION,
                 pbNonce: nonce.as_ptr() as *mut u8,
                 cbNonce: NONCE_LEN as u32,
-                pbAuthData: null_mut(),
-                cbAuthData: 0,
+                pbAuthData: if aad.is_empty() {
+                    null_mut()
+                } else {
+                    aad.as_ptr() as *mut u8
+                },
+                cbAuthData: aad.len() as u32,
                 pbTag: tag.as_mut_ptr(),
                 cbTag: TAG_LEN as u32,
                 pbMacContext: null_mut(),
@@ -357,6 +407,7 @@ mod imp {
         nonce: &[u8; NONCE_LEN],
         tag: &[u8; TAG_LEN],
         ciphertext: &[u8],
+        aad: &[u8],
     ) -> Result<Vec<u8>, String> {
         unsafe {
             let mut h_alg: BCRYPT_ALG_HANDLE = null_mut();
@@ -412,8 +463,12 @@ mod imp {
                 dwInfoVersion: BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO_VERSION,
                 pbNonce: nonce.as_ptr() as *mut u8,
                 cbNonce: NONCE_LEN as u32,
-                pbAuthData: null_mut(),
-                cbAuthData: 0,
+                pbAuthData: if aad.is_empty() {
+                    null_mut()
+                } else {
+                    aad.as_ptr() as *mut u8
+                },
+                cbAuthData: aad.len() as u32,
                 pbTag: tag.as_ptr() as *mut u8,
                 cbTag: TAG_LEN as u32,
                 pbMacContext: null_mut(),
@@ -452,7 +507,7 @@ mod imp {
         let mut nonce = [0u8; NONCE_LEN];
         gen_random(&mut nonce)?;
         let key = derive_key(passphrase, &salt)?;
-        let (ct, tag) = aes_gcm_encrypt(&key, &nonce, plaintext)?;
+        let (ct, tag) = aes_gcm_encrypt(&key, &nonce, plaintext, &[])?;
         let mut buf = Vec::with_capacity(SALT_LEN + NONCE_LEN + TAG_LEN + ct.len());
         buf.extend_from_slice(&salt);
         buf.extend_from_slice(&nonce);
@@ -477,7 +532,7 @@ mod imp {
         tag_arr.copy_from_slice(tag);
 
         let key = derive_key(passphrase, salt)?;
-        aes_gcm_decrypt(&key, &nonce_arr, &tag_arr, ct)
+        aes_gcm_decrypt(&key, &nonce_arr, &tag_arr, ct, &[])
     }
 }
 
@@ -533,6 +588,20 @@ mod imp {
     pub(super) fn decrypt_v2(_b64: &str, _key: &[u8; 32]) -> Result<Vec<u8>, String> {
         Err("E2E encryption requires a Windows build".into())
     }
+    pub(super) fn encrypt_v3(
+        _plaintext: &[u8],
+        _key: &[u8; 32],
+        _aad: &[u8],
+    ) -> Result<String, String> {
+        Err("E2E encryption requires a Windows build".into())
+    }
+    pub(super) fn decrypt_v3(
+        _b64: &str,
+        _key: &[u8; 32],
+        _aad: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        Err("E2E encryption requires a Windows build".into())
+    }
 }
 
 /// Whether E2E encryption primitives are available on this platform.
@@ -555,6 +624,20 @@ pub fn encrypt_v2_public(plaintext: &[u8], key: &[u8; 32]) -> Result<String, Str
 /// Decrypt a v2 envelope with the cached key.
 pub fn decrypt_v2_public(b64: &str, key: &[u8; 32]) -> Result<Vec<u8>, String> {
     imp::decrypt_v2(b64, key)
+}
+
+/// Encrypt with the cached key and bind the ciphertext to `aad` (v3 envelope).
+pub fn encrypt_v3_public(
+    plaintext: &[u8],
+    key: &[u8; 32],
+    aad: &[u8],
+) -> Result<String, String> {
+    imp::encrypt_v3(plaintext, key, aad)
+}
+
+/// Decrypt a v3 envelope; fails if `aad` does not match the encryption context.
+pub fn decrypt_v3_public(b64: &str, key: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>, String> {
+    imp::decrypt_v3(b64, key, aad)
 }
 
 /// Base64 decode (exposed for callers that need to peek at the envelope).
@@ -618,6 +701,25 @@ pub fn self_test() -> Result<(), String> {
     }
     if decrypt(&tampered, "self-test-passphrase").is_ok() {
         return Err("self-test failure: tampered v2 envelope was accepted".into());
+    }
+    // v3 AAD binding: same key and ciphertext must only open under the same
+    // context, and a tampered blob must be rejected.
+    let key = derive_key_v2("self-test-passphrase")?;
+    let bound = encrypt_v3_public(pt, &key, b"device-a\0date-1")?;
+    if decrypt_v3_public(&bound, &key, b"device-a\0date-1")? != pt {
+        return Err("self-test failure: v3 round trip mismatch".into());
+    }
+    if decrypt_v3_public(&bound, &key, b"device-b\0date-1").is_ok() {
+        return Err("self-test failure: v3 accepted a different AAD context".into());
+    }
+    let mut tampered_v3 = bound.clone();
+    if let Some(last) = tampered_v3.chars().last() {
+        let flipped = if last == 'A' { 'B' } else { 'A' };
+        tampered_v3.pop();
+        tampered_v3.push(flipped);
+    }
+    if decrypt_v3_public(&tampered_v3, &key, b"device-a\0date-1").is_ok() {
+        return Err("self-test failure: tampered v3 envelope was accepted".into());
     }
     Ok(())
 }
@@ -684,4 +786,35 @@ fn rand_u32() -> u32 {
         .map(|d| d.subsec_nanos())
         .unwrap_or(0);
     nanos ^ 0x9e3779b9
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_test_passes_with_aad_binding() {
+        if !is_supported() {
+            return;
+        }
+        self_test().unwrap();
+    }
+
+    #[test]
+    fn v3_aad_roundtrip_binds_context() {
+        if !is_supported() {
+            return;
+        }
+        let key = derive_key_v2("test-passphrase").unwrap();
+        let blob = encrypt_v3_public(b"payload", &key, b"stats\0dev-a\02026-01-01").unwrap();
+        assert_eq!(
+            decrypt_v3_public(&blob, &key, b"stats\0dev-a\02026-01-01").unwrap(),
+            b"payload"
+        );
+        assert!(decrypt_v3_public(&blob, &key, b"stats\0dev-b\02026-01-01").is_err());
+        assert!(
+            decrypt_v2_public(&blob, &key).is_err(),
+            "a v3 envelope must not open as v2"
+        );
+    }
 }

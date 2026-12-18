@@ -14,8 +14,8 @@ use flowdesk_common::database::{build_uri, redact_credentials};
 use flowdesk_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
-    checked_merge_counts, update_export_progress, validate_import_count, validate_import_date,
-    write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
+    checked_merge_app_stats, checked_merge_counts, update_export_progress, validate_import_count,
+    validate_import_date, write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
 };
 
 /// Plaintext MongoDB storage uses a *wide* document per day:
@@ -137,6 +137,100 @@ fn now_secs() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// Parse the `records` field of an export (nested date object or flat array)
+/// into a date -> key-count map, validating every count and date up front.
+fn parse_import_records(
+    value: &serde_json::Value,
+) -> Result<HashMap<String, HashMap<String, u64>>, String> {
+    let map = match value.get("records") {
+        Some(serde_json::Value::Object(obj)) => {
+            let mut map = HashMap::new();
+            for (date, data_value) in obj {
+                let data: HashMap<String, u64> = serde_json::from_value(data_value.clone())
+                    .map_err(|e| format!("Invalid counts for '{}': {}", date, e))?;
+                for count in data.values() {
+                    validate_import_count(*count)?;
+                }
+                map.insert(date.clone(), data);
+            }
+            map
+        }
+        Some(serde_json::Value::Array(arr)) => {
+            let mut map: HashMap<String, HashMap<String, u64>> = HashMap::new();
+            for item in arr {
+                let key = item["key"].as_str().map(String::from);
+                let raw_count = item["count"].as_u64().ok_or_else(|| {
+                    format!("Invalid count for '{:?}': expected a non-negative integer", key)
+                })?;
+                let count = validate_import_count(raw_count)?;
+                let date = item["date"].as_str().map(String::from);
+                if let (Some(date), Some(key)) = (date, key) {
+                    map.entry(date).or_default().insert(key, count);
+                }
+            }
+            map
+        }
+        _ => {
+            return Err(
+                "Import JSON 'records' must be an object (nested) or array (flat)".to_string(),
+            );
+        }
+    };
+    for date in map.keys() {
+        validate_import_date(date)?;
+    }
+    Ok(map)
+}
+
+/// Additional authenticated data binding a secure blob to its storage context.
+fn secure_blob_aad(collection_name: &str, kind: &str, device_id: &str, date: &str) -> Vec<u8> {
+    format!("{collection_name}\0{kind}\0{device_id}\0{date}").into_bytes()
+}
+
+/// Decrypt a secure document blob: v3 envelopes verify the AAD context, while
+/// legacy v2 blobs (not yet migrated) carry no AAD and still decrypt.
+fn decrypt_secure_blob(blob: &str, key: &[u8; 32], aad: &[u8]) -> Result<Vec<u8>, String> {
+    let version = crypto::base64_decode_public(blob)
+        .ok()
+        .and_then(|b| b.first().copied());
+    if version == Some(0x03) {
+        crypto::decrypt_v3_public(blob, key, aad)
+    } else {
+        crypto::decrypt_v2_public(blob, key)
+    }
+}
+
+/// Upsert one device's encrypted snapshot document with a monotonic revision.
+async fn upsert_secure_doc(
+    col: &mongodb::Collection<Document>,
+    device_id: &str,
+    date: &str,
+    blob: &str,
+) -> Result<(), String> {
+    let filter = doc! {
+        "device_id": device_id,
+        "date": date,
+        "$or": [
+            { "revision": { "$exists": false } },
+            { "revision": { "$lt": i64::MAX } },
+        ],
+    };
+    let update = doc! {
+        "$set": {
+            "device_id": device_id,
+            "date": date,
+            "blob": blob,
+            "updated_at": now_secs(),
+        },
+        "$inc": { "revision": 1i64 },
+    };
+    col.update_one(filter, update)
+        .upsert(true)
+        .await
+        .map_err(|e| format!("upsert secure doc for {date}: {e}"))?;
+    Ok(())
+}
+
 impl MongoBackend {
     /// `data_dir` is where the stable device id is persisted for E2E backups.
     pub fn new(cfg: &MongoConfig, data_dir: Option<&std::path::Path>) -> Self {
@@ -247,7 +341,7 @@ impl MongoBackend {
                     // One-time: rewrite legacy v1 (per-record PBKDF2) blobs to
                     // the cached-key v2 envelope, and seed `revision` for docs
                     // that predate it.
-                    self.migrate_secure_to_v2();
+                    self.migrate_secure_blobs();
                     tinfo!("mongodb", "E2E secure collection initialized.");
                 } else {
                     tinfo!("mongodb", "Database initialization complete.");
@@ -296,24 +390,20 @@ impl MongoBackend {
     }
 
     /// One-time migration: rewrite legacy v1 (random-salt, per-record PBKDF2)
-    /// blobs into the cached-key v2 envelope, and seed `revision` for any doc
-    /// that lacks it. Runs once at init; idempotent.
-    fn migrate_secure_to_v2(&self) {
+    /// and v2 blobs into v3 envelopes whose AAD binds each ciphertext to its
+    /// collection, record kind, device_id and date; seed `revision` for docs
+    /// that lack it. Runs once at init; idempotent.
+    fn migrate_secure_blobs(&self) {
         let Some(sync) = self.sync.as_ref() else {
             return;
         };
-        let col = self.secure_collection();
-        // A marker in a sibling meta collection skips the full-collection
-        // scan on every steady-state boot; the scan itself is O(collection)
-        // network traffic that buys nothing once every doc is v2+revision.
-        // The marker is only set when a scan ran to completion, so an
-        // interrupted migration (cursor error) is retried next boot.
         let meta = self
             .client
             .database(&self.db_name)
             .collection::<mongodb::bson::Document>(&format!("{}_meta", self.collection_name));
+        let marker = "secure_v3_migrated";
         let already_done: bool = self.rt.block_on(async {
-            meta.find_one(doc! { "_id": "secure_v2_migrated" })
+            meta.find_one(doc! { "_id": marker })
                 .await
                 .map(|o| o.is_some())
                 .unwrap_or(false)
@@ -321,77 +411,124 @@ impl MongoBackend {
         if already_done {
             return;
         }
+        let collections = [
+            (self.collection_name.clone(), "stats"),
+            (format!("{}_app_secure", self.collection_name), "apps"),
+        ];
         self.rt.block_on(async {
-            // Find docs that are either legacy (no `revision` field) or whose
-            // blob does not start with the v2 version byte.
-            let mut cursor = match col
-                .find(doc! {})
-                .await
-            {
-                Ok(c) => c,
-                Err(_) => return,
-            };
-            let mut migrated = 0usize;
-            use futures::TryStreamExt;
-            let mut completed = false;
-            loop {
-                let doc = match cursor.try_next().await {
-                    Ok(Some(doc)) => doc,
-                    Ok(None) => {
-                    completed = true;
-                    break;
-                }
+            let mut completed = true;
+            for (collection_name, kind) in &collections {
+                let col = self
+                    .client
+                    .database(&self.db_name)
+                    .collection::<Document>(collection_name);
+                let mut cursor = match col.find(doc! {}).await {
+                    Ok(c) => c,
                     Err(e) => {
-                        // Migration is best-effort; stop loudly rather than
-                        // silently treating a network error as EOF.
-                        twarn!("mongodb", "secure migration cursor failed: {}", e);
-                        break;
-                    }
-                };
-                let blob = doc.blob.clone();
-                let is_v2 = {
-                    let bytes = flowdesk_common::crypto::base64_decode_public(&blob);
-                    matches!(bytes, Ok(ref b) if !b.is_empty() && b[0] == 0x02)
-                };
-                let needs_rev = doc.revision == 0;
-                if is_v2 && !needs_rev {
-                    continue;
-                }
-                // Decrypt with the legacy/v2 auto path, then re-encrypt with v2.
-                let plaintext = match flowdesk_common::crypto::decrypt(&blob, &sync.passphrase) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        twarn!("mongodb", "skip migrate (decrypt failed): {}", e);
+                        twarn!(
+                            "mongodb",
+                            "secure migration find failed for {}: {}",
+                            collection_name,
+                            e
+                        );
+                        completed = false;
                         continue;
                     }
                 };
-                let new_blob = match flowdesk_common::crypto::encrypt_v2_public(&plaintext, &sync.key) {
-                    Ok(b) => b,
-                    Err(e) => {
-                        twarn!("mongodb", "skip migrate (encrypt failed): {}", e);
+                let mut migrated = 0usize;
+                loop {
+                    let doc = match cursor.try_next().await {
+                        Ok(Some(doc)) => doc,
+                        Ok(None) => break,
+                        Err(e) => {
+                            // Migration is best-effort; stop loudly rather than
+                            // silently treating a network error as EOF.
+                            twarn!("mongodb", "secure migration cursor failed: {}", e);
+                            completed = false;
+                            break;
+                        }
+                    };
+                    let blob = match doc.get_str("blob") {
+                        Ok(blob) => blob.to_string(),
+                        Err(_) => continue,
+                    };
+                    let revision = doc.get_i64("revision").unwrap_or(0);
+                    let version = crypto::base64_decode_public(&blob)
+                        .ok()
+                        .and_then(|b| b.first().copied());
+                    if version == Some(0x03) {
+                        if revision == 0 {
+                            if let Some(id) = doc.get("_id").cloned() {
+                                if col
+                                    .update_one(
+                                        doc! { "_id": id },
+                                        doc! { "$set": { "revision": 1i64 } },
+                                    )
+                                    .await
+                                    .is_ok()
+                                {
+                                    migrated += 1;
+                                }
+                            }
+                        }
                         continue;
                     }
-                };
-                let rev = if needs_rev { 1 } else { doc.revision };
-                let filter = doc! { "_id": doc.id.clone() };
-                let update = doc! {
-                    "$set": {
-                        "blob": new_blob,
-                        "revision": rev as i64,
-                        "updated_at": now_secs(),
+                    let device_id = doc.get_str("device_id").unwrap_or("").to_string();
+                    let date = doc.get_str("date").unwrap_or("").to_string();
+                    // Decrypt with the legacy/v2 auto path, then re-encrypt v3.
+                    let plaintext = match crypto::decrypt(&blob, &sync.passphrase) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            twarn!("mongodb", "skip migrate (decrypt failed): {}", e);
+                            continue;
+                        }
+                    };
+                    let aad = secure_blob_aad(
+                        &self.collection_name,
+                        kind,
+                        &device_id,
+                        &date,
+                    );
+                    let new_blob = match crypto::encrypt_v3_public(&plaintext, &sync.key, &aad) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            twarn!("mongodb", "skip migrate (encrypt failed): {}", e);
+                            continue;
+                        }
+                    };
+                    let Some(id) = doc.get("_id").cloned() else {
+                        continue;
+                    };
+                    let rev = if revision == 0 { 1 } else { revision };
+                    let update = doc! {
+                        "$set": {
+                            "blob": new_blob,
+                            "revision": rev as i64,
+                            "updated_at": now_secs(),
+                        }
+                    };
+                    match col.update_one(doc! { "_id": id }, update).await {
+                        Ok(_) => migrated += 1,
+                        Err(e) => {
+                            twarn!("mongodb", "secure migration update failed: {}", e);
+                            completed = false;
+                            break;
+                        }
                     }
-                };
-                if col.update_one(filter, update).await.is_ok() {
-                    migrated += 1;
                 }
-            }
-            if migrated > 0 {
-                tinfo!("mongodb", "Migrated {} legacy secure records to v2.", migrated);
+                if migrated > 0 {
+                    tinfo!(
+                        "mongodb",
+                        "Migrated {} legacy secure {} records to v3 (AAD-bound).",
+                        migrated,
+                        kind
+                    );
+                }
             }
             if completed {
                 // Record completion so steady-state boots skip the scan.
                 let _ = meta
-                    .insert_one(doc! { "_id": "secure_v2_migrated" })
+                    .insert_one(doc! { "_id": marker, "migrated_at": now_secs() })
                     .await;
             }
         });
@@ -427,6 +564,13 @@ impl DatabaseBackend for MongoBackend {
                 None => Ok(HashMap::new()),
             }
         })
+    }
+
+    fn get_local_stats_for_day(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
+        if let Some(ops) = self.secure_ops() {
+            return ops.get_local_stats_for_day(date_str);
+        }
+        self.get_stats_for_day(date_str)
     }
 
     fn get_stats_for_range(
@@ -814,6 +958,35 @@ impl DatabaseBackend for MongoBackend {
         })
     }
 
+    fn get_local_daily_app_stats(
+        &self,
+        date_str: &str,
+    ) -> Result<HashMap<String, (u64, u64)>, String> {
+        if let Some(ops) = self.secure_ops() {
+            return ops.get_local_daily_app_stats(date_str);
+        }
+        self.get_daily_app_stats_range(date_str, date_str)
+    }
+
+    fn import_daily_app_stats(
+        &self,
+        date_str: &str,
+        app_stats: &HashMap<String, (u64, u64)>,
+        mode: ImportMode,
+    ) -> Result<(), String> {
+        if let Some(ops) = self.secure_ops() {
+            return ops.import_daily_app_stats(date_str, app_stats, mode);
+        }
+        match mode {
+            ImportMode::Overwrite => self.upsert_daily_app_stats(date_str, app_stats),
+            ImportMode::Merge => {
+                let mut merged = self.get_daily_app_stats_range(date_str, date_str)?;
+                checked_merge_app_stats(&mut merged, app_stats, date_str)?;
+                self.upsert_daily_app_stats(date_str, &merged)
+            }
+        }
+    }
+
     fn get_daily_app_stats_by_day(
         &self,
         start_date: &str,
@@ -988,52 +1161,10 @@ impl DatabaseBackend for MongoBackend {
         }
         let value: serde_json::Value =
             serde_json::from_str(json_str).map_err(|e| format!("parse json: {e}"))?;
-
-        let records_map: HashMap<String, HashMap<String, u64>> = match value["records"] {
-            serde_json::Value::Object(ref obj) => {
-                let mut map = HashMap::new();
-                for (date, data_value) in obj {
-                    let data: HashMap<String, u64> = serde_json::from_value(data_value.clone())
-                        .map_err(|e| format!("Invalid counts for '{}': {}", date, e))?;
-                    for count in data.values() {
-                        validate_import_count(*count)?;
-                    }
-                    map.insert(date.clone(), data);
-                }
-                if map.is_empty() {
-                    twarn!("mongodb", "Import JSON contains 0 records, skipping.");
-                    return Ok(());
-                }
-                map
-            }
-            serde_json::Value::Array(ref arr) => {
-                let mut map: HashMap<String, HashMap<String, u64>> = HashMap::new();
-                for item in arr {
-                    let date = item["date"].as_str().map(String::from);
-                    let key = item["key"].as_str().map(String::from);
-                    let raw_count = item["count"].as_u64().ok_or_else(|| {
-                        format!("Invalid count for '{:?}': expected a non-negative integer", key)
-                    })?;
-                    let count = validate_import_count(raw_count)?;
-                    if let (Some(date), Some(key)) = (date, key) {
-                        map.entry(date).or_default().insert(key, count);
-                    }
-                }
-                if map.is_empty() {
-                    twarn!("mongodb", "Import JSON contains 0 records, skipping.");
-                    return Ok(());
-                }
-                map
-            }
-            _ => {
-                return Err(
-                    "Import JSON 'records' must be an object (nested) or array (flat)".to_string(),
-                );
-            }
-        };
-
-        for date in records_map.keys() {
-            validate_import_date(date)?;
+        let records_map = parse_import_records(&value)?;
+        if records_map.is_empty() {
+            twarn!("mongodb", "Import JSON contains 0 records, skipping.");
+            return Ok(());
         }
 
         let total = records_map.len();
@@ -1187,25 +1318,147 @@ impl<'a> SecureOps<'a> {
             .collection(&format!("{}_summary", self.collection_name))
     }
 
-    fn encrypt_map(&self, data: &HashMap<String, u64>) -> Result<String, String> {
+    fn encrypt_map_for(
+        &self,
+        device_id: &str,
+        date: &str,
+        data: &HashMap<String, u64>,
+    ) -> Result<String, String> {
         let json = serde_json::to_string(data).map_err(|e| format!("serialize day: {e}"))?;
-        // Use the cached-key v2 envelope directly (no per-record PBKDF2).
-        crypto::encrypt_v2_public(json.as_bytes(), &self.sync.key)
+        let aad = secure_blob_aad(self.collection_name, "stats", device_id, date);
+        crypto::encrypt_v3_public(json.as_bytes(), &self.sync.key, &aad)
     }
 
-    fn decrypt_blob(&self, blob: &str) -> Result<HashMap<String, u64>, String> {
-        let bytes = crypto::decrypt_v2_public(blob, &self.sync.key)?;
+    fn decrypt_blob_for(
+        &self,
+        blob: &str,
+        device_id: &str,
+        date: &str,
+    ) -> Result<HashMap<String, u64>, String> {
+        let aad = secure_blob_aad(self.collection_name, "stats", device_id, date);
+        let bytes = decrypt_secure_blob(blob, &self.sync.key, &aad)?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted day: {e}"))
     }
 
-    fn encrypt_app_map(&self, data: &HashMap<String, (u64, u64)>) -> Result<String, String> {
+    fn encrypt_app_map_for(
+        &self,
+        device_id: &str,
+        date: &str,
+        data: &HashMap<String, (u64, u64)>,
+    ) -> Result<String, String> {
         let json = serde_json::to_string(data).map_err(|e| format!("serialize app day: {e}"))?;
-        crypto::encrypt_v2_public(json.as_bytes(), &self.sync.key)
+        let aad = secure_blob_aad(self.collection_name, "apps", device_id, date);
+        crypto::encrypt_v3_public(json.as_bytes(), &self.sync.key, &aad)
     }
 
-    fn decrypt_app_blob(&self, blob: &str) -> Result<HashMap<String, (u64, u64)>, String> {
-        let bytes = crypto::decrypt_v2_public(blob, &self.sync.key)?;
+    fn decrypt_app_blob_for(
+        &self,
+        blob: &str,
+        device_id: &str,
+        date: &str,
+    ) -> Result<HashMap<String, (u64, u64)>, String> {
+        let aad = secure_blob_aad(self.collection_name, "apps", device_id, date);
+        let bytes = decrypt_secure_blob(blob, &self.sync.key, &aad)?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted app day: {e}"))
+    }
+
+    fn secure_collection_raw(&self) -> mongodb::Collection<Document> {
+        self.client.database(self.db_name).collection(self.collection_name)
+    }
+
+    fn secure_app_collection_raw(&self) -> mongodb::Collection<Document> {
+        self.client
+            .database(self.db_name)
+            .collection(&format!("{}_app_secure", self.collection_name))
+    }
+
+    /// Read this device's own snapshot for `date_str` (never other devices').
+    fn get_local_stats_for_day(&self, date_str: &str) -> Result<HashMap<String, u64>, String> {
+        let col = self.secure_collection();
+        let device_id = self.sync.device_id.clone();
+        let doc = self.rt.block_on(async {
+            col.find_one(doc! { "device_id": &device_id, "date": date_str })
+                .await
+                .map_err(|e| format!("query local secure day: {e}"))
+        })?;
+        match doc {
+            Some(d) => self.decrypt_blob_for(&d.blob, &d.device_id, &d.date),
+            None => Ok(HashMap::new()),
+        }
+    }
+
+    /// Read this device's own per-app snapshot for `date_str`.
+    fn get_local_daily_app_stats(
+        &self,
+        date_str: &str,
+    ) -> Result<HashMap<String, (u64, u64)>, String> {
+        let col = self.secure_app_collection();
+        let device_id = self.sync.device_id.clone();
+        let doc = self.rt.block_on(async {
+            col.find_one(doc! { "device_id": &device_id, "date": date_str })
+                .await
+                .map_err(|e| format!("query local secure app stats: {e}"))
+        })?;
+        match doc {
+            Some(d) => self.decrypt_app_blob_for(&d.blob, &d.device_id, &d.date),
+            None => Ok(HashMap::new()),
+        }
+    }
+
+    /// Logical-day app-stats import: Overwrite replaces every device's app
+    /// snapshot for the date with this device's copy; Merge adds to this
+    /// device's snapshot (so the aggregate grows by the incoming values).
+    fn import_daily_app_stats(
+        &self,
+        date_str: &str,
+        app_stats: &HashMap<String, (u64, u64)>,
+        mode: ImportMode,
+    ) -> Result<(), String> {
+        let device_id = self.sync.device_id.clone();
+        let col = self.secure_app_collection_raw();
+        match mode {
+            ImportMode::Overwrite => {
+                if app_stats.is_empty() {
+                    self.rt.block_on(async {
+                        col.delete_many(doc! { "date": date_str })
+                            .await
+                            .map_err(|e| format!("delete overwritten app stats: {e}"))?;
+                        Ok::<(), String>(())
+                    })?;
+                } else {
+                    let blob = self.encrypt_app_map_for(&device_id, date_str, app_stats)?;
+                    self.rt.block_on(async {
+                        upsert_secure_doc(&col, &device_id, date_str, &blob).await?;
+                        col.delete_many(doc! {
+                            "date": date_str,
+                            "device_id": { "$ne": &device_id },
+                        })
+                        .await
+                        .map_err(|e| format!("delete other devices' app stats: {e}"))?;
+                        Ok::<(), String>(())
+                    })?;
+                }
+            }
+            ImportMode::Merge => {
+                let existing = self.rt.block_on(async {
+                    self.secure_app_collection()
+                        .find_one(doc! { "device_id": &device_id, "date": date_str })
+                        .await
+                        .map_err(|e| format!("find local secure app stats: {e}"))
+                })?;
+                let mut merged = match existing {
+                    Some(d) => self.decrypt_app_blob_for(&d.blob, &d.device_id, &d.date)?,
+                    None => HashMap::new(),
+                };
+                checked_merge_app_stats(&mut merged, app_stats, date_str)?;
+                let blob = self.encrypt_app_map_for(&device_id, date_str, &merged)?;
+                self.rt.block_on(async {
+                    upsert_secure_doc(&col, &device_id, date_str, &blob).await?;
+                    Ok::<(), String>(())
+                })?;
+            }
+        }
+        Ok(())
     }
 
     fn get_stats_by_day(
@@ -1227,7 +1480,7 @@ impl<'a> SecureOps<'a> {
                 .await
                 .map_err(|e| format!("cursor secure stats by day: {e}"))?
             {
-                let map = self.decrypt_blob(&d.blob)?;
+                let map = self.decrypt_blob_for(&d.blob, &d.device_id, &d.date)?;
                 let entry = out.entry(d.date.clone()).or_default();
                 for (k, v) in map {
                     *entry.entry(k).or_insert(0) += v;
@@ -1256,7 +1509,7 @@ impl<'a> SecureOps<'a> {
                 .await
                 .map_err(|e| format!("cursor secure app stats by day: {e}"))?
             {
-                let map = self.decrypt_app_blob(&d.blob)?;
+                let map = self.decrypt_app_blob_for(&d.blob, &d.device_id, &d.date)?;
                 let entry = out.entry(d.date.clone()).or_default();
                 for (app, (keys, clicks)) in map {
                     let e = entry.entry(app).or_insert((0, 0));
@@ -1283,7 +1536,7 @@ impl<'a> SecureOps<'a> {
                 .await
                 .map_err(|e| format!("cursor secure day: {e}"))?
             {
-                let map = self.decrypt_blob(&d.blob)?;
+                let map = self.decrypt_blob_for(&d.blob, &d.device_id, &d.date)?;
                 for (k, v) in map {
                     *out.entry(k).or_insert(0) += v;
                 }
@@ -1309,7 +1562,7 @@ impl<'a> SecureOps<'a> {
                 .await
                 .map_err(|e| format!("cursor secure range: {e}"))?
             {
-                let map = self.decrypt_blob(&d.blob)?;
+                let map = self.decrypt_blob_for(&d.blob, &d.device_id, &d.date)?;
                 for (k, v) in map {
                     *out.entry(k).or_insert(0) += v;
                 }
@@ -1337,7 +1590,7 @@ impl<'a> SecureOps<'a> {
                 .await
                 .map_err(|e| format!("cursor secure totals: {e}"))?
             {
-                let map = self.decrypt_blob(&d.blob)?;
+                let map = self.decrypt_blob_for(&d.blob, &d.device_id, &d.date)?;
                 let day_total: u64 = map.values().sum();
                 *totals.entry(d.date.clone()).or_insert(0) += day_total;
             }
@@ -1352,8 +1605,8 @@ impl<'a> SecureOps<'a> {
         date_str: &str,
         data: &HashMap<String, u64>,
     ) -> Result<(), String> {
-        let blob = self.encrypt_map(data)?;
         let device_id = self.sync.device_id.clone();
+        let blob = self.encrypt_map_for(&device_id, date_str, data)?;
         let col = self.secure_collection();
         self.rt.block_on(async {
             // Monotonic revision: every accepted write increments it, so the
@@ -1401,13 +1654,13 @@ impl<'a> SecureOps<'a> {
                 .map_err(|e| format!("find secure day: {e}"))
         })?;
         let mut merged = match existing {
-            Some(d) => self.decrypt_blob(&d.blob)?,
+            Some(d) => self.decrypt_blob_for(&d.blob, &d.device_id, &d.date)?,
             None => HashMap::new(),
         };
         for (k, v) in data {
             *merged.entry(k.clone()).or_insert(0) += *v;
         }
-        let blob = self.encrypt_map(&merged)?;
+        let blob = self.encrypt_map_for(&device_id, date_str, &merged)?;
         self.rt.block_on(async {
             let filter = doc! {
                 "device_id": &device_id,
@@ -1441,7 +1694,7 @@ impl<'a> SecureOps<'a> {
         app_stats: &HashMap<String, (u64, u64)>,
     ) -> Result<(), String> {
         let device_id = self.sync.device_id.clone();
-        let blob = self.encrypt_app_map(app_stats)?;
+        let blob = self.encrypt_app_map_for(&device_id, date_str, app_stats)?;
         let col = self.secure_app_collection();
         self.rt.block_on(async {
             // Same monotonic-revision guard as the per-key secure upsert: it
@@ -1491,7 +1744,7 @@ impl<'a> SecureOps<'a> {
                 .await
                 .map_err(|e| format!("cursor secure app range: {e}"))?
             {
-                let map = self.decrypt_app_blob(&d.blob)?;
+                let map = self.decrypt_app_blob_for(&d.blob, &d.device_id, &d.date)?;
                 for (app, (keys, clicks)) in map {
                     let entry = out.entry(app).or_insert((0u64, 0u64));
                     entry.0 += keys;
@@ -1550,7 +1803,7 @@ impl<'a> SecureOps<'a> {
                 .await
                 .map_err(|e| format!("cursor secure export: {e}"))?
             {
-                let map = self.decrypt_blob(&d.blob)?;
+                let map = self.decrypt_blob_for(&d.blob, &d.device_id, &d.date)?;
                 current += 1;
                 progress.update_current(current);
                 let entry = by_date.entry(d.date.clone()).or_default();
@@ -1615,97 +1868,112 @@ impl<'a> SecureOps<'a> {
     fn import_from_json(&self, json_str: &str, mode: ImportMode) -> Result<(), String> {
         let value: serde_json::Value =
             serde_json::from_str(json_str).map_err(|e| format!("parse json: {e}"))?;
-        let records_map: HashMap<String, HashMap<String, u64>> = match value["records"] {
-            serde_json::Value::Object(ref obj) => {
-                let mut map = HashMap::new();
-                for (date, data_value) in obj {
-                    let data: HashMap<String, u64> = serde_json::from_value(data_value.clone())
-                        .map_err(|e| format!("Invalid counts for '{}': {}", date, e))?;
-                    for count in data.values() {
-                        validate_import_count(*count)?;
-                    }
-                    map.insert(date.clone(), data);
-                }
-                map
-            }
-            _ => {
-                return Err("Secure import requires a nested ('records' object) JSON".to_string());
-            }
-        };
-        for date in records_map.keys() {
-            validate_import_date(date)?;
+        let records_map = parse_import_records(&value)?;
+        if records_map.is_empty() {
+            twarn!("mongodb", "Import JSON contains 0 records, skipping.");
+            return Ok(());
         }
         let device_id = self.sync.device_id.clone();
-        let col = self.secure_collection();
+        let col_raw = self.secure_collection_raw();
 
-        // Pre-load all existing snapshots for merge mode in one query, then
-        // submit all upserts in a single bulk_write instead of two round trips
-        // per date.
-        let dates: Vec<&str> = records_map.keys().map(String::as_str).collect();
-        let existing_map: HashMap<String, SecureStat> = if mode == ImportMode::Merge {
-            self.rt.block_on(async {
-                let mut cursor = col
-                    .find(doc! {
-                        "device_id": &device_id,
-                        "date": { "$in": &dates },
-                    })
-                    .await
-                    .map_err(|e| format!("find secure import days: {e}"))?;
-                let mut map = HashMap::new();
-                while let Some(d) = cursor
-                    .try_next()
-                    .await
-                    .map_err(|e| format!("cursor secure import days: {e}"))?
-                {
-                    map.insert(d.date.clone(), d);
-                }
-                Ok::<_, String>(map)
-            })?
-        } else {
-            HashMap::new()
-        };
-
-        let now = now_secs();
-            // Sequential upserts instead of one bulk_write: the bulk write
-            // feature is rejected by MongoDB servers older than 8.0, and
-            // per-date upserts are the same operation one at a time.
-            self.rt.block_on(async {
+        // Import semantics are logical-day based: reads/reports aggregate
+        // every device's snapshot for a date, so imports must leave that
+        // aggregate equal to the imported values (Overwrite) or equal to the
+        // previous aggregate plus the incoming values (Merge).
+        match mode {
+            ImportMode::Overwrite => {
+                // Encrypt everything before mutating any document so a
+                // serialization/encryption failure cannot leave a partial day.
+                let mut encrypted: Vec<(&str, Option<String>)> =
+                    Vec::with_capacity(records_map.len());
                 for (date, incoming) in &records_map {
-                    let merged = if mode == ImportMode::Merge {
-                        let mut m = match existing_map.get(date) {
-                            Some(d) => self.decrypt_blob(&d.blob)?,
-                            None => HashMap::new(),
-                        };
-                        checked_merge_counts(&mut m, incoming, date)?;
-                        m
+                    let blob = if incoming.is_empty() {
+                        None
                     } else {
-                        incoming.clone()
+                        Some(self.encrypt_map_for(&device_id, date, incoming)?)
                     };
-                    let blob = self.encrypt_map(&merged)?;
-                    let filter = doc! {
-                        "device_id": &device_id,
-                        "date": date,
-                        "$or": [
-                            { "revision": { "$exists": false } },
-                            { "revision": { "$lt": i64::MAX } },
-                        ],
-                    };
-                    let update = doc! {
-                        "$set": {
-                            "device_id": &device_id,
-                            "date": date,
-                            "blob": blob,
-                            "updated_at": now,
-                        },
-                        "$inc": { "revision": 1i64 },
-                    };
-                    col.update_one(filter, update)
-                        .upsert(true)
-                        .await
-                        .map_err(|e| format!("import secure day {date}: {e}"))?;
+                    encrypted.push((date.as_str(), blob));
                 }
-                Ok::<(), String>(())
-            })?;
+                self.rt.block_on(async {
+                    for (date, blob) in encrypted {
+                        match blob {
+                            Some(blob) => {
+                                // Write this device's snapshot first, then drop
+                                // every other device's document for the date.
+                                // A crash in between can only leave extra
+                                // counts, and retrying Overwrite converges.
+                                upsert_secure_doc(&col_raw, &device_id, date, &blob).await?;
+                                col_raw
+                                    .delete_many(doc! {
+                                        "date": date,
+                                        "device_id": { "$ne": &device_id },
+                                    })
+                                    .await
+                                    .map_err(|e| {
+                                        format!("delete other devices for {date}: {e}")
+                                    })?;
+                            }
+                            None => {
+                                col_raw
+                                    .delete_many(doc! { "date": date })
+                                    .await
+                                    .map_err(|e| format!("delete overwritten day {date}: {e}"))?;
+                            }
+                        }
+                    }
+                    Ok::<(), String>(())
+                })?;
+            }
+            ImportMode::Merge => {
+                // Merge into this device's own snapshot: the logical-day
+                // aggregate then grows by the incoming values exactly once.
+                // Validate and encrypt every date before writing any of them.
+                let col = self.secure_collection();
+                let dates: Vec<&str> = records_map.keys().map(String::as_str).collect();
+                let existing_map: HashMap<String, SecureStat> = self.rt.block_on(async {
+                    let mut cursor = col
+                        .find(doc! {
+                            "device_id": &device_id,
+                            "date": { "$in": &dates },
+                        })
+                        .await
+                        .map_err(|e| format!("find secure import days: {e}"))?;
+                    let mut map = HashMap::new();
+                    while let Some(d) = cursor
+                        .try_next()
+                        .await
+                        .map_err(|e| format!("cursor secure import days: {e}"))?
+                    {
+                        map.insert(d.date.clone(), d);
+                    }
+                    Ok::<_, String>(map)
+                })?;
+                let mut to_write: Vec<(&str, String)> = Vec::with_capacity(records_map.len());
+                for (date, incoming) in &records_map {
+                    if incoming.is_empty() {
+                        continue;
+                    }
+                    let mut merged = match existing_map.get(date) {
+                        Some(d) => self.decrypt_blob_for(&d.blob, &d.device_id, &d.date)?,
+                        None => HashMap::new(),
+                    };
+                    checked_merge_counts(&mut merged, incoming, date)?;
+                    to_write.push((
+                        date.as_str(),
+                        self.encrypt_map_for(&device_id, date, &merged)?,
+                    ));
+                }
+                // Sequential upserts instead of one bulk_write: older MongoDB
+                // servers reject bulk_write, and per-date upserts are the same
+                // operation one at a time.
+                self.rt.block_on(async {
+                    for (date, blob) in to_write {
+                        upsert_secure_doc(&col_raw, &device_id, date, &blob).await?;
+                    }
+                    Ok::<(), String>(())
+                })?;
+            }
+        }
         tinfo!(
             "mongodb",
             "Secure-imported {} date records (mode: {:?}).",
@@ -1786,6 +2054,28 @@ mod import_validation_tests {
             i64::MAX as u64 + 1
         );
         assert!(backend.import_from_json(&flat, ImportMode::Overwrite).is_err());
+    }
+
+    #[test]
+    fn import_records_parser_supports_nested_and_flat_exports() {
+        let nested: serde_json::Value =
+            serde_json::from_str(r#"{"records":{"2024-01-01":{"a":2,"b":3}}}"#).unwrap();
+        let map = parse_import_records(&nested).unwrap();
+        assert_eq!(map["2024-01-01"]["a"], 2);
+        assert_eq!(map["2024-01-01"]["b"], 3);
+
+        let flat: serde_json::Value = serde_json::from_str(
+            r#"{"records":[{"date":"2024-01-02","key":"a","count":4}]}"#,
+        )
+        .unwrap();
+        let map = parse_import_records(&flat).unwrap();
+        assert_eq!(map["2024-01-02"]["a"], 4);
+
+        let bad_date: serde_json::Value =
+            serde_json::from_str(r#"{"records":{"2024-1-1":{"a":1}}}"#).unwrap();
+        assert!(parse_import_records(&bad_date).is_err());
+        let missing_records = serde_json::json!({});
+        assert!(parse_import_records(&missing_records).is_err());
     }
 }
 
@@ -1985,14 +2275,105 @@ mod integration_tests {
             s.len()
         });
 
-        // A fresh device importing the merged export lands its own snapshot
-        // (a:12, c:2). get_stats_for_day aggregates ACROSS devices by
-        // design, so the day total is now a: 7+5+12 = 24, c: 2+2 = 4 -- the
-        // delta over the pre-import total (12 / 2) proves the import landed.
-        let mut backend_c = MongoBackend::new(&cfg(&db_name, Some("dev-c"), Some("test-passphrase")), None);
-        backend_c.import_from_json(&nested, ImportMode::Overwrite).unwrap();
+        // Local-device reads isolate each device's own snapshot: this is the
+        // base a full-day flush writes back, so it must never include the
+        // other device's counts (otherwise B's next save bakes A's 7 into B's
+        // doc and the aggregate inflates to 19).
+        let local_a = DatabaseBackend::get_local_stats_for_day(&backend_a, "2026-12-03").unwrap();
+        assert_eq!(local_a.get("a"), Some(&7));
+        assert_eq!(local_a.get("c"), None);
+        let local_b = DatabaseBackend::get_local_stats_for_day(&backend_b, "2026-12-03").unwrap();
+        assert_eq!(local_b.get("a"), Some(&5));
+        assert_eq!(local_b.get("c"), Some(&2));
+
+        // B's next full-day save (base = its own snapshot) and a simulated
+        // restart must not change the aggregate: 7 + 5 stays 12.
+        backend_b.upsert_day_stats("2026-12-03", &local_b).unwrap();
+        let reread = DatabaseBackend::get_stats_for_day(&backend_a, "2026-12-03").unwrap();
+        assert_eq!(reread.get("a"), Some(&12));
+        assert_eq!(reread.get("c"), Some(&2));
+        let backend_b_restarted =
+            MongoBackend::new(&cfg(&db_name, Some("dev-b"), Some("test-passphrase")), None);
+        assert_eq!(
+            DatabaseBackend::get_local_stats_for_day(&backend_b_restarted, "2026-12-03")
+                .unwrap()
+                .get("a"),
+            Some(&5)
+        );
+
+        // Per-app totals follow the same local/aggregate split.
+        backend_a
+            .upsert_daily_app_stats(
+                "2026-12-03",
+                &HashMap::from([("code.exe".to_string(), (7u64, 1u64))]),
+            )
+            .unwrap();
+        backend_b
+            .upsert_daily_app_stats(
+                "2026-12-03",
+                &HashMap::from([
+                    ("code.exe".to_string(), (5u64, 2u64)),
+                    ("browser.exe".to_string(), (1u64, 0u64)),
+                ]),
+            )
+            .unwrap();
+        let local_apps_b =
+            DatabaseBackend::get_local_daily_app_stats(&backend_b, "2026-12-03").unwrap();
+        assert_eq!(local_apps_b.get("code.exe"), Some(&(5, 2)));
+        assert_eq!(local_apps_b.get("browser.exe"), Some(&(1, 0)));
+        let all_apps =
+            DatabaseBackend::get_daily_app_stats_range(&backend_a, "2026-12-03", "2026-12-03")
+                .unwrap();
+        assert_eq!(all_apps.get("code.exe"), Some(&(12, 3)));
+        assert_eq!(all_apps.get("browser.exe"), Some(&(1, 0)));
+
+        // Overwrite import replaces the LOGICAL day in an existing collection:
+        // aggregate stays 12 / 2 (not 7+5+12 = 24), and retrying is idempotent.
+        let mut backend_c =
+            MongoBackend::new(&cfg(&db_name, Some("dev-c"), Some("test-passphrase")), None);
+        backend_c
+            .import_from_json(&nested, ImportMode::Overwrite)
+            .unwrap();
         let reread = DatabaseBackend::get_stats_for_day(&backend_c, "2026-12-03").unwrap();
-        assert_eq!(reread.get("a"), Some(&24));
-        assert_eq!(reread.get("c"), Some(&4));
+        assert_eq!(reread.get("a"), Some(&12));
+        assert_eq!(reread.get("c"), Some(&2));
+        backend_c
+            .import_from_json(&nested, ImportMode::Overwrite)
+            .unwrap();
+        let reread = DatabaseBackend::get_stats_for_day(&backend_c, "2026-12-03").unwrap();
+        assert_eq!(reread.get("a"), Some(&12));
+        assert_eq!(reread.get("c"), Some(&2));
+
+        // Overwrite app stats replaces the logical day too.
+        backend_c
+            .import_daily_app_stats("2026-12-03", &all_apps, ImportMode::Overwrite)
+            .unwrap();
+        let all_apps =
+            DatabaseBackend::get_daily_app_stats_range(&backend_a, "2026-12-03", "2026-12-03")
+                .unwrap();
+        assert_eq!(all_apps.get("code.exe"), Some(&(12, 3)));
+        assert_eq!(all_apps.get("browser.exe"), Some(&(1, 0)));
+
+        // Importing the same export into a fresh collection yields the same
+        // aggregate day for both nested and flat formats.
+        let fresh_db = format!("{db_name}_fresh");
+        let mut fresh =
+            MongoBackend::new(&cfg(&fresh_db, Some("dev-fresh"), Some("test-passphrase")), None);
+        fresh
+            .import_from_json(&nested, ImportMode::Overwrite)
+            .unwrap();
+        let fresh_read = DatabaseBackend::get_stats_for_day(&fresh, "2026-12-03").unwrap();
+        assert_eq!(fresh_read.get("a"), Some(&12));
+        assert_eq!(fresh_read.get("c"), Some(&2));
+
+        let flat_db = format!("{db_name}_flat");
+        let mut flat_backend =
+            MongoBackend::new(&cfg(&flat_db, Some("dev-flat"), Some("test-passphrase")), None);
+        flat_backend
+            .import_from_json(&flat, ImportMode::Overwrite)
+            .unwrap();
+        let flat_read = DatabaseBackend::get_stats_for_day(&flat_backend, "2026-12-03").unwrap();
+        assert_eq!(flat_read.get("a"), Some(&12));
+        assert_eq!(flat_read.get("c"), Some(&2));
     }
 }
