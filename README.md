@@ -51,9 +51,9 @@ npm run dist                  # 生产桌面程序与 Windows NSIS 安装包
 
 输出：target/release/flowdesk-desktop.exe 与 target/release/bundle/nsis/。
 
-WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免程序与默认 `%LOCALAPPDATA%` 位于不同磁盘时 WebView2 创建窗口失败（`0x800700AA` / `0x8000FFFF`）。如需改到与 exe 同盘的其它位置，启动前设置环境变量 `FLOWDESK_WEBVIEW_DATA_DIR=<目录>`（兼容旧变量 `INPUT_WEBVIEW_DATA_DIR` 与 `KEYMOUSE_WEBVIEW_DATA_DIR`，请将 `<目录>` 替换为目标路径）；launcher 和托盘菜单启动的应用也会继承该变量。
+WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免程序与默认 `%LOCALAPPDATA%` 位于不同磁盘时 WebView2 创建窗口失败（`0x800700AA` / `0x8000FFFF`）。如需改到与 exe 同盘的其它位置，启动前设置环境变量 `FLOWDESK_WEBVIEW_DATA_DIR=<目录>`（兼容旧变量 `INPUT_WEBVIEW_DATA_DIR` 与 `KEYMOUSE_WEBVIEW_DATA_DIR`，请将 `<目录>` 替换为目标路径），空值会被忽略，相对路径按 exe 所在目录解析；launcher 和托盘菜单启动的应用也会继承该变量。`--smoke-test`、`--interaction-test` 与 `--resource-test` 等验证模式始终使用临时目录中的独立 WebView profile，并忽略上述环境变量。
 
-可复测托盘资源占用（使用独立临时数据库，测试结束后自动退出）：
+可复测托盘资源占用（使用独立临时数据库，测试结束后自动退出）。验证模式强制使用默认配置和临时目录中的 config/db/log 根，不读取用户 config.json、工作目录数据库或 `FLOWDESK_`/`INPUT_`/`KEYMOUSE_` 环境变量覆盖；配套脚本也会清理这些环境变量：
 
 ```powershell
 .\scripts\measure-desktop.ps1              # 采集开启、直接托盘启动
@@ -95,7 +95,7 @@ WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免�
 
 ### 本地数据与兼容
 
-便携式存储：`config.json` 与日志保存在 exe 同级目录；monitor.sqlite、activity.sqlite、fallback.sqlite 等数据库统一保存在 exe 同级的 `db` 子目录。首次运行会把旧版 `%APPDATA%/dev.input.desktop` 里的数据库复制（不删除）到 `db` 目录；识别程序目录/工作目录的旧 config.json 时，相对数据库路径也会解析到 `db` 目录；已有裸 monitor.sqlite 也会继续使用，不会默默切到空库。可在设置页看到实际目录。
+便携式存储：`config.json` 与日志保存在 exe 同级目录；monitor.sqlite、activity.sqlite、fallback.sqlite 等数据库统一保存在 exe 同级的 `db` 子目录。首次运行会把旧版 `%APPDATA%/dev.input.desktop` 里的数据库复制（不删除）到 `db` 目录；桌面端缺少 `config.json` 时会继续使用工作目录中已有的裸 `monitor.sqlite`，不会默默切到空库。新生成的 `config.json` 将数据库路径保存为相对路径并相对 `db` 目录解析，移动便携目录后仍指向新目录；配置中试图用 `..` 逃出 `db` 目录的相对路径会在启动时被拒绝。兼容 API 服务从工作目录读取 `config.json`。可在设置页看到实际目录。
 
 原有 MongoDB / 加密 / fallback 配置继续可用。**新增 activity.sqlite 仅本机保存，暂不参与 MongoDB 同步**；键鼠统计 JSON 备份包含日统计、活动明细与前台时长。导入只替换文件中包含的日期/分钟-应用记录，不清空其他历史；重复恢复同一文件不累加计数。恢复前需要明确确认，并建议先备份。
 
@@ -188,8 +188,8 @@ cargo run -p flowdesk --bin flowdesk-service
 | `replicaSet`               | string (nullable)       | `null`          | Replica set name                         |
 | `appName`                  | string (nullable)       | `null`          | Application name                         |
 | `hosts`                    | string array (nullable) | `null`          | Host list, e.g. `["host:27017"]`         |
-| `connectTimeoutMs`         | number                  | `15000`         | Connection timeout                       |
-| `serverSelectionTimeoutMs` | number                  | `30000`         | Server selection timeout                 |
+| `connectTimeoutMs`         | number                  | `3000`          | Connection timeout                       |
+| `serverSelectionTimeoutMs` | number                  | `5000`          | Server selection timeout                 |
 | `collection`               | string                  | `"daily_stats"` | Collection name                          |
 
 ### Other top-level fields

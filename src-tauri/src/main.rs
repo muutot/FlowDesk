@@ -7,7 +7,7 @@ mod toast_identity;
 mod ui_events;
 use desktop_actions::{dispatch, DesktopAction, DesktopActions};
 use flowdesk::meeting::{MeetingInput, MeetingItem, MeetingStore};
-use flowdesk::runtime::Runtime;
+use flowdesk::runtime::{Runtime, RuntimeMode};
 use flowdesk::todo::{
     TodoDoneResult, TodoImportPreview, TodoInput, TodoItem, TodoPatch, TodoStore,
 };
@@ -25,33 +25,57 @@ use tauri::utils::config::{AppDirectoriesOverride, AppDirectoryOverrides};
 /// appears to flash-exit with no log. Place the profile next to the executable
 /// so exe and profile are always on the same drive, and allow the user to
 /// relocate it with FLOWDESK_WEBVIEW_DATA_DIR (older INPUT_/KEYMOUSE_ names
-/// remain accepted).
-fn webview_data_dir() -> std::path::PathBuf {
-    for name in [
-        "FLOWDESK_WEBVIEW_DATA_DIR",
-        "INPUT_WEBVIEW_DATA_DIR",
-        "KEYMOUSE_WEBVIEW_DATA_DIR",
-    ] {
-        if let Some(dir) = std::env::var_os(name) {
-            return std::path::PathBuf::from(dir);
-        }
+/// remain accepted). Empty overrides are ignored and relative overrides are
+/// resolved against the executable directory.
+fn configured_webview_override(
+    raw: Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let raw = raw?;
+    if raw.to_string_lossy().trim().is_empty() {
+        return None;
     }
-    // Tauri's own binary lives next to (or one level above) the executable.
+    Some(std::path::PathBuf::from(raw))
+}
+
+fn resolve_webview_data_dir(
+    exe_dir: &std::path::Path,
+    configured: Option<std::path::PathBuf>,
+) -> std::path::PathBuf {
+    match configured {
+        Some(dir) if dir.is_absolute() => dir,
+        Some(dir) => exe_dir.join(dir),
+        None => exe_dir.join("webview-data"),
+    }
+}
+
+fn webview_data_dir() -> std::path::PathBuf {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(|p| p.to_path_buf()))
         .unwrap_or_else(std::env::temp_dir);
-    exe_dir.join("webview-data")
+    let configured = [
+        "FLOWDESK_WEBVIEW_DATA_DIR",
+        "INPUT_WEBVIEW_DATA_DIR",
+        "KEYMOUSE_WEBVIEW_DATA_DIR",
+    ]
+    .into_iter()
+    .find_map(|name| configured_webview_override(std::env::var_os(name)));
+    resolve_webview_data_dir(&exe_dir, configured)
 }
 
 /// Release builds hide the console, so a panic would otherwise be invisible.
 /// Mirror the panic message next to the app's other data for diagnosis.
-fn install_panic_logger() {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-        .unwrap_or_else(std::env::temp_dir);
-    let path = exe_dir.join("db").join("crash.log");
+/// Isolated verification roots keep crash.log inside their temp directory.
+fn install_panic_logger(isolated_root: Option<&std::path::Path>) {
+    let db_dir = match isolated_root {
+        Some(root) => root.join("db"),
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+            .unwrap_or_else(std::env::temp_dir)
+            .join("db"),
+    };
+    let path = db_dir.join("crash.log");
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         use std::io::Write;
@@ -999,27 +1023,29 @@ fn main() {
         .build()
         .expect("Cannot start async runtime");
     tauri::async_runtime::set(async_runtime.handle().clone());
-    install_panic_logger();
     // Manual interaction verification gets an isolated DB and no global input hooks.
     let interactive = std::env::args().any(|a| a == "--interaction-test");
     let resource_test = std::env::args().any(|a| a == "--resource-test");
     let tray_only = resource_test || std::env::args().any(|a| a == "--tray");
     let smoke = interactive || std::env::args().any(|a| a == "--smoke-test");
+    // Smoke/resource verification always runs under an isolated temp root and
+    // ignores user config, cwd databases and WebView profile env overrides.
+    let isolated_root = (smoke || resource_test)
+        .then(|| std::env::temp_dir().join(format!("flowdesk-smoke-{}", std::process::id())));
+    install_panic_logger(isolated_root.as_deref());
+    let runtime_mode = if isolated_root.is_some() {
+        RuntimeMode::TestIsolated
+    } else {
+        RuntimeMode::DesktopPortable
+    };
     let exiting = Arc::new(AtomicU8::new(0));
     let mut context = tauri::generate_context!();
 
     // Keep WebView2's profile out of the default local-data location, which can
     // become locked/corrupted and make the window fail to create (0x800700AA).
-    let webview_dir = if smoke
-        && std::env::var_os("FLOWDESK_WEBVIEW_DATA_DIR").is_none()
-        && std::env::var_os("INPUT_WEBVIEW_DATA_DIR").is_none()
-        && std::env::var_os("KEYMOUSE_WEBVIEW_DATA_DIR").is_none()
-    {
-        std::env::temp_dir()
-            .join(format!("flowdesk-smoke-{}", std::process::id()))
-            .join("webview")
-    } else {
-        webview_data_dir()
+    let webview_dir = match &isolated_root {
+        Some(root) => root.join("webview"),
+        None => webview_data_dir(),
     };
     let _ = std::fs::create_dir_all(&webview_dir);
     context.config_mut().app.app_directories_override =
@@ -1108,16 +1134,20 @@ fn main() {
         .setup(move |app| {
             // Portable layout: config.json and logs live beside the
             // executable, databases live in the sibling `db` directory.
-            let dir = if smoke || resource_test {
-                std::env::temp_dir().join(format!("flowdesk-smoke-{}", std::process::id()))
-            } else {
-                std::env::current_exe()
+            // Verification modes use an isolated temp root and default config.
+            let dir = match &isolated_root {
+                Some(root) => root.clone(),
+                None => std::env::current_exe()
                     .ok()
                     .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-                    .ok_or("无法定位可执行文件目录")?
+                    .ok_or("无法定位可执行文件目录")?,
             };
-            let rt = tauri::async_runtime::block_on(Runtime::start_with_listener(dir, !smoke))
-                .map_err(std::io::Error::other)?;
+            let rt = tauri::async_runtime::block_on(Runtime::start_with_mode(
+                dir,
+                runtime_mode,
+                !smoke,
+            ))
+            .map_err(std::io::Error::other)?;
             if smoke {
                 let mut d = rt.data.write();
                 for _ in 0..7 {
@@ -1365,5 +1395,36 @@ mod panel_placement_tests {
     fn explicit_remember_false_is_kept() {
         let restored = PanelPlacement::from_value(&serde_json::json!({ "remember": false }));
         assert!(!restored.remember);
+    }
+
+    #[test]
+    fn webview_override_ignores_empty_values_and_resolves_relative_to_exe() {
+        use std::ffi::OsString;
+        assert_eq!(configured_webview_override(None), None);
+        assert_eq!(configured_webview_override(Some(OsString::from(""))), None);
+        assert_eq!(
+            configured_webview_override(Some(OsString::from("   "))),
+            None
+        );
+        let exe = std::path::Path::new("C:/portable/flowdesk");
+        assert_eq!(
+            resolve_webview_data_dir(exe, None),
+            exe.join("webview-data")
+        );
+        assert_eq!(
+            resolve_webview_data_dir(
+                exe,
+                configured_webview_override(Some(OsString::from("profile")))
+            ),
+            exe.join("profile")
+        );
+        let absolute = std::env::temp_dir().join("flowdesk-webview-test");
+        assert_eq!(
+            resolve_webview_data_dir(
+                exe,
+                configured_webview_override(Some(absolute.clone().into_os_string()))
+            ),
+            absolute
+        );
     }
 }

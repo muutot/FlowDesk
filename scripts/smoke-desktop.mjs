@@ -8,9 +8,15 @@ const exe = path.resolve(
 );
 const tempDir = path.resolve("build/smoke-tmp");
 await mkdir(tempDir, { recursive: true });
+// Verification must never inherit real config/data/profile overrides.
+const isolatedEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([key]) => !/^(FLOWDESK|INPUT|KEYMOUSE)_/i.test(key),
+  ),
+);
 const child = spawn(exe, ["--smoke-test"], {
   windowsHide: true,
-  env: { ...process.env, TEMP: tempDir, TMP: tempDir },
+  env: { ...isolatedEnv, TEMP: tempDir, TMP: tempDir },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let output = "";

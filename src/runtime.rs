@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         Arc,
@@ -76,6 +76,23 @@ struct ArchiveStatus {
     error: Option<String>,
 }
 
+/// How a [`Runtime`] chooses its configuration and data roots.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuntimeMode {
+    /// Installed/portable desktop app: config and logs live beside the
+    /// executable, databases live in the sibling `db` directory, and the old
+    /// per-user databases / bare working-directory database are migrated or
+    /// adopted once.
+    DesktopPortable,
+    /// Optional localhost API service rooted at its working directory: reads
+    /// `config.json` there when present, but never inherits desktop fallbacks.
+    CompatService,
+    /// Smoke/resource verification: always uses defaults under an isolated
+    /// temp root and never reads user config, working-directory databases or
+    /// environment overrides.
+    TestIsolated,
+}
+
 pub struct Runtime {
     operation: Mutex<()>,
     pub change_tx: watch::Sender<()>,
@@ -112,53 +129,33 @@ pub struct Runtime {
 }
 impl Runtime {
     pub async fn start(data_dir: PathBuf) -> Result<Arc<Self>, String> {
-        Self::start_with_listener(data_dir, true).await
+        Self::start_with_mode(data_dir, RuntimeMode::CompatService, true).await
     }
+    /// Backwards-compatible wrapper for the original portable-desktop entry
+    /// point. Verification callers must use [`Runtime::start_with_mode`] with
+    /// [`RuntimeMode::TestIsolated`].
     pub async fn start_with_listener(
         data_dir: PathBuf,
+        capture: bool,
+    ) -> Result<Arc<Self>, String> {
+        Self::start_with_mode(data_dir, RuntimeMode::DesktopPortable, capture).await
+    }
+    pub async fn start_with_mode(
+        data_dir: PathBuf,
+        mode: RuntimeMode,
         capture: bool,
     ) -> Result<Arc<Self>, String> {
         crate::security::current_integrity()?.require_desktop_access()?;
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let dir = data_dir.clone();
-        // config.json and logs live beside the executable; every database
-        // (monitor.sqlite, activity.sqlite, fallback.sqlite) lives in the
-        // dedicated sibling `db` directory.
-        let db_dir = dir.join("db");
-        // Logs always land in the sibling `logs` directory regardless of the
-        // configured relative filename, keeping the exe directory clean.
-        let log_dir = dir.join("logs");
         let (config, db, data, activity, foreground_store_path) =
             tokio::task::spawn_blocking(move || {
-                std::fs::create_dir_all(&db_dir).map_err(|e| e.to_string())?;
-                std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
-                // Only the desktop layout (data dir == exe dir) inherits data from
-                // the old per-user app-data directory. Smoke tests and the
-                // compatibility service must never pull in the desktop database.
-                let desktop_layout = std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(Path::to_path_buf))
-                    .as_deref()
-                    == Some(dir.as_path());
-                if capture && desktop_layout {
+                let (config, db_dir, _log_dir) = prepare_runtime_config(&dir, mode)?;
+                // Only portable desktop installs copy the old per-user
+                // databases. Compatibility and test modes must never pull in
+                // the desktop database.
+                if capture && mode == RuntimeMode::DesktopPortable {
                     migrate_legacy_databases(&db_dir);
-                }
-                let mut config = if capture {
-                    load_config(&dir, &db_dir)?
-                } else {
-                    Config::default()
-                };
-                resolve_path(&mut config.database.sqlite.path, &db_dir);
-                if let Some(f) = &mut config.database.mongodb.fallback {
-                    resolve_path(&mut f.path, &db_dir);
-                }
-                // A relative log file is placed under the sibling `logs`
-                // directory; an absolute path from config keeps its location.
-                if Path::new(&config.log.file).is_relative() {
-                    config.log.file = log_dir.join(&config.log.file).to_string_lossy().to_string();
-                }
-                if let Some(p) = Path::new(&config.log.file).parent() {
-                    std::fs::create_dir_all(p).map_err(|e| e.to_string())?;
                 }
                 crate::log::init_logger(&config.log);
                 // Fail closed before any backend can silently degrade a
@@ -1186,10 +1183,56 @@ async fn save_loop(
     }
 }
 
-fn resolve_path(file: &mut String, dir: &Path) {
-    if file != ":memory:" && Path::new(file).is_relative() {
-        *file = dir.join(&*file).to_string_lossy().to_string();
+/// Normalize a relative database path and reject anything that could escape
+/// its designated `db` directory. Absolute paths and `:memory:` are returned as
+/// `None` because they are explicit operator choices rather than portable
+/// relative paths.
+fn relative_db_path(file: &str) -> Result<Option<PathBuf>, String> {
+    if file == ":memory:" {
+        return Ok(None);
     }
+    let path = Path::new(file);
+    if path.as_os_str().is_empty() {
+        return Err("数据库路径不能为空".into());
+    }
+    if path.is_absolute() {
+        return Ok(None);
+    }
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => normalized.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(format!("数据库相对路径不能逃出 db 目录: {file}"));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("数据库路径无效: {file}"));
+            }
+        }
+    }
+    if normalized.as_os_str().is_empty() {
+        return Err(format!("数据库路径无效: {file}"));
+    }
+    Ok(Some(normalized))
+}
+
+/// Resolve a configured database path against the portable `db` directory.
+/// Relative paths are validated so `..` cannot escape it; absolute paths are
+/// kept untouched for backwards compatibility with explicit operator configs.
+fn resolve_db_path(file: &mut String, dir: &Path) -> Result<(), String> {
+    if let Some(relative) = relative_db_path(file)? {
+        *file = dir.join(relative).to_string_lossy().to_string();
+    }
+    Ok(())
+}
+
+fn validate_config_db_paths(cfg: &Config) -> Result<(), String> {
+    relative_db_path(&cfg.database.sqlite.path)?;
+    if let Some(fallback) = &cfg.database.mongodb.fallback {
+        relative_db_path(&fallback.path)?;
+    }
+    Ok(())
 }
 
 /// Copy, never move, the old per-user app-data databases into the portable
@@ -1235,45 +1278,55 @@ fn migrate_legacy_databases(db_dir: &Path) {
     }
 }
 
-fn load_config(dir: &Path, db_dir: &Path) -> Result<Config, String> {
+fn load_config(dir: &Path, mode: RuntimeMode) -> Result<Config, String> {
+    match mode {
+        RuntimeMode::TestIsolated => Ok(Config::default()),
+        RuntimeMode::DesktopPortable => {
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf));
+            let cwd = std::env::current_dir().ok();
+            load_config_with(dir, exe_dir.as_deref(), cwd.as_deref())
+        }
+        RuntimeMode::CompatService => load_config_with(dir, None, None),
+    }
+}
+
+/// Load (or create) `dir/config.json`. Relative database paths are persisted
+/// as relative strings so moving a portable directory keeps pointing at the
+/// moved `db` folder; they are resolved and containment-checked by
+/// [`prepare_runtime_config`]. Legacy executable/cwd fallbacks are only used
+/// when explicit paths are supplied for the portable desktop mode.
+fn load_config_with(
+    dir: &Path,
+    exe_dir: Option<&Path>,
+    cwd: Option<&Path>,
+) -> Result<Config, String> {
     let target = dir.join("config.json");
     if !target.exists() {
         // Config lives beside the executable; the database directory never
         // holds a config. Only inherit from an old config found next to the
         // executable itself, so launching from an unrelated folder cannot
         // silently bind this app to that folder's database.
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf));
-        let old = exe_dir
-            .as_deref()
-            .filter(|p| *p != dir && p.join("config.json").exists());
-        let mut cfg = if let Some(ref old) = old {
-            let mut cfg: Config = serde_json::from_str(
+        let old = exe_dir.filter(|p| *p != dir && p.join("config.json").exists());
+        let mut cfg = if let Some(old) = old {
+            let cfg: Config = serde_json::from_str(
                 &std::fs::read_to_string(old.join("config.json")).map_err(|e| e.to_string())?,
             )
             .map_err(|e| e.to_string())?;
-            resolve_path(&mut cfg.database.sqlite.path, old);
-            if let Some(f) = &mut cfg.database.mongodb.fallback {
-                resolve_path(&mut f.path, old);
-            }
             cfg
         } else {
             Config::default()
         };
         // Existing bare monitor.sqlite without config: keep its absolute path.
         if old.is_none() {
-            if let Ok(cwd) = std::env::current_dir() {
+            if let Some(cwd) = cwd {
                 if cwd.join("monitor.sqlite").exists() {
                     cfg.database.sqlite.path = cwd.join("monitor.sqlite").to_string_lossy().into();
                 }
             }
         }
-        // Relative database paths belong in the sibling `db` directory.
-        resolve_path(&mut cfg.database.sqlite.path, db_dir);
-        if let Some(f) = &mut cfg.database.mongodb.fallback {
-            resolve_path(&mut f.path, db_dir);
-        }
+        validate_config_db_paths(&cfg)?;
         std::fs::write(
             &target,
             serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?,
@@ -1294,7 +1347,35 @@ fn load_config(dir: &Path, db_dir: &Path) -> Result<Config, String> {
             return Err("config.json 无效: sync_mode 只支持 immediate 或 tick".into());
         }
     }
+    validate_config_db_paths(&cfg)?;
     Ok(cfg)
+}
+
+/// Prepare the effective config and its isolated data directories for `dir`.
+/// All relative databases resolve under `dir/db` and relative logs under
+/// `dir/logs`; `TestIsolated` never reads or writes a user config file.
+fn prepare_runtime_config(
+    dir: &Path,
+    mode: RuntimeMode,
+) -> Result<(Config, PathBuf, PathBuf), String> {
+    let db_dir = dir.join("db");
+    let log_dir = dir.join("logs");
+    std::fs::create_dir_all(&db_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+    let mut config = load_config(dir, mode)?;
+    resolve_db_path(&mut config.database.sqlite.path, &db_dir)?;
+    if let Some(fallback) = &mut config.database.mongodb.fallback {
+        resolve_db_path(&mut fallback.path, &db_dir)?;
+    }
+    // A relative log file is placed under the sibling `logs` directory; an
+    // absolute path from config keeps its location.
+    if Path::new(&config.log.file).is_relative() {
+        config.log.file = log_dir.join(&config.log.file).to_string_lossy().to_string();
+    }
+    if let Some(parent) = Path::new(&config.log.file).parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    Ok((config, db_dir, log_dir))
 }
 #[cfg(test)]
 mod tests {
@@ -2034,5 +2115,169 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("sqlite-wal"));
         let _ = std::fs::remove_file(path.with_extension("sqlite-shm"));
+    }
+
+    fn config_test_dir(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "flowdesk-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn portable_config_persists_relative_db_paths_and_follows_moved_directory() {
+        let root = config_test_dir("portable-config");
+        let portable = root.join("portable");
+        std::fs::create_dir_all(&portable).unwrap();
+
+        let cfg = load_config_with(&portable, None, None).unwrap();
+        assert_eq!(cfg.database.sqlite.path, "monitor.sqlite");
+        let written: Value = serde_json::from_str(
+            &std::fs::read_to_string(portable.join("config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(written["database"]["sqlite"]["path"], "monitor.sqlite");
+
+        let (prepared, db_dir, log_dir) =
+            prepare_runtime_config(&portable, RuntimeMode::DesktopPortable).unwrap();
+        assert_eq!(db_dir, portable.join("db"));
+        assert_eq!(
+            PathBuf::from(&prepared.database.sqlite.path),
+            db_dir.join("monitor.sqlite")
+        );
+        assert!(Path::new(&prepared.log.file).starts_with(log_dir));
+
+        let moved = root.join("moved");
+        std::fs::rename(&portable, &moved).unwrap();
+        let (moved_cfg, moved_db, _) =
+            prepare_runtime_config(&moved, RuntimeMode::DesktopPortable).unwrap();
+        assert_eq!(moved_db, moved.join("db"));
+        assert_eq!(
+            PathBuf::from(&moved_cfg.database.sqlite.path),
+            moved_db.join("monitor.sqlite")
+        );
+        assert!(!PathBuf::from(&moved_cfg.database.sqlite.path).starts_with(&portable));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn config_rejects_relative_db_paths_escaping_db_directory() {
+        let dir = config_test_dir("escape-config");
+        let mut cfg = Config::default();
+        cfg.database.sqlite.path = "../outside.sqlite".into();
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+        let err = load_config_with(&dir, None, None).unwrap_err();
+        assert!(err.contains("逃出"), "{err}");
+
+        let mut cfg = Config::default();
+        cfg.database.mongodb.fallback = Some(crate::config::FallbackConfig {
+            path: "nested/../../outside.sqlite".into(),
+            ..Default::default()
+        });
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+        let err = load_config_with(&dir, None, None).unwrap_err();
+        assert!(err.contains("逃出"), "{err}");
+
+        let db_dir = dir.join("db");
+        let mut path = "sub/../../outside.sqlite".to_string();
+        assert!(resolve_db_path(&mut path, &db_dir).is_err());
+        let mut path = String::new();
+        assert!(resolve_db_path(&mut path, &db_dir).is_err());
+        let mut path = ":memory:".to_string();
+        resolve_db_path(&mut path, &db_dir).unwrap();
+        assert_eq!(path, ":memory:");
+        let absolute = dir.join("explicit.sqlite").to_string_lossy().to_string();
+        let mut path = absolute.clone();
+        resolve_db_path(&mut path, &db_dir).unwrap();
+        assert_eq!(path, absolute);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn isolated_mode_ignores_existing_user_config_and_uses_temp_roots() {
+        let dir = config_test_dir("isolated-config");
+        let sentinel = dir.join("sentinel.sqlite");
+        let mut user_cfg = Config::default();
+        user_cfg.database.sqlite.path = sentinel.to_string_lossy().to_string();
+        let existing = serde_json::to_string_pretty(&user_cfg).unwrap();
+        std::fs::write(dir.join("config.json"), &existing).unwrap();
+        let bare_db = dir.join("monitor.sqlite");
+        std::fs::write(&bare_db, b"sentinel").unwrap();
+
+        let (cfg, db_dir, log_dir) =
+            prepare_runtime_config(&dir, RuntimeMode::TestIsolated).unwrap();
+        assert_eq!(db_dir, dir.join("db"));
+        assert_eq!(log_dir, dir.join("logs"));
+        assert_eq!(
+            PathBuf::from(&cfg.database.sqlite.path),
+            db_dir.join("monitor.sqlite")
+        );
+        assert!(Path::new(&cfg.log.file).starts_with(&log_dir));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config.json")).unwrap(),
+            existing
+        );
+        assert!(!sentinel.exists());
+        assert_eq!(std::fs::read(&bare_db).unwrap(), b"sentinel");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_config_and_bare_database_fallbacks_require_explicit_desktop_paths() {
+        let root = config_test_dir("legacy-config");
+        let exe = root.join("old-exe");
+        let data = root.join("portable");
+        let cwd = root.join("launch");
+        let empty_exe = root.join("empty-exe");
+        for dir in [&exe, &data, &cwd, &empty_exe] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let mut legacy_cfg = Config::default();
+        legacy_cfg.database.sqlite.path = "legacy.sqlite".into();
+        std::fs::write(
+            exe.join("config.json"),
+            serde_json::to_string_pretty(&legacy_cfg).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(cwd.join("monitor.sqlite"), b"bare").unwrap();
+
+        // Without explicit desktop fallbacks a new root gets default relative paths.
+        let plain = load_config_with(&data, None, None).unwrap();
+        assert_eq!(plain.database.sqlite.path, "monitor.sqlite");
+
+        // Removing the generated config and passing the exe dir adopts the old
+        // config while keeping its relative path portable.
+        std::fs::remove_file(data.join("config.json")).unwrap();
+        let inherited = load_config_with(&data, Some(&exe), None).unwrap();
+        assert_eq!(inherited.database.sqlite.path, "legacy.sqlite");
+
+        // A bare working-directory monitor.sqlite is only adopted when the cwd
+        // fallback is explicitly supplied (DesktopPortable).
+        let adopted_data = root.join("portable-adopted");
+        std::fs::create_dir_all(&adopted_data).unwrap();
+        let adopted = load_config_with(&adopted_data, Some(&empty_exe), Some(&cwd)).unwrap();
+        assert_eq!(
+            PathBuf::from(&adopted.database.sqlite.path),
+            cwd.join("monitor.sqlite")
+        );
+        let plain_data = root.join("portable-plain");
+        std::fs::create_dir_all(&plain_data).unwrap();
+        let plain = load_config_with(&plain_data, None, None).unwrap();
+        assert_eq!(plain.database.sqlite.path, "monitor.sqlite");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

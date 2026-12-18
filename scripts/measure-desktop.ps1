@@ -14,9 +14,13 @@ $oldTemp = $env:TEMP
 $oldTmp = $env:TMP
 $tempDir = Join-Path $build 'resource-tmp'
 New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+$savedTestEnv = @{}
+Get-ChildItem Env: | Where-Object { $_.Name -match '^(FLOWDESK|INPUT|KEYMOUSE)_' } | ForEach-Object {
+    $savedTestEnv[$_.Name] = $_.Value
+    Remove-Item -LiteralPath "Env:$($_.Name)"
+}
 $env:TEMP = $tempDir
 $env:TMP = $tempDir
-$oldResource = $env:FLOWDESK_RESOURCE_TEST
 if ($AfterUi) { $env:FLOWDESK_RESOURCE_TEST = '1' }
 $argument = if ($AfterUi) { '--smoke-test' } else { '--resource-test' }
 $process = Start-Process -FilePath $exePath -ArgumentList $argument -WorkingDirectory $root -WindowStyle Hidden -PassThru -RedirectStandardError $stderr -RedirectStandardOutput $stdout
@@ -81,8 +85,13 @@ try {
     $result | ConvertTo-Json -Depth 6
     Write-Output "Evidence: $path"
 } finally {
-    $env:FLOWDESK_RESOURCE_TEST = $oldResource
+    Get-ChildItem Env: | Where-Object { $_.Name -match '^(FLOWDESK|INPUT|KEYMOUSE)_' } | ForEach-Object {
+        Remove-Item -LiteralPath "Env:$($_.Name)"
+    }
+    foreach ($key in $savedTestEnv.Keys) {
+        Set-Item -LiteralPath "Env:$key" -Value $savedTestEnv[$key]
+    }
     $env:TEMP = $oldTemp
     $env:TMP = $oldTmp
-    if (-not $process.HasExited) { Stop-Process -InputObject $process }
+    if ($process -and -not $process.HasExited) { Stop-Process -InputObject $process }
 }
