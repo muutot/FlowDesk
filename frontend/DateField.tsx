@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { isValidDateKey } from "./lib";
+import { useEscapeDismiss } from "./escapeLayer";
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 
@@ -119,20 +120,19 @@ export function DateField({
       const t = e.target as Node;
       if (!boxRef.current?.contains(t) && !popRef.current?.contains(t)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     document.addEventListener("pointerdown", onDown);
-    document.addEventListener("keydown", onKey);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
       document.removeEventListener("pointerdown", onDown);
-      document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
   }, [open]);
+  useEscapeDismiss(open, () => {
+    setOpen(false);
+    trigRef.current?.focus();
+  });
 
   // Month grid: leading blanks pad to Monday, trailing days fill the last row.
   const first = new Date(view.y, view.m - 1, 1);

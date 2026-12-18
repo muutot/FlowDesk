@@ -53,8 +53,9 @@ describe("保存筛选接线", () => {
   it("弹窗焦点、Esc 与下拉菜单互不抢占", () => {
     expect(page).toContain("initialFocusRef={filterNameRef}");
     expect(page).toContain("if (previous?.isConnected) previous.focus();");
-    expect(page).toContain('document.querySelector(".app-sort-menu")');
-    expect(page).toContain('window.addEventListener("keydown", onKey, true)');
+    expect(page).toContain("if (event.key !== \"Escape\" || event.defaultPrevented)");
+    expect(page).toContain('window.addEventListener("keydown", onKey)');
+    expect(page).not.toContain('window.addEventListener("keydown", onKey, true)');
   });
 
   it("条件行对齐且选中态可见", () => {

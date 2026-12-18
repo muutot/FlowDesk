@@ -182,7 +182,7 @@ function MeetingEditor({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
       if (todoPickerOpen) {
         event.preventDefault();
         if (!busy) {
@@ -193,13 +193,7 @@ function MeetingEditor({
         }
         return;
       }
-      // Let an open date/time picker consume Escape first.
-      if (
-        document.querySelector(
-          ".dt-date-pop, .dt-time-pop, .dt-backdrop, .fg-datepicker",
-        )
-      )
-        return;
+      // Open date/time pickers consume Escape before it reaches the window.
       event.preventDefault();
       if (!busy) onClose();
     };

@@ -201,16 +201,14 @@ function TodoModal({
   }, [initialFocusRef]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      // Capture phase keeps the menu in the DOM while we check, so an open
-      // dropdown consumes Escape (its own document listener closes the menu)
-      // instead of closing the whole dialog on the same keypress.
-      if (document.querySelector(".app-sort-menu")) return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Open dropdowns/date pickers consume Escape on document and stop the
+      // event here; without a nested layer Escape closes this dialog.
       event.preventDefault();
       onClose();
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
   return createPortal(
     <div

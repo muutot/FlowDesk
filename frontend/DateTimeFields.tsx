@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { CalendarDays, Clock3 } from "lucide-react";
+import { useEscapeDismiss } from "./escapeLayer";
 
 const pad = (n: number, w = 2) => String(n).padStart(w, "0");
 const inRange = (raw: string, min: number, max: number, width: number) =>
@@ -126,14 +127,15 @@ export function DateTimeFields({
     });
   }, []);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(null); };
-    document.addEventListener("keydown", onKey);
     window.addEventListener("resize", place);
     return () => {
-      document.removeEventListener("keydown", onKey);
       window.removeEventListener("resize", place);
     };
   }, []);
+  useEscapeDismiss(open !== null, () => {
+    setOpen(null);
+    activeTrig()?.focus();
+  });
 
   // Local drafts keep partially typed segments visible. The parent only
   // receives values once the whole date/time passes validation in emit().

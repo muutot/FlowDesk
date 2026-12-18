@@ -62,6 +62,7 @@ import {
 } from "./lib";
 import type { AppInsight, SessionBucket } from "./lib";
 import { AppIcon } from "./AppIcon";
+import { useEscapeDismiss } from "./escapeLayer";
 /**
  * Theme-native dropdown. The native <select> popup is drawn by the OS and
  * ignores the app theme entirely; this keeps every visual layer in-app.
@@ -124,6 +125,10 @@ export function DropdownSelect<T extends string | number>({
   const visibleOptions = searchable
     ? filterDropdownOptions(options, query)
     : options;
+  useEscapeDismiss(open, () => {
+    setOpen(false);
+    triggerRef.current?.focus();
+  });
   const choose = (next: T) => {
     onChange(next);
     setOpen(false);
@@ -176,16 +181,11 @@ export function DropdownSelect<T extends string | number>({
       )
         setOpen(false);
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
     document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", onKeyDown);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };

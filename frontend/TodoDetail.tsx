@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { DateField } from "./DateField";
 import { DateTimeFields } from "./DateTimeFields";
+import { resolveDetailEscape } from "./escapeLayer";
 import { DropdownSelect } from "./components";
 import { PriorityPicker } from "./PriorityPicker";
 import * as service from "./service";
@@ -236,22 +237,45 @@ export default function TodoDetail({
   };
 
   // Keyboard shortcuts while the detail panel is open: Esc closes, Up/Down
-  // step through tasks. Skip when the focus is in a text field so typing is
-  // never hijacked. The handler is bound to the window because the panel is
+  // step through tasks. Escape is layered: inner popovers and inline editors
+  // consume it before it reaches this window handler, and here the meeting
+  // picker, active inline edits and text fields take precedence over closing
+  // the whole panel. The handler is bound to the window because the panel is
   // not focused automatically on open.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
-      const typing = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+      const typing =
+        !!el &&
+        (el.tagName === "INPUT" ||
+          el.tagName === "TEXTAREA" ||
+          el.tagName === "SELECT" ||
+          el.isContentEditable);
       if (e.key === "Escape") {
+        const action = resolveDetailEscape({
+          defaultPrevented: e.defaultPrevented,
+          meetingPickerOpen,
+          editingChildId,
+          editingProgressIndex,
+          typing,
+        });
+        if (action === "ignore") return;
         e.preventDefault();
-        if (meetingPickerOpen) {
+        if (action === "close-meeting-picker") {
           if (!busy) {
             setMeetingPickerOpen(false);
             setMeetingQuery("");
             setMeetingSelected([]);
             setMeetingPickerError("");
           }
+          return;
+        }
+        if (action === "cancel-child-edit") {
+          setEditingChildId(null);
+          return;
+        }
+        if (action === "cancel-progress-edit") {
+          setEditingProgressIndex(null);
           return;
         }
         onClose();
@@ -275,6 +299,8 @@ export default function TodoDetail({
     canNavigatePrev,
     canNavigateNext,
     meetingPickerOpen,
+    editingChildId,
+    editingProgressIndex,
     busy,
   ]);
 
@@ -704,7 +730,11 @@ export default function TodoDetail({
                 value={childEditDraft}
                 onChange={(e) => setChildEditDraft(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") setEditingChildId(null);
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setEditingChildId(null);
+                  }
                 }}
               />
               <button type="submit" aria-label="保存子项标题" disabled={busy}>
@@ -1152,6 +1182,8 @@ export default function TodoDetail({
                             e.preventDefault();
                             saveProgressEdit(index);
                           } else if (e.key === "Escape") {
+                            e.preventDefault();
+                            e.stopPropagation();
                             setEditingProgressIndex(null);
                           }
                         }}
