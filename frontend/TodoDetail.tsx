@@ -39,8 +39,8 @@ import {
   descendantStats,
   findTodoNode,
   formatTodoTime,
+  leadDraftFor,
   leadToSeconds,
-  leadUnitFor,
   type LeadUnit,
   type TodoNode,
   todayKeyOf,
@@ -102,17 +102,20 @@ export default function TodoDetail({
   initialTab?: "detail" | "subs" | "progress" | "meetings";
   onChanged: () => Promise<void>;
 }) {
-  const [draft, setDraft] = useState({
-    title: item.title,
-    notes: item.notes,
-    due_date: item.due_date ?? "",
-    due_time: item.due_time ?? "",
-    repeat_rule: item.repeat_rule ?? "",
-    duration_minutes: item.duration_minutes?.toString() ?? "",
-    lead: (() => { const p = leadUnitFor(item.reminder_lead_seconds ?? 0); return item.reminder_lead_seconds ? p.value : ""; })(),
-    lead_unit: leadUnitFor(item.reminder_lead_seconds ?? 0).unit as LeadUnit,
-    priority: item.priority,
-    tags: item.tags.join(", "),
+  const [draft, setDraft] = useState(() => {
+    const leadDraft = leadDraftFor(item.reminder_lead_seconds);
+    return {
+      title: item.title,
+      notes: item.notes,
+      due_date: item.due_date ?? "",
+      due_time: item.due_time ?? "",
+      repeat_rule: item.repeat_rule ?? "",
+      duration_minutes: item.duration_minutes?.toString() ?? "",
+      lead: leadDraft.lead,
+      lead_unit: leadDraft.lead_unit,
+      priority: item.priority,
+      tags: item.tags.join(", "),
+    };
   });
   const [progressDraft, setProgressDraft] = useState("");
   const [subDraft, setSubDraft] = useState("");
@@ -327,7 +330,7 @@ export default function TodoDetail({
     if (repeat !== item.repeat_rule) next.repeat_rule = repeat;
     const duration = draft.duration_minutes ? Number(draft.duration_minutes) : null;
     if (duration !== item.duration_minutes) next.duration_minutes = duration;
-    const lead = draft.lead ? leadToSeconds(draft.lead, draft.lead_unit) ?? 0 : null;
+    const lead = leadToSeconds(draft.lead, draft.lead_unit);
     if (lead !== item.reminder_lead_seconds) next.reminder_lead_seconds = lead;
     if (draft.priority !== item.priority) next.priority = draft.priority;
     const tags = parseTags(draft.tags);

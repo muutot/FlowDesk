@@ -383,6 +383,8 @@ describe("竞品深挖五项接线", () => {
     expect(types).toContain("duration_minutes: number | null");
     expect(types).toContain("reminder_lead_seconds: number | null");
     expect(detail).toContain("next.duration_minutes = duration");
+    expect(detail).toContain("leadDraftFor(item.reminder_lead_seconds)");
+    expect(detail).toContain("const lead = leadToSeconds(draft.lead, draft.lead_unit);");
     expect(detail).toContain("next.reminder_lead_seconds = lead");
   });
 

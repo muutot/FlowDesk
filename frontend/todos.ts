@@ -697,7 +697,7 @@ export function monthGrid(anchor: string): string[] {
   return cells;
 }
 
-/** Lead-time units for the detail editor; stored value is always minutes. */
+/** Lead-time units for the detail editor; stored value is always seconds. */
 export type LeadUnit = "second" | "minute" | "hour" | "day";
 export const LEAD_UNIT_SECONDS: Record<LeadUnit, number> = {
   second: 1,
@@ -717,6 +717,16 @@ export function leadUnitFor(seconds: number): {
   if (seconds > 0 && seconds % 60 === 0)
     return { value: String(seconds / 60), unit: "minute" };
   return { value: String(seconds), unit: "second" };
+}
+/** Three-state editor draft: null/undefined = follow global, 0 = at due time. */
+export function leadDraftFor(seconds: number | null | undefined): {
+  lead: string;
+  lead_unit: LeadUnit;
+} {
+  if (seconds === null || seconds === undefined)
+    return { lead: "", lead_unit: leadUnitFor(0).unit };
+  const { value, unit } = leadUnitFor(seconds);
+  return { lead: value, lead_unit: unit };
 }
 /** Convert an editor value+unit to the stored second count. */
 export function leadToSeconds(value: string, unit: LeadUnit): number | null {

@@ -33,6 +33,7 @@ import {
   validateDueDate,
   validateDueTime,
   formatChildView,
+  leadDraftFor,
   leadUnitFor,
   leadToSeconds,
   validateTags,
@@ -246,6 +247,24 @@ describe("提前提醒单位换算", () => {
     expect(leadToSeconds("2", "hour")).toBe(7200);
     expect(leadToSeconds("1", "day")).toBe(86400);
     expect(leadToSeconds("", "hour")).toBeNull();
+    expect(leadToSeconds("0", "minute")).toBe(0);
+  });
+
+  it("三态提前量在编辑器与存储之间往返保持 null/0/正数", () => {
+    expect(leadDraftFor(null)).toEqual({ lead: "", lead_unit: "second" });
+    expect(leadDraftFor(undefined)).toEqual({ lead: "", lead_unit: "second" });
+    expect(leadDraftFor(0)).toEqual({ lead: "0", lead_unit: "second" });
+    expect(leadDraftFor(900)).toEqual({
+      lead: "15",
+      lead_unit: "minute",
+    });
+    const toSeconds = (seconds: number | null | undefined) => {
+      const draft = leadDraftFor(seconds);
+      return leadToSeconds(draft.lead, draft.lead_unit);
+    };
+    expect(toSeconds(null)).toBeNull();
+    expect(toSeconds(0)).toBe(0);
+    expect(toSeconds(900)).toBe(900);
   });
 });
 
