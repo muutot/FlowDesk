@@ -146,6 +146,9 @@ describe("四项竞品能力接线", () => {
   it("schema v3 字段与重复规则进入详情补丁", () => {
     expect(detail).toContain('repeat_rule: item.repeat_rule ?? ""');
     expect(detail).toContain("next.repeat_rule = repeat");
+    expect(detail).toContain(
+      "validateTodoRepeat(\n      draft.repeat_rule,\n      draft.due_date,\n      item.parent_id !== null,\n    )",
+    );
   });
 
   it("智能视图包含今天/重要/计划/已完成", () => {

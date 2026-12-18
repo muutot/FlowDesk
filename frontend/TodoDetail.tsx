@@ -52,6 +52,7 @@ import {
   validateTags,
   validateTodoNotes,
   validateTodoProgress,
+  validateTodoRepeat,
   validateTodoTitle,
 } from "./todos";
 
@@ -456,9 +457,12 @@ export default function TodoDetail({
     if (due) return due;
     const time = validateDueTime(due === null ? draft.due_time : "");
     if (time) return time;
-    if (draft.repeat_rule && !["daily", "weekly", "monthly"].includes(draft.repeat_rule)) {
-      return "重复规则只能是每天/每周/每月";
-    }
+    const repeatError = validateTodoRepeat(
+      draft.repeat_rule,
+      draft.due_date,
+      item.parent_id !== null,
+    );
+    if (repeatError) return repeatError;
     if (draft.duration_minutes && (!Number.isFinite(Number(draft.duration_minutes)) || Number(draft.duration_minutes) < 0 || Number(draft.duration_minutes) > 1440)) {
       return "时长需在 0 到 1440 分钟之间";
     }

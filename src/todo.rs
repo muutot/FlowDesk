@@ -67,6 +67,8 @@ const ERR_MISSING_PARENT: &str = "父待办不存在";
 const ERR_TOO_DEEP: &str = "待办层级最多 5 层（含顶层）";
 const ERR_CYCLE: &str = "待办文件存在循环引用";
 const ERR_TOO_MANY_CHILDREN: &str = "同一父待办下最多 100 个子项";
+const ERR_REPEAT_CHILD: &str = "子项不支持独立重复规则";
+const ERR_REPEAT_NEEDS_DATE: &str = "重复任务必须有截止日期";
 const ERR_BAD_ORDER: &str = "子项顺序必须包含该父项下的全部子项，且不重复";
 const ERR_EMPTY_PROGRESS: &str = "进展内容不能为空";
 const ERR_PROGRESS_TOO_LONG: &str = "进展内容最多 500 个字符";
@@ -419,6 +421,11 @@ impl TodoStore {
         } else if items.iter().filter(|item| !item.is_child()).count() >= MAX_ITEMS {
             return Err(ERR_FULL.to_string());
         }
+        validate_repeat_eligibility(
+            repeat_rule.as_deref(),
+            due_date.as_deref(),
+            input.parent_id.is_some(),
+        )?;
 
         let now = Local::now();
         let seq = self
@@ -497,6 +504,11 @@ impl TodoStore {
         if updated.due_date.is_none() {
             updated.due_time = None;
         }
+        validate_repeat_eligibility(
+            updated.repeat_rule.as_deref(),
+            updated.due_date.as_deref(),
+            updated.parent_id.is_some(),
+        )?;
         // A changed rule/date moves the anchor; an untouched monthly series
         // keeps its original day even while its current due date sits on a
         // short-month fallback (e.g. Feb 28 for an anchor of 31).
@@ -528,7 +540,6 @@ impl TodoStore {
             .find(|item| item.id == id)
             .cloned()
             .ok_or_else(|| ERR_MISSING_ID.to_string())?;
-        let was_done = target.done;
 
         apply_done(&mut next, id, done, &now);
 
@@ -585,34 +596,54 @@ impl TodoStore {
             .find(|item| item.id == id)
             .cloned()
             .ok_or_else(|| ERR_MISSING_ID.to_string())?;
-        // Recurrence completes the current cycle and schedules the next one.
-        // Only a real false -> true transition opens a new cycle; a repeated
-        // completion still cascades to children but must not duplicate it.
-        if done && !was_done && item.parent_id.is_none() {
-            if let (Some(rule), Some(date)) = (item.repeat_rule.as_deref(), item.due_date.as_deref()) {
-                let anchor_day = if rule == "monthly" {
-                    item.recurrence_anchor_day.or_else(|| {
-                        NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                            .ok()
-                            .map(|d| d.day())
-                    })
-                } else {
-                    None
-                };
-                if let Some(next_date) = next_occurrence(date, rule, anchor_day) {
-                    let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                    let mut occurrence = item.clone();
-                    occurrence.id = format!("t{}-{}", Local::now().timestamp_millis(), seq);
-                    occurrence.done = false;
-                    occurrence.done_at = None;
-                    occurrence.created_at = Local::now().to_rfc3339();
-                    occurrence.due_date = Some(next_date.clone());
-                    occurrence.recurrence_anchor_day = anchor_day;
-                    occurrence.progress = Vec::new();
-                    next.push(occurrence);
-                    check_limits(&next)?;
-                }
-            }
+        // Recurrence completes the current cycle and schedules the next one for
+        // every top-level root that actually transitioned false -> true in
+        // this call, including a parent auto-completed by its last child.
+        // Re-applying the same completion does not open a new cycle.
+        let completed_roots: Vec<TodoItem> = if done {
+            let was_done: HashMap<&str, bool> = items
+                .iter()
+                .filter(|item| item.parent_id.is_none())
+                .map(|item| (item.id.as_str(), item.done))
+                .collect();
+            next.iter()
+                .filter(|item| {
+                    item.parent_id.is_none()
+                        && item.done
+                        && was_done.get(item.id.as_str()).copied() == Some(false)
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for root in completed_roots {
+            let (Some(rule), Some(date)) = (root.repeat_rule.as_deref(), root.due_date.as_deref()) else {
+                continue;
+            };
+            let anchor_day = if rule == "monthly" {
+                root.recurrence_anchor_day.or_else(|| {
+                    NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                        .ok()
+                        .map(|d| d.day())
+                })
+            } else {
+                None
+            };
+            let Some(next_date) = next_occurrence(date, rule, anchor_day) else {
+                continue;
+            };
+            let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let mut occurrence = root.clone();
+            occurrence.id = format!("t{}-{}", Local::now().timestamp_millis(), seq);
+            occurrence.done = false;
+            occurrence.done_at = None;
+            occurrence.created_at = Local::now().to_rfc3339();
+            occurrence.due_date = Some(next_date);
+            occurrence.recurrence_anchor_day = anchor_day;
+            occurrence.progress = Vec::new();
+            next.push(occurrence);
+            check_limits(&next)?;
         }
         sort_items(&mut next);
         self.commit(&mut items, next)?;
@@ -977,6 +1008,25 @@ fn clean_repeat_rule(value: Option<&str>) -> Result<Option<String>, String> {
     }
 }
 
+/// Only top-level tasks with a due date can open a recurring series; an
+/// occurrence is generated from the due date when the series completes.
+fn validate_repeat_eligibility(
+    repeat_rule: Option<&str>,
+    due_date: Option<&str>,
+    is_child: bool,
+) -> Result<(), String> {
+    if repeat_rule.is_none() {
+        return Ok(());
+    }
+    if is_child {
+        return Err(ERR_REPEAT_CHILD.to_string());
+    }
+    if due_date.is_none() {
+        return Err(ERR_REPEAT_NEEDS_DATE.to_string());
+    }
+    Ok(())
+}
+
 fn clean_duration(value: Option<u32>) -> Result<Option<u32>, String> {
     match value {
         None | Some(0) => Ok(None),
@@ -1017,6 +1067,11 @@ fn validate_import_items(items: &[TodoItem]) -> Result<(), String> {
             }
         }
         clean_due_date(item.due_date.as_deref())?;
+        validate_repeat_eligibility(
+            item.repeat_rule.as_deref(),
+            item.due_date.as_deref(),
+            item.parent_id.is_some(),
+        )?;
         clean_due_time(item.due_time.as_deref(), item.due_date.as_deref())?;
         if let Some(day) = item.recurrence_anchor_day {
             if !(1..=31).contains(&day) {
@@ -2831,5 +2886,156 @@ mod tests {
         assert!(again.cascaded[0].done);
         assert_eq!(s.list().len(), 3);
         assert_eq!(first.item.done_at, again.item.done_at);
+    }
+
+    #[test]
+    fn repeating_parent_auto_completion_generates_next_occurrence() {
+        let dir = TempDir::new("repeat-parent-cascade");
+        let s = store(&dir);
+        let parent = s.create(TodoInput {
+            title: "每周清理".to_string(),
+            due_date: Some("2026-12-09".to_string()),
+            repeat_rule: Some("weekly".to_string()),
+            ..Default::default()
+        }).unwrap();
+        let first = child(&s, &parent, "子项一");
+        let second = child(&s, &parent, "子项二");
+
+        // Finishing one child leaves the parent open and schedules nothing.
+        s.set_done(&first.id, true).unwrap();
+        assert_eq!(s.list().len(), 3);
+        assert!(s
+            .list()
+            .iter()
+            .find(|item| item.id == parent.id)
+            .is_some_and(|item| !item.done));
+
+        // Finishing the last child auto-completes the parent and opens the
+        // next weekly cycle exactly once.
+        let done = s.set_done(&second.id, true).unwrap();
+        assert!(done
+            .cascaded
+            .iter()
+            .any(|item| item.id == parent.id && item.done));
+        let items = s.list();
+        let occurrences: Vec<_> = items
+            .iter()
+            .filter(|item| item.id != parent.id && item.title == "每周清理")
+            .collect();
+        assert_eq!(occurrences.len(), 1);
+        assert_eq!(occurrences[0].due_date.as_deref(), Some("2026-12-16"));
+        assert!(!occurrences[0].done);
+        assert!(occurrences[0].parent_id.is_none());
+        assert_eq!(items.len(), 4);
+
+        // Repeated completion of the last child is idempotent.
+        let again = s.set_done(&second.id, true).unwrap();
+        assert_eq!(done.item.done_at, again.item.done_at);
+        assert_eq!(s.list().len(), 4);
+    }
+
+    #[test]
+    fn repeating_parent_auto_completion_preserves_monthly_anchor() {
+        let dir = TempDir::new("repeat-parent-monthly");
+        let s = store(&dir);
+        let parent = s.create(TodoInput {
+            title: "月底对账".to_string(),
+            due_date: Some("2026-01-31".to_string()),
+            repeat_rule: Some("monthly".to_string()),
+            ..Default::default()
+        }).unwrap();
+        let only_child = child(&s, &parent, "子项");
+        s.set_done(&only_child.id, true).unwrap();
+        let occurrence = s
+            .list()
+            .into_iter()
+            .find(|item| item.id != parent.id && item.title == "月底对账")
+            .expect("parent auto-completion must generate the next cycle");
+        assert_eq!(occurrence.due_date.as_deref(), Some("2026-02-28"));
+        assert_eq!(occurrence.recurrence_anchor_day, Some(31));
+    }
+
+    #[test]
+    fn repeat_rules_reject_children_and_missing_due_dates() {
+        let dir = TempDir::new("repeat-eligibility");
+        let s = store(&dir);
+        let parent = s.create(input("父项")).unwrap();
+        let err = s
+            .create(TodoInput {
+                title: "子项重复".to_string(),
+                parent_id: Some(parent.id.clone()),
+                due_date: Some("2026-12-09".to_string()),
+                repeat_rule: Some("daily".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(err, ERR_REPEAT_CHILD);
+
+        let err = s
+            .create(TodoInput {
+                title: "无日期重复".to_string(),
+                repeat_rule: Some("daily".to_string()),
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert_eq!(err, ERR_REPEAT_NEEDS_DATE);
+
+        let repeating = s
+            .create(TodoInput {
+                title: "重复任务".to_string(),
+                due_date: Some("2026-12-09".to_string()),
+                repeat_rule: Some("daily".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        let err = s
+            .update(
+                &repeating.id,
+                TodoPatch {
+                    due_date: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, ERR_REPEAT_NEEDS_DATE);
+        let err = s
+            .update(
+                &parent.id,
+                TodoPatch {
+                    repeat_rule: Some(Some("weekly".to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, ERR_REPEAT_NEEDS_DATE);
+        let child = child(&s, &parent, "普通子项");
+        let err = s
+            .update(
+                &child.id,
+                TodoPatch {
+                    repeat_rule: Some(Some("daily".to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err, ERR_REPEAT_CHILD);
+
+        let base = serde_json::to_value(&parent).unwrap();
+        let mut bad = base.clone();
+        bad["repeat_rule"] = serde_json::json!("daily");
+        let payload = serde_json::json!({
+            "version": TODO_SCHEMA_VERSION,
+            "items": [bad],
+        })
+        .to_string();
+        assert_eq!(s.import_json(&payload).unwrap_err(), ERR_REPEAT_NEEDS_DATE);
+        let mut bad_child = serde_json::to_value(&child).unwrap();
+        bad_child["repeat_rule"] = serde_json::json!("daily");
+        let payload = serde_json::json!({
+            "version": TODO_SCHEMA_VERSION,
+            "items": [base, bad_child],
+        })
+        .to_string();
+        assert_eq!(s.import_json(&payload).unwrap_err(), ERR_REPEAT_CHILD);
     }
 }

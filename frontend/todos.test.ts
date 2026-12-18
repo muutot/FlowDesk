@@ -35,6 +35,7 @@ import {
   formatChildView,
   leadDraftFor,
   leadUnitFor,
+  validateTodoRepeat,
   leadToSeconds,
   validateTags,
   validateTodoTitle,
@@ -229,6 +230,25 @@ describe("到期状态", () => {
     );
     expect(formatDueLabel(item({ id: "d", due_date: "2025-01-02" }), now)).toBe(
       "2025-01-02",
+    );
+  });
+});
+
+describe("重复规则资格校验", () => {
+  it("仅允许有截止日期的顶层任务携带重复规则", () => {
+    expect(validateTodoRepeat("", null, false)).toBeNull();
+    expect(validateTodoRepeat("daily", "2026-12-09", false)).toBeNull();
+    expect(validateTodoRepeat("yearly", "2026-12-09", false)).toBe(
+      "重复规则只能是每天/每周/每月",
+    );
+    expect(validateTodoRepeat("daily", "2026-12-09", true)).toBe(
+      "子项不支持独立重复规则",
+    );
+    expect(validateTodoRepeat("weekly", null, false)).toBe(
+      "重复任务必须有截止日期",
+    );
+    expect(validateTodoRepeat("monthly", "", false)).toBe(
+      "重复任务必须有截止日期",
     );
   });
 });

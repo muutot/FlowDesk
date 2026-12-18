@@ -143,6 +143,20 @@ export function validateDueTime(time: string): string | null {
   return null;
 }
 
+/** Only top-level tasks with a due date can open a recurring series. */
+export function validateTodoRepeat(
+  repeatRule: string | null | undefined,
+  dueDate: string | null | undefined,
+  isChild: boolean,
+): string | null {
+  if (!repeatRule) return null;
+  if (!["daily", "weekly", "monthly"].includes(repeatRule))
+    return "重复规则只能是每天/每周/每月";
+  if (isChild) return "子项不支持独立重复规则";
+  if (!dueDate) return "重复任务必须有截止日期";
+  return null;
+}
+
 /** `YYYY-MM-DD` that is also a real calendar day (rejects 2026-02-30). */
 export function validateDueDate(date: string): string | null {
   if (!date) return null;
