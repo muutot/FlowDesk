@@ -40,12 +40,14 @@ pub const MAX_PROGRESS_ENTRIES: usize = 200;
 pub const MAX_PROGRESS_CHARS: usize = 500;
 
 /// Schema version this build writes, on disk and in exports. v1–v5 share the
-/// item layout; v6 adds `sort_order` to persist a user-chosen child order.
+/// item layout; v6 adds `sort_order` to persist a user-chosen child order;
+/// v7 adds `recurrence_anchor_day` so monthly series keep their original day
+/// after passing through a short month.
 /// `reminder_lead_seconds` has always been seconds — an earlier build wrongly
 /// treated v4 as minutes and scaled it.
-pub const TODO_SCHEMA_VERSION: u32 = 6;
+pub const TODO_SCHEMA_VERSION: u32 = 7;
 /// Highest stamp any released build has written (the 3.4.0 export used 5).
-const MAX_KNOWN_TODO_VERSION: u32 = 6;
+const MAX_KNOWN_TODO_VERSION: u32 = 7;
 /// Largest per-task early reminder, in seconds (one day). Shared by input
 /// validation and by the repair of values an earlier build corrupted.
 const MAX_REMINDER_LEAD_SECONDS: u32 = 86_400;
@@ -99,6 +101,10 @@ pub struct TodoItem {
     /// Simple recurrence: "daily" | "weekly" | "monthly" | none.
     #[serde(default)]
     pub repeat_rule: Option<String>,
+    /// Day of month (1–31) a monthly series returns to after short months.
+    /// Derived from the first due date and preserved across generated cycles.
+    #[serde(default)]
+    pub recurrence_anchor_day: Option<u32>,
     /// Planned duration in minutes. None means a single point in time.
     #[serde(default)]
     pub duration_minutes: Option<u32>,
@@ -380,6 +386,8 @@ impl TodoStore {
         let notes = clean_notes(input.notes.as_deref().unwrap_or(""))?;
         let due_date = clean_due_date(input.due_date.as_deref())?;
         let due_time = clean_due_time(input.due_time.as_deref(), due_date.as_deref())?;
+        let repeat_rule = clean_repeat_rule(input.repeat_rule.as_deref())?;
+        let recurrence_anchor_day = monthly_anchor(&repeat_rule, due_date.as_deref());
         check_priority(input.priority)?;
         let tags = clean_tags(input.tags)?;
         // Children are ordered explicitly; top-level rows keep sort_items' view.
@@ -426,7 +434,8 @@ impl TodoStore {
             done_at: None,
             due_date,
             due_time,
-                repeat_rule: clean_repeat_rule(input.repeat_rule.as_deref())?,
+            repeat_rule,
+            recurrence_anchor_day,
             duration_minutes: clean_duration(input.duration_minutes)?,
             reminder_lead_seconds: clean_reminder_lead(input.reminder_lead_seconds)?,
             priority: input.priority,
@@ -487,6 +496,18 @@ impl TodoStore {
         // and a dangling HH:MM would render a due moment with no day.
         if updated.due_date.is_none() {
             updated.due_time = None;
+        }
+        // A changed rule/date moves the anchor; an untouched monthly series
+        // keeps its original day even while its current due date sits on a
+        // short-month fallback (e.g. Feb 28 for an anchor of 31).
+        let schedule_changed = updated.due_date != current.due_date
+            || updated.repeat_rule != current.repeat_rule;
+        if schedule_changed
+            || updated.recurrence_anchor_day.is_none()
+            || updated.repeat_rule.as_deref() != Some("monthly")
+        {
+            updated.recurrence_anchor_day =
+                monthly_anchor(&updated.repeat_rule, updated.due_date.as_deref());
         }
 
         next[index] = updated.clone();
@@ -569,7 +590,16 @@ impl TodoStore {
         // completion still cascades to children but must not duplicate it.
         if done && !was_done && item.parent_id.is_none() {
             if let (Some(rule), Some(date)) = (item.repeat_rule.as_deref(), item.due_date.as_deref()) {
-                if let Some(next_date) = next_occurrence(date, rule) {
+                let anchor_day = if rule == "monthly" {
+                    item.recurrence_anchor_day.or_else(|| {
+                        NaiveDate::parse_from_str(date, "%Y-%m-%d")
+                            .ok()
+                            .map(|d| d.day())
+                    })
+                } else {
+                    None
+                };
+                if let Some(next_date) = next_occurrence(date, rule, anchor_day) {
                     let seq = self.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                     let mut occurrence = item.clone();
                     occurrence.id = format!("t{}-{}", Local::now().timestamp_millis(), seq);
@@ -577,6 +607,7 @@ impl TodoStore {
                     occurrence.done_at = None;
                     occurrence.created_at = Local::now().to_rfc3339();
                     occurrence.due_date = Some(next_date.clone());
+                    occurrence.recurrence_anchor_day = anchor_day;
                     occurrence.progress = Vec::new();
                     next.push(occurrence);
                     check_limits(&next)?;
@@ -905,18 +936,32 @@ fn days_in_month(year: i32, month: u32) -> u32 {
     .map_or(28, |last| last.day())
 }
 
+/// Day-of-month anchor for a monthly series; other rules carry none.
+fn monthly_anchor(rule: &Option<String>, due_date: Option<&str>) -> Option<u32> {
+    if rule.as_deref() != Some("monthly") {
+        return None;
+    }
+    let date = due_date?;
+    NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .ok()
+        .map(|d| d.day())
+}
+
 /// `HH:MM` only makes sense next to a date, so the pair is validated together.
-fn next_occurrence(date: &str, rule: &str) -> Option<String> {
+fn next_occurrence(date: &str, rule: &str, anchor_day: Option<u32>) -> Option<String> {
     let d = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
     let next = match rule {
         "daily" => d.succ_opt()?,
         "weekly" => d.succ_opt()?.checked_add_signed(chrono::Duration::days(6))?,
         "monthly" => {
             let (y, m) = if d.month() == 12 { (d.year() + 1, 1) } else { (d.year(), d.month() + 1) };
-            // Keep the original day when the next month has it; only short
-            // months fall back to their last day. The starting date remains
-            // the anchor: 31 Jan -> 28 Feb -> 31 Mar, not 28 Mar.
-            let day = d.day().min(days_in_month(y, m));
+            // Keep the series' original day when the next month has it; only
+            // short months fall back to their last day. The stored anchor is
+            // what makes 31 Jan -> 28 Feb -> 31 Mar work across cycles.
+            let anchor = anchor_day
+                .filter(|day| (1..=31).contains(day))
+                .unwrap_or_else(|| d.day());
+            let day = anchor.min(days_in_month(y, m));
             NaiveDate::from_ymd_opt(y, m, day)?
         }
         _ => return None,
@@ -973,6 +1018,14 @@ fn validate_import_items(items: &[TodoItem]) -> Result<(), String> {
         }
         clean_due_date(item.due_date.as_deref())?;
         clean_due_time(item.due_time.as_deref(), item.due_date.as_deref())?;
+        if let Some(day) = item.recurrence_anchor_day {
+            if !(1..=31).contains(&day) {
+                return Err("重复锚点日期无效".to_string());
+            }
+            if item.repeat_rule.as_deref() != Some("monthly") || item.due_date.is_none() {
+                return Err("重复锚点只能用于有截止日期的每月重复待办".to_string());
+            }
+        }
         if item.progress.len() > MAX_PROGRESS_ENTRIES {
             return Err(ERR_TOO_MANY_PROGRESS.to_string());
         }
@@ -1078,6 +1131,15 @@ fn repair_loaded_items(items: &mut [TodoItem]) {
                 break;
             }
             item.reminder_lead_seconds = Some(seconds / 60);
+        }
+        // v7 adds the monthly anchor: older files derive it from the current
+        // due date, while newly written files keep their existing anchor.
+        if item.recurrence_anchor_day.is_none()
+            && item.repeat_rule.as_deref() == Some("monthly")
+            && item.due_date.is_some()
+        {
+            item.recurrence_anchor_day =
+                monthly_anchor(&item.repeat_rule, item.due_date.as_deref());
         }
     }
 }
@@ -1286,6 +1348,7 @@ mod tests {
             due_date: None,
             due_time: None,
             repeat_rule: None,
+            recurrence_anchor_day: None,
             duration_minutes: None,
             reminder_lead_seconds: None,
             priority: 0,
@@ -2289,7 +2352,9 @@ mod tests {
         assert!(items[0].progress.is_empty());
 
         s.create(input("新待办")).unwrap();
-        assert!(fs::read_to_string(dir.file()).unwrap().contains("\"version\": 6"));
+        assert!(fs::read_to_string(dir.file())
+            .unwrap()
+            .contains(&format!("\"version\": {TODO_SCHEMA_VERSION}")));
     }
 
     #[test]
@@ -2390,7 +2455,10 @@ mod tests {
         assert_eq!(s.import_json(text).unwrap(), 1);
         assert_eq!(s.list()[0].title, "旧导出");
         assert!(s
-            .import_json(r#"{"version":7,"items":[]}"#)
+            .import_json(&format!(
+                r#"{{"version":{},"items":[]}}"#,
+                TODO_SCHEMA_VERSION + 1
+            ))
             .is_err());
         assert!(s.import_json(r#"{"version":0,"items":[]}"#).is_err());
     }
@@ -2510,21 +2578,201 @@ mod tests {
     #[test]
     fn next_occurrence_keeps_monthly_anchor_and_short_month_end() {
         assert_eq!(
-            next_occurrence("2026-01-31", "monthly"),
+            next_occurrence("2026-01-31", "monthly", Some(31)),
             Some("2026-02-28".to_string())
         );
         assert_eq!(
-            next_occurrence("2024-01-31", "monthly"),
+            next_occurrence("2024-01-31", "monthly", Some(31)),
             Some("2024-02-29".to_string())
         );
         assert_eq!(
-            next_occurrence("2026-11-30", "monthly"),
+            next_occurrence("2026-11-30", "monthly", Some(30)),
             Some("2026-12-30".to_string())
         );
         assert_eq!(
-            next_occurrence("2026-12-31", "monthly"),
+            next_occurrence("2026-12-31", "monthly", Some(31)),
             Some("2027-01-31".to_string())
         );
+        assert_eq!(
+            next_occurrence("2026-02-28", "monthly", Some(31)),
+            Some("2026-03-31".to_string())
+        );
+        assert_eq!(
+            next_occurrence("2026-04-30", "monthly", Some(31)),
+            Some("2026-05-31".to_string())
+        );
+    }
+
+    #[test]
+    fn monthly_series_returns_to_anchor_after_short_month() {
+        let dir = TempDir::new("monthly-anchor-series");
+        let s = store(&dir);
+        let created = s
+            .create(TodoInput {
+                title: "月底对账".to_string(),
+                due_date: Some("2026-01-31".to_string()),
+                repeat_rule: Some("monthly".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(created.recurrence_anchor_day, Some(31));
+        let mut current = created;
+        for expected in ["2026-02-28", "2026-03-31", "2026-04-30", "2026-05-31"] {
+            s.set_done(&current.id, true).unwrap();
+            let next = s
+                .list()
+                .into_iter()
+                .find(|item| {
+                    !item.done
+                        && item.title == "月底对账"
+                        && item.due_date.as_deref() == Some(expected)
+                })
+                .unwrap_or_else(|| panic!("missing occurrence {expected}"));
+            assert_eq!(next.recurrence_anchor_day, Some(31));
+            current = next;
+        }
+    }
+
+    #[test]
+    fn monthly_series_anchor_survives_leap_february() {
+        let dir = TempDir::new("monthly-anchor-leap");
+        let s = store(&dir);
+        let created = s
+            .create(TodoInput {
+                title: "闰年对账".to_string(),
+                due_date: Some("2024-01-31".to_string()),
+                repeat_rule: Some("monthly".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        s.set_done(&created.id, true).unwrap();
+        let feb = s
+            .list()
+            .into_iter()
+            .find(|item| !item.done && item.due_date.as_deref() == Some("2024-02-29"))
+            .unwrap();
+        assert_eq!(feb.recurrence_anchor_day, Some(31));
+        s.set_done(&feb.id, true).unwrap();
+        let mar = s
+            .list()
+            .into_iter()
+            .find(|item| !item.done && item.due_date.as_deref() == Some("2024-03-31"))
+            .unwrap();
+        assert_eq!(mar.recurrence_anchor_day, Some(31));
+    }
+
+    #[test]
+    fn import_rejects_invalid_monthly_anchor() {
+        let dir = TempDir::new("monthly-anchor-invalid");
+        let s = store(&dir);
+        let payload = |rule: &str, day: u32| {
+            serde_json::json!({
+                "version": TODO_SCHEMA_VERSION,
+                "items": [{
+                    "id": "bad-anchor",
+                    "title": "坏锚点",
+                    "done": false,
+                    "created_at": "2026-01-01T09:00:00+08:00",
+                    "due_date": "2026-01-31",
+                    "repeat_rule": rule,
+                    "recurrence_anchor_day": day
+                }]
+            })
+            .to_string()
+        };
+        assert_eq!(
+            s.import_json(&payload("monthly", 32)).unwrap_err(),
+            "重复锚点日期无效"
+        );
+        assert_eq!(
+            s.import_json(&payload("daily", 15)).unwrap_err(),
+            "重复锚点只能用于有截止日期的每月重复待办"
+        );
+        assert!(s.list().is_empty());
+    }
+
+    #[test]
+    fn monthly_anchor_is_derived_for_legacy_import_and_load() {
+        let legacy = serde_json::json!({
+            "version": 6,
+            "items": [{
+                "id": "legacy",
+                "title": "旧每月任务",
+                "done": false,
+                "created_at": "2026-01-01T09:00:00+08:00",
+                "due_date": "2026-01-31",
+                "repeat_rule": "monthly"
+            }]
+        })
+        .to_string();
+        let dir = TempDir::new("monthly-anchor-legacy-import");
+        let s = store(&dir);
+        s.import_json(&legacy).unwrap();
+        let imported = s.list();
+        assert_eq!(imported[0].recurrence_anchor_day, Some(31));
+        assert!(s.export_json().unwrap().contains("\"recurrence_anchor_day\": 31"));
+
+        let dir = TempDir::new("monthly-anchor-legacy-load");
+        fs::write(dir.file(), legacy).unwrap();
+        let loaded = store(&dir).list();
+        assert_eq!(loaded[0].recurrence_anchor_day, Some(31));
+    }
+
+    #[test]
+    fn update_recomputes_anchor_only_when_schedule_changes() {
+        let dir = TempDir::new("monthly-anchor-update");
+        let s = store(&dir);
+        let item = s
+            .create(TodoInput {
+                title: "每月任务".to_string(),
+                due_date: Some("2026-01-31".to_string()),
+                repeat_rule: Some("monthly".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        let titled = s
+            .update(
+                &item.id,
+                TodoPatch {
+                    title: Some("改名".to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(titled.recurrence_anchor_day, Some(31));
+
+        let moved = s
+            .update(
+                &item.id,
+                TodoPatch {
+                    due_date: Some(Some("2026-02-15".to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(moved.recurrence_anchor_day, Some(15));
+
+        let daily = s
+            .update(
+                &item.id,
+                TodoPatch {
+                    repeat_rule: Some(Some("daily".to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(daily.recurrence_anchor_day, None);
+
+        let monthly_again = s
+            .update(
+                &item.id,
+                TodoPatch {
+                    repeat_rule: Some(Some("monthly".to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(monthly_again.recurrence_anchor_day, Some(15));
     }
 
     #[test]

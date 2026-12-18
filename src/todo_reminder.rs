@@ -379,6 +379,7 @@ mod tests {
             due_date: date.map(str::to_string),
             due_time: time.map(str::to_string),
             repeat_rule: None,
+            recurrence_anchor_day: None,
             duration_minutes: None,
             reminder_lead_seconds: None,
             priority: 0,

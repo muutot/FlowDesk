@@ -126,6 +126,8 @@ export type TodoItem = {
   due_date: string | null;
   due_time: string | null;
   repeat_rule: string | null;
+  /** Day of month (1–31) kept by monthly series across short months. */
+  recurrence_anchor_day?: number | null;
   /** Planned duration in minutes; null means a single point in time. */
   duration_minutes: number | null;
   /** Per-task early reminder in minutes; null uses the global setting. */
