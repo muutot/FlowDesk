@@ -70,23 +70,17 @@ jobs:
             $dumpbin = (Get-ChildItem 'C:\Program Files*\Microsoft Visual Studio' -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
           }
           if (-not $dumpbin) { throw 'dumpbin.exe not found' }
-          $hits = & $dumpbin /disasm target\release\flowdesk-desktop.exe 2>$null |
-            Select-String -Pattern '\bzmm[0-7]\b|\bk[0-7]\b' | Select-Object -First 10
-          if ($hits) {
-            $hits | ForEach-Object { $_.Line.Trim() }
-            throw 'AVX-512 (zmm/k) instructions found - binary would crash on CPUs without AVX-512 (e.g. Raptor Lake)'
-          }
-          'OK: no AVX-512 instructions, portable across any x86-64 CPU'
+          $disasm = Join-Path $env:RUNNER_TEMP 'flowdesk-desktop.disasm.txt'
+          & $dumpbin /disasm target\release\flowdesk-desktop.exe 2>$null |
+            Set-Content -Path $disasm -Encoding utf8
+          node scripts/release-guard.mjs avx-check $disasm
+          if ($LASTEXITCODE -ne 0) { throw 'AVX-512 guard failed' }
 
       - name: Verify native IPC
         run: node scripts/smoke-desktop.mjs target/release/flowdesk-desktop.exe
 
       - name: Generate checksums
-        shell: pwsh
-        run: |
-          $files = @('target/release/flowdesk-desktop.exe') + @(Get-ChildItem target/release/bundle/nsis/*.exe | Select-Object -ExpandProperty FullName)
-          $lines = foreach ($f in $files) { "{0}  {1}" -f (Get-FileHash -Algorithm SHA256 $f).Hash, (Split-Path $f -Leaf) }
-          $lines | Out-File -FilePath sha256sums.txt -Encoding UTF8
+        run: node scripts/release-guard.mjs checksums
 
       - name: Create Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -94,6 +88,7 @@ jobs:
           tag_name: v${{ steps.version.outputs.version }}
           name: Release v${{ steps.version.outputs.version }}
           body_path: release_notes.md
+          fail_on_unmatched_files: true
           files: |
             target/release/flowdesk-desktop.exe
             target/release/bundle/nsis/*.exe
