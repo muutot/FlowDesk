@@ -204,6 +204,10 @@ impl ActivityStore {
     pub(crate) fn block_writes_for_test(&self) {
         self.conn.execute_batch("PRAGMA query_only=ON").unwrap();
     }
+    #[cfg(test)]
+    pub(crate) fn unblock_writes_for_test(&self) {
+        self.conn.execute_batch("PRAGMA query_only=OFF").unwrap();
+    }
     /// Upsert imported rows, not add: restoring the same backup twice is safe.
     pub fn replace_import(&mut self, rows: &[Bucket]) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;

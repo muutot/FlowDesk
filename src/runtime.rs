@@ -903,12 +903,39 @@ impl Runtime {
         })();
         // Only swap the in-memory snapshot when the whole import succeeded.
         // A partial failure (e.g. day stats written but activity replace
-        // failed) must not discard the pending in-memory increments; restoring
-        // the previous paused state keeps the collector in a known state.
+        // failed) may have committed some stages; reload the authoritative DB
+        // snapshot so the next flush cannot overwrite imported data with the
+        // old in-memory base. Restore the previous paused state on success.
         if let Err(err) = result {
-            self.data.write().paused = paused;
-            self.change_tx.send_modify(|_| ());
-            return Err(err);
+            match MonitorData::new(&db) {
+                Ok(mut loaded) => {
+                    loaded.paused = paused;
+                    {
+                        let guard = self.data.read();
+                        loaded.revision = Arc::clone(&guard.revision);
+                        loaded.persist_revision = Arc::clone(&guard.persist_revision);
+                    }
+                    loaded.revision.fetch_add(1, Ordering::Relaxed);
+                    loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
+                    *self.data.write() = loaded;
+                    self.change_tx.send_modify(|_| ());
+                    return Err(err);
+                }
+                Err(reload_err) => {
+                    terror!(
+                        "runtime",
+                        "Partial import failed ({}) and snapshot reload failed: {}",
+                        err,
+                        reload_err
+                    );
+                    // Keep the collector paused: the old snapshot must not be
+                    // flushed over the partially imported database.
+                    self.change_tx.send_modify(|_| ());
+                    return Err(format!(
+                        "{err}；且重新加载今日统计失败：{reload_err}"
+                    ));
+                }
+            }
         }
         let mut loaded = match MonitorData::new(&db) {
             Ok(loaded) => loaded,
@@ -1454,6 +1481,71 @@ mod tests {
         // And a fresh report does not resurrect the pre-import counts.
         let r = rt.report(&today, &today).unwrap();
         assert_eq!(r["current"]["totals"]["total"], 100);
+    }
+
+    #[test]
+    fn partial_import_failure_reloads_snapshot_from_database() {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let mut db = Database::new(":memory:");
+        db.upsert_daily_summary(&today, 500, 400).unwrap();
+        let rt = runtime_with_db(db);
+        seed(&rt);
+        rt.flush().unwrap();
+
+        // Fail the activity stage after day-stats and metadata have already
+        // been written to the database.
+        rt.activity.lock().block_writes_for_test();
+        let minute = Utc::now().timestamp().div_euclid(60) * 60;
+        let imported = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": { &today: { "a": 100u64 } } },
+            "metadata": [{
+                "date": &today,
+                "peak_kps": 5u64,
+                "peak_cps": 4u64,
+                "apps": { "test.exe": [3u64, 2u64] }
+            }],
+            "activity": [{
+                "minute": minute,
+                "date": &today,
+                "app": "test.exe",
+                "keys": 9,
+                "clicks": 0,
+                "scrolls": 0,
+                "active_mask": 1
+            }]
+        })
+        .to_string();
+        rt.import(&imported, ImportMode::Overwrite)
+            .expect_err("activity store is blocked");
+        assert!(!rt.data.read().paused, "previous paused state restored");
+        let live = rt.data.read().get_key_counts();
+        assert_eq!(live.get("a"), Some(&100));
+        assert_eq!(live.len(), 1, "snapshot must match committed DB rows");
+        {
+            let db = rt.db.lock();
+            assert_eq!(db.get_daily_summary(&today), Some((5, 4)));
+            assert_eq!(
+                db.get_daily_app_stats_range(&today, &today).get("test.exe"),
+                Some(&(3, 2))
+            );
+        }
+
+        // Unblock and add a live event: flushing must preserve the imported
+        // rows instead of replaying the pre-import snapshot (a=7 + clicks).
+        rt.activity.lock().unblock_writes_for_test();
+        rt.data.write().record_event(
+            "a",
+            crate::data::EventKind::Keyboard,
+            &std::sync::Arc::from("test.exe"),
+        );
+        rt.flush().unwrap();
+        assert_eq!(
+            rt.db.lock().get_stats_for_day(&today).get("a"),
+            Some(&101)
+        );
+        let report = rt.report(&today, &today).unwrap();
+        assert_eq!(report["current"]["totals"]["total"], 101);
     }
 
     #[test]
