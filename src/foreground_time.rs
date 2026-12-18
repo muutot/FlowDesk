@@ -772,16 +772,28 @@ impl UsageStore {
         Ok(())
     }
 
-    /// Merge import: add backup seconds into existing buckets (for `mode=merge`).
-    pub fn merge_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
-        let mut conn = self.conn.lock();
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
+    fn validate_backup_rows(rows: &[UsageBackupRow]) -> Result<(), String> {
         for row in rows {
             chrono::NaiveDate::parse_from_str(&row.date, "%Y-%m-%d")
                 .map_err(|_| "前台时长记录日期无效".to_string())?;
             if row.seconds > i64::MAX as u64 || row.app.len() > 512 {
                 return Err("前台时长记录无效".into());
             }
+        }
+        Ok(())
+    }
+
+    /// Merge import: add backup seconds into existing buckets (for `mode=merge`).
+    /// Daily totals and hourly reconciliation commit in one transaction so a
+    /// failed hourly update rolls the daily increments back with it.
+    pub fn merge_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
+        Self::validate_backup_rows(rows)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for row in rows {
             tx.execute(
                 "INSERT INTO daily_usage(local_date, process_name, seconds, category)
                  VALUES(?1,?2,?3,?4)
@@ -791,24 +803,31 @@ impl UsageStore {
             )
             .map_err(|e| e.to_string())?;
         }
-        tx.commit().map_err(|e| e.to_string())?;
         // Preserve accurate live hours; add only the imported delta at hour 0.
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
         Self::reconcile_hourly_in_tx(&tx)?;
         tx.commit().map_err(|e| e.to_string())
     }
 
-    /// Idempotent restore: replace all rows with the backup's (date, app) data.
+    /// Idempotent restore scoped to the dates present in the backup. Rows on
+    /// other dates keep both their daily totals and their accurate hourly
+    /// samples. The affected dates' daily and hourly rows are replaced in the
+    /// same transaction so a failed hourly rebuild cannot leave a half state.
     pub fn replace_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
+        Self::validate_backup_rows(rows)?;
+        let dates: std::collections::HashSet<&str> =
+            rows.iter().map(|row| row.date.as_str()).collect();
+        if dates.is_empty() {
+            return Ok(());
+        }
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        tx.execute("DELETE FROM daily_usage", []).map_err(|e| e.to_string())?;
+        for date in &dates {
+            tx.execute("DELETE FROM daily_usage WHERE local_date = ?1", [date])
+                .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM hourly_usage WHERE local_date = ?1", [date])
+                .map_err(|e| e.to_string())?;
+        }
         for row in rows {
-            chrono::NaiveDate::parse_from_str(&row.date, "%Y-%m-%d")
-                .map_err(|_| "前台时长记录日期无效".to_string())?;
-            if row.seconds > i64::MAX as u64 || row.app.len() > 512 {
-                return Err("前台时长记录无效".into());
-            }
             tx.execute(
                 "INSERT INTO daily_usage(local_date, process_name, seconds, category)
                  VALUES(?1,?2,?3,?4)",
@@ -816,8 +835,18 @@ impl UsageStore {
             )
             .map_err(|e| e.to_string())?;
         }
-        tx.commit().map_err(|e| e.to_string())?;
-        Self::rebuild_hourly_in(&mut conn)
+        // The compact backup has no hour-of-day information, so restored
+        // dates land at hour 0. Other dates keep their live hourly samples.
+        for date in &dates {
+            tx.execute(
+                "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
+                 SELECT local_date, 0, process_name, seconds FROM daily_usage
+                 WHERE local_date = ?1 AND seconds > 0",
+                [date],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
     }
 }
 
@@ -1384,6 +1413,104 @@ mod tests {
             .flat_map(|h| h.categories.iter().map(|c| c.seconds))
             .sum();
         assert_eq!(hour_total, 90);
+    }
+
+    #[test]
+    fn replace_import_only_touches_backup_dates_and_keeps_other_hourly_samples() {
+        let store = test_store();
+        let day1_epoch = Local
+            .with_ymd_and_hms(2026, 1, 14, 15, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        let day2_epoch = Local
+            .with_ymd_and_hms(2026, 1, 15, 9, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        store.add_at("code.exe", day1_epoch, 30).unwrap();
+        store.add_at("chrome.exe", day2_epoch, 20).unwrap();
+        let day1 = date_of(day1_epoch);
+        let day2 = date_of(day2_epoch);
+        let day1_hour = Local.timestamp_opt(day1_epoch, 0).single().unwrap().hour() as usize;
+
+        let backup = vec![UsageBackupRow {
+            date: day2.clone(),
+            app: "code.exe".into(),
+            seconds: 90,
+        }];
+        store.replace_import(&backup).unwrap();
+
+        // Day outside the backup keeps its daily total and accurate hour.
+        let day1_rows = store.report(&day1, &day1).unwrap();
+        assert_eq!(day1_rows.len(), 1);
+        assert_eq!(day1_rows[0].app, "code.exe");
+        assert_eq!(day1_rows[0].seconds, 30);
+        let day1_hours = store.report_by_hour(&day1).unwrap();
+        assert_eq!(
+            day1_hours.iter().flat_map(|h| h.categories.iter().map(|c| c.seconds)).sum::<u64>(),
+            30
+        );
+        assert!(day1_hours[day1_hour]
+            .categories
+            .iter()
+            .any(|c| c.seconds == 30));
+
+        // Imported date is fully replaced (old chrome row disappears) and
+        // its hourly rows are rebuilt from the backup inside the same tx.
+        let day2_rows = store.report(&day2, &day2).unwrap();
+        assert_eq!(day2_rows.len(), 1);
+        assert_eq!(day2_rows[0].app, "code.exe");
+        assert_eq!(day2_rows[0].seconds, 90);
+        let day2_hours = store.report_by_hour(&day2).unwrap();
+        assert_eq!(
+            day2_hours.iter().flat_map(|h| h.categories.iter().map(|c| c.seconds)).sum::<u64>(),
+            90
+        );
+        assert!(day2_hours[0].categories.iter().any(|c| c.seconds == 90));
+    }
+
+    #[test]
+    fn import_hourly_failure_rolls_back_daily_changes() {
+        let store = test_store();
+        store.add("code.exe", "2026-01-02", 60).unwrap();
+        store
+            .conn
+            .lock()
+            .execute_batch(
+                "CREATE TRIGGER fail_hourly BEFORE INSERT ON hourly_usage
+                 WHEN NEW.process_name = 'boom.exe'
+                 BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+            )
+            .unwrap();
+        let backup = vec![UsageBackupRow {
+            date: "2026-01-02".into(),
+            app: "boom.exe".into(),
+            seconds: 90,
+        }];
+        assert!(store.replace_import(&backup).is_err());
+        let rows = store.report("2026-01-02", "2026-01-02").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].app, "code.exe");
+        assert_eq!(rows[0].seconds, 60);
+
+        let merge = vec![UsageBackupRow {
+            date: "2026-01-02".into(),
+            app: "boom.exe".into(),
+            seconds: 10,
+        }];
+        assert!(store.merge_import(&merge).is_err());
+        let rows = store.report("2026-01-02", "2026-01-02").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].app, "code.exe");
+        assert_eq!(rows[0].seconds, 60);
+        let hours: u64 = store
+            .report_by_hour("2026-01-02")
+            .unwrap()
+            .iter()
+            .flat_map(|h| h.categories.iter().map(|c| c.seconds))
+            .sum();
+        assert_eq!(hours, 0, "failed merge must not leave hourly rows behind");
     }
 
     #[test]
