@@ -369,43 +369,51 @@ function timeValue(
   hour: number,
   minute: number,
 ): { value: string; warning?: string } {
-  if (hour < 0 || hour > 23 || minute < 0 || minute > 59)
+  const value =
+    Number.isInteger(hour) && Number.isInteger(minute)
+      ? `${pad(hour)}:${pad(minute)}`
+      : "";
+  if (!value || validateDueTime(value) !== null)
     return { value: "", warning: "时间无效，已保留在标题中" };
-  return { value: `${pad(hour)}:${pad(minute)}` };
+  return { value };
+}
+
+function meridiemTime(
+  rawHour: number,
+  minute: number,
+  suffix: string,
+): { value: string; warning?: string } {
+  if (rawHour < 1 || rawHour > 12)
+    return { value: "", warning: "时间无效，已保留在标题中" };
+  const hour =
+    (rawHour % 12) + (suffix.toLowerCase() === "pm" ? 12 : 0);
+  return timeValue(hour, minute);
 }
 
 function timeCandidate(text: string, i: number): Candidate | null {
-  const hm = text.slice(i, i + 5);
-  if (/^([01]\d|2[0-3]):[0-5]\d$/.test(hm)) {
+  const rest = text.slice(i);
+  const colon = rest.match(
+    /^(\d{1,2}):(\d{2})(?!\d)(?:\s*(am|pm)\b)?/i,
+  );
+  if (colon) {
+    const rawHour = Number(colon[1]);
+    const minute = Number(colon[2]);
+    const value = colon[3]
+      ? meridiemTime(rawHour, minute, colon[3])
+      : timeValue(rawHour, minute);
     return {
       kind: "time",
       start: i,
-      end: i + 5,
-      label: hm,
-      rank: 2,
-      patch: { due_time: hm },
-    };
-  }
-  if (/^\d{1,2}:\d{2}(?!\d)/.test(hm)) {
-    const hour = Number(hm.slice(0, hm.indexOf(":")));
-    const minute = Number(hm.slice(hm.indexOf(":") + 1));
-    const value = timeValue(hour, minute);
-    return {
-      kind: "time",
-      start: i,
-      end: i + hm.length,
-      label: hm,
+      end: i + colon[0].length,
+      label: colon[0],
       rank: 2,
       patch: value.value ? { due_time: value.value } : {},
       warning: value.warning,
     };
   }
-  const en = text.slice(i).match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+  const en = rest.match(/^(\d{1,2})\s*(am|pm)\b/i);
   if (en) {
-    let hour = Number(en[1]) % 12;
-    if (en[3].toLowerCase() === "pm") hour += 12;
-    const minute = Number(en[2] ?? 0);
-    const value = timeValue(hour, minute);
+    const value = meridiemTime(Number(en[1]), 0, en[2]);
     return {
       kind: "time",
       start: i,

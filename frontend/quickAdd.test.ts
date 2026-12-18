@@ -92,6 +92,33 @@ describe("本地自然语言快速添加", () => {
     expect(invalid.patch.title).toContain("24:00");
   });
 
+  it("无空格中文与 am/pm 后缀不会被切片吞字或产生 NaN 时间", () => {
+    expect(ok("9:30复盘").patch).toMatchObject({
+      title: "复盘",
+      due_time: "09:30",
+    });
+    expect(ok("9:00开会").patch).toMatchObject({
+      title: "开会",
+      due_time: "09:00",
+    });
+    expect(ok("1:30pm 复盘").patch).toMatchObject({
+      title: "复盘",
+      due_time: "13:30",
+    });
+    expect(ok("9:30-10:30 复盘").patch).toMatchObject({
+      title: "10:30 复盘",
+      due_time: "09:30",
+    });
+    expect(ok("12:15am 复盘").patch.due_time).toBe("00:15");
+    expect(ok("12:15pm 复盘").patch.due_time).toBe("12:15");
+
+    const invalid = ok("25:99x");
+    expect(invalid.patch.due_time).toBeUndefined();
+    expect(invalid.patch.title).toContain("25:99x");
+    expect(invalid.preview.dueLabel).toBeNull();
+    expect(ok("13pm 复盘").patch.due_time).toBeUndefined();
+  });
+
   it("组合输入解析并清理标题", () => {
     for (const [text, date, time, title] of [
       ["明天 15:00 提交报告", "2026-12-10", "15:00", "提交报告"],
