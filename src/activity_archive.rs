@@ -328,26 +328,83 @@ fn read_archive_header(row: &rusqlite::Row<'_>) -> Result<(i64, String, String, 
     Ok((day, min_date, max_date, count))
 }
 
-/// Validate all headers before trusting their dates to select payloads. Keep
-/// only the earliest bounded date; no compressed data is read in this scan.
-fn validate_headers(conn: &Connection) -> Result<Option<String>, String> {
+/// Validated metadata for one archived UTC day. `payload_len` lets report
+/// caches detect a payload replaced in place without decompressing it first.
+#[derive(Clone, Debug)]
+pub(crate) struct ArchiveHeader {
+    pub utc_day: i64,
+    pub version: i64,
+    pub min_date: String,
+    pub max_date: String,
+    pub row_count: i64,
+    pub payload_len: i64,
+}
+
+/// Validate all headers before trusting their dates to select payloads and
+/// return the metadata needed to decode only the requested days. No compressed
+/// data is read in this scan.
+pub(crate) fn validate_archive_headers(
+    conn: &Connection,
+) -> Result<(Option<String>, Vec<ArchiveHeader>), String> {
     let mut query = conn
         .prepare(
             "SELECT utc_day,version,
          CASE WHEN length(CAST(min_date AS BLOB))=10 THEN min_date ELSE NULL END,
-         CASE WHEN length(CAST(max_date AS BLOB))=10 THEN max_date ELSE NULL END,row_count
+         CASE WHEN length(CAST(max_date AS BLOB))=10 THEN max_date ELSE NULL END,row_count,
+         COALESCE(length(payload),-1)
          FROM activity_archive ORDER BY utc_day",
         )
         .map_err(|e| e.to_string())?;
     let mut cursor = query.query([]).map_err(|e| e.to_string())?;
     let mut earliest: Option<String> = None;
+    let mut headers = Vec::new();
     while let Some(row) = cursor.next().map_err(|e| e.to_string())? {
-        let (_, min_date, _, _) = read_archive_header(row)?;
+        let (utc_day, min_date, max_date, row_count) = read_archive_header(row)?;
+        let version: i64 = row.get(1).map_err(|e| e.to_string())?;
+        let payload_len: i64 = row.get(5).map_err(|e| e.to_string())?;
         if earliest.as_ref().is_none_or(|date| min_date < *date) {
-            earliest = Some(min_date);
+            earliest = Some(min_date.clone());
         }
+        headers.push(ArchiveHeader {
+            utc_day,
+            version,
+            min_date,
+            max_date,
+            row_count,
+            payload_len,
+        });
     }
-    Ok(earliest)
+    Ok((earliest, headers))
+}
+
+fn validate_headers(conn: &Connection) -> Result<Option<String>, String> {
+    Ok(validate_archive_headers(conn)?.0)
+}
+
+/// Decode one already validated archive day for report rollups.
+pub(crate) fn decode_archive_day(
+    conn: &Connection,
+    header: &ArchiveHeader,
+) -> Result<Vec<Bucket>, String> {
+    let payload: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT CASE WHEN length(payload)<=?2 THEN payload ELSE NULL END
+             FROM activity_archive WHERE utc_day=?1",
+            params![header.utc_day, MAX_COMPRESSED_BYTES as i64],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?
+        .flatten();
+    let payload =
+        payload.ok_or("活动归档在读取期间发生变化或压缩数据超过大小限制")?;
+    unpack(
+        &payload,
+        header.utc_day,
+        header.row_count,
+        &header.min_date,
+        &header.max_date,
+    )
 }
 
 fn decode_archive_row(row: &rusqlite::Row<'_>) -> Result<(i64, Vec<Bucket>), String> {

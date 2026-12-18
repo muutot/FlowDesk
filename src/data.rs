@@ -475,6 +475,16 @@ impl MonitorData {
         }
         rows
     }
+    /// Sorted live minute delta inside a report range. Values are cloned once
+    /// under the data lock so report queries can run without holding it.
+    pub fn pending_in_range(&self, start: &str, end: &str) -> Vec<crate::analytics::Bucket> {
+        self.activity
+            .pending
+            .values()
+            .filter(|row| row.date.as_str() >= start && row.date.as_str() <= end)
+            .cloned()
+            .collect()
+    }
     /// Idempotent full-day writes: retrying a partially successful save cannot
     /// lose or double-count input. Clear pending deltas only after every write.
     pub fn has_pending_changes(&self) -> bool {

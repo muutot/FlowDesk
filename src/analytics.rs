@@ -3,7 +3,7 @@ use crate::data::EventKind;
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{params, Connection};
 use serde::{ser::SerializeSeq, Deserialize, Serialize, Serializer};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -58,6 +58,19 @@ impl ActivityBuffer {
 }
 pub struct ActivityStore {
     conn: Connection,
+    /// Decoded per-local-date summaries of archived UTC days. Keyed by UTC day
+    /// with a header/payload-size fingerprint; store mutations invalidate the
+    /// affected days explicitly.
+    archive_cache: std::sync::Mutex<HashMap<i64, CachedArchiveDay>>,
+    #[cfg(test)]
+    archive_decode_count: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    persisted_base_calls: std::sync::atomic::AtomicU64,
+}
+
+struct CachedArchiveDay {
+    fingerprint: u64,
+    fragments: Vec<(String, Arc<ActivitySummary>)>,
 }
 pub(crate) struct ActivitySnapshot<'a> {
     store: &'a ActivityStore,
@@ -89,16 +102,23 @@ impl ActivityStore {
             CREATE INDEX IF NOT EXISTS activity_date ON minute_activity(date);",
         )
         .map_err(|e| e.to_string())?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            archive_cache: std::sync::Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            archive_decode_count: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            persisted_base_calls: std::sync::atomic::AtomicU64::new(0),
+        })
     }
     /// Commit the entire pending delta atomically. Caller only clears it on success.
     pub fn flush(&mut self, rows: &BTreeMap<(i64, Arc<str>), Bucket>) -> Result<(), String> {
+        let days: BTreeSet<i64> = rows
+            .values()
+            .map(|row| crate::activity_archive::utc_day(row.minute))
+            .collect();
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        crate::activity_archive::rehydrate_days(
-            &tx,
-            rows.values()
-                .map(|row| crate::activity_archive::utc_day(row.minute)),
-        )?;
+        crate::activity_archive::rehydrate_days(&tx, days.iter().copied())?;
         for b in rows.values() {
             tx.execute(
                 "INSERT INTO minute_activity VALUES(?1,?2,?3,?4,?5,?6,?7)
@@ -117,13 +137,19 @@ impl ActivityStore {
             )
             .map_err(|e| e.to_string())?;
         }
-        tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())?;
+        self.invalidate_archive_days(days);
+        Ok(())
     }
     pub(crate) fn archive_one_day(
         &mut self,
         cutoff_utc_day: i64,
     ) -> Result<Option<crate::activity_archive::ArchiveOutcome>, String> {
-        crate::activity_archive::archive_one_day(&mut self.conn, cutoff_utc_day)
+        let outcome = crate::activity_archive::archive_one_day(&mut self.conn, cutoff_utc_day)?;
+        if let Some(outcome) = &outcome {
+            self.invalidate_archive_days([outcome.utc_day]);
+        }
+        Ok(outcome)
     }
     pub fn range(&self, start: &str, end: &str) -> Result<Vec<Bucket>, String> {
         let mut rows = Vec::new();
@@ -133,6 +159,225 @@ impl ActivityStore {
         })?;
         Ok(rows)
     }
+    fn invalidate_archive_days(&self, days: impl IntoIterator<Item = i64>) {
+        let mut cache = self
+            .archive_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for day in days {
+            cache.remove(&day);
+        }
+    }
+    fn archive_fragments(
+        &self,
+        header: &crate::activity_archive::ArchiveHeader,
+    ) -> Result<Vec<(String, Arc<ActivitySummary>)>, String> {
+        let fingerprint = archive_fingerprint(header);
+        {
+            let cache = self
+                .archive_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(entry) = cache.get(&header.utc_day) {
+                if entry.fingerprint == fingerprint {
+                    return Ok(entry.fragments.clone());
+                }
+            }
+        }
+        let rows = crate::activity_archive::decode_archive_day(&self.conn, header)?;
+        #[cfg(test)]
+        self.archive_decode_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let fragments = build_archive_fragments(rows);
+        let mut cache = self
+            .archive_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.insert(
+            header.utc_day,
+            CachedArchiveDay {
+                fingerprint,
+                fragments: fragments.clone(),
+            },
+        );
+        Ok(fragments)
+    }
+    /// Build the persisted portion of a report exactly once per data revision.
+    /// Archived UTC days contribute cached per-local-date rollups, so a live
+    /// event or an unrelated save never decompresses history again. The raw
+    /// cursor is merged in minute order with those rollups and at most keeps
+    /// the latest minute open for the live overlay.
+    pub(crate) fn persisted_base(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<ActivityBase, String> {
+        #[cfg(test)]
+        self.persisted_base_calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let has_archive = crate::activity_archive::table_exists(&self.conn)?;
+        let (archived_earliest, headers) = if has_archive {
+            crate::activity_archive::validate_archive_headers(&self.conn)?
+        } else {
+            (None, Vec::new())
+        };
+        let raw_earliest: Option<String> = self
+            .conn
+            .query_row("SELECT MIN(date) FROM minute_activity", [], |row| {
+                row.get(0)
+            })
+            .map_err(|e| e.to_string())?;
+        let coverage = match (raw_earliest, archived_earliest) {
+            (Some(raw), Some(archived)) => Some(raw.min(archived)),
+            (raw, archived) => raw.or(archived),
+        };
+        let mut fragments: Vec<Arc<ActivitySummary>> = Vec::new();
+        for header in headers
+            .iter()
+            .filter(|header| header.min_date.as_str() <= end && header.max_date.as_str() >= start)
+        {
+            for (date, summary) in self.archive_fragments(header)? {
+                if date.as_str() >= start && date.as_str() <= end {
+                    fragments.push(summary);
+                }
+            }
+        }
+        fragments.sort_by_key(|summary| summary.first_minute);
+        let summary = match self.summarize_persisted(start, end, &fragments)? {
+            Some(summary) => summary,
+            None => {
+                // Raw and archived rows interleaved by minute (possible after
+                // an interrupted migration). Keep the strict streaming merge
+                // for exact ordering and duplicate detection.
+                let mut summary = ActivitySummary::new();
+                crate::activity_archive::visit_range(&self.conn, start, end, |row| {
+                    summary.push(row);
+                    Ok(())
+                })?;
+                summary
+            }
+        };
+        Ok(ActivityBase { summary, coverage })
+    }
+    fn summarize_persisted(
+        &self,
+        start: &str,
+        end: &str,
+        fragments: &[Arc<ActivitySummary>],
+    ) -> Result<Option<ActivitySummary>, String> {
+        let mut raw_query = self
+            .conn
+            .prepare(
+                "SELECT minute,date,app,keys,clicks,scrolls,active_mask
+                 FROM minute_activity WHERE date BETWEEN ?1 AND ?2 ORDER BY minute,app",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut raw = raw_query
+            .query_map(params![start, end], crate::activity_archive::read_bucket)
+            .map_err(|e| e.to_string())?;
+        let mut next_raw = raw.next().transpose().map_err(|e| e.to_string())?;
+        let mut summary = ActivitySummary::new();
+        let mut index = 0usize;
+        loop {
+            while let Some(fragment) = fragments.get(index) {
+                let first = fragment
+                    .first_minute
+                    .expect("closed archive fragment has a first minute");
+                let last = fragment
+                    .last_minute
+                    .expect("closed archive fragment has a last minute");
+                if let Some(row) = &next_raw {
+                    if row.minute < first {
+                        break;
+                    }
+                    if row.minute <= last {
+                        return Ok(None);
+                    }
+                }
+                if summary
+                    .last_seen_minute()
+                    .is_some_and(|seen| first <= seen)
+                {
+                    return Ok(None);
+                }
+                summary.close_minute();
+                summary.merge_closed_from(fragment);
+                index += 1;
+            }
+            let Some(row) = next_raw.take() else { break };
+            summary.push(row);
+            next_raw = raw.next().transpose().map_err(|e| e.to_string())?;
+        }
+        Ok(Some(summary))
+    }
+    fn append_pending(
+        &self,
+        base: &ActivityBase,
+        start: &str,
+        end: &str,
+        pending: &[Bucket],
+    ) -> Result<ActivityReport, String> {
+        let filtered: Vec<&Bucket> = pending
+            .iter()
+            .filter(|bucket| bucket.date.as_str() >= start && bucket.date.as_str() <= end)
+            .collect();
+        let appendable = match (base.summary.last_seen_minute(), filtered.first()) {
+            (_, None) | (None, _) => true,
+            (Some(last), Some(first)) => {
+                first.minute > last
+                    || (first.minute == last && base.summary.has_open_minute())
+            }
+        };
+        if appendable {
+            let mut summary = base.summary.clone();
+            for bucket in &filtered {
+                summary.push_ref(bucket);
+            }
+            let coverage = base
+                .coverage
+                .clone()
+                .or_else(|| filtered.iter().map(|bucket| bucket.date.clone()).min());
+            return Ok(summary.finish(coverage));
+        }
+        let coverage = base
+            .coverage
+            .clone()
+            .or_else(|| filtered.iter().map(|bucket| bucket.date.clone()).min());
+        let mut summary = ActivitySummary::new();
+        let mut index = 0usize;
+        crate::activity_archive::visit_range(&self.conn, start, end, |mut row| {
+            while let Some(bucket) = filtered.get(index) {
+                if (bucket.minute, bucket.app.as_str()) < (row.minute, row.app.as_str()) {
+                    summary.push_ref(bucket);
+                    index += 1;
+                } else {
+                    break;
+                }
+            }
+            if let Some(bucket) = filtered.get(index) {
+                if (bucket.minute, bucket.app.as_str()) == (row.minute, row.app.as_str()) {
+                    row.merge(bucket);
+                    index += 1;
+                }
+            }
+            summary.push(row);
+            Ok(())
+        })?;
+        for bucket in &filtered[index..] {
+            summary.push_ref(bucket);
+        }
+        Ok(summary.finish(coverage))
+    }
+    /// Use a previously built persisted rollup and overlay only live rows.
+    pub(crate) fn report_with_base(
+        &self,
+        base: &ActivityBase,
+        start: &str,
+        end: &str,
+        pending: &[Bucket],
+    ) -> Result<ActivityReport, String> {
+        self.append_pending(base, start, end, pending)
+    }
     /// Merge the small live delta while stepping the ordered database cursor.
     /// Reports never materialize or re-key the full minute history.
     pub fn report(
@@ -141,14 +386,13 @@ impl ActivityStore {
         end: &str,
         pending: &BTreeMap<(i64, Arc<str>), Bucket>,
     ) -> Result<ActivityReport, String> {
-        let coverage = crate::activity_archive::coverage_start(&self.conn)?
-            .or_else(|| pending.values().map(|b| b.date.clone()).min());
-        let mut summary = ActivitySummary::new();
-        self.visit_range(start, end, pending, |row| {
-            summary.push(row);
-            Ok(())
-        })?;
-        Ok(summary.finish(coverage))
+        let base = self.persisted_base(start, end)?;
+        let rows: Vec<Bucket> = pending
+            .values()
+            .filter(|bucket| bucket.date.as_str() >= start && bucket.date.as_str() <= end)
+            .cloned()
+            .collect();
+        self.report_with_base(&base, start, end, &rows)
     }
     fn visit_range(
         &self,
@@ -208,18 +452,30 @@ impl ActivityStore {
     pub(crate) fn unblock_writes_for_test(&self) {
         self.conn.execute_batch("PRAGMA query_only=OFF").unwrap();
     }
+    #[cfg(test)]
+    pub(crate) fn archive_decode_count_for_test(&self) -> u64 {
+        self.archive_decode_count
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(test)]
+    pub(crate) fn persisted_base_calls_for_test(&self) -> u64 {
+        self.persisted_base_calls
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
     /// Upsert imported rows, not add: restoring the same backup twice is safe.
     pub fn replace_import(&mut self, rows: &[Bucket]) -> Result<(), String> {
+        let days: BTreeSet<i64> = rows
+            .iter()
+            .map(|row| crate::activity_archive::utc_day(row.minute))
+            .collect();
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        crate::activity_archive::rehydrate_days(
-            &tx,
-            rows.iter()
-                .map(|row| crate::activity_archive::utc_day(row.minute)),
-        )?;
+        crate::activity_archive::rehydrate_days(&tx, days.iter().copied())?;
         for b in rows {
             tx.execute("INSERT INTO minute_activity VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(minute,app) DO UPDATE SET date=excluded.date,keys=excluded.keys,clicks=excluded.clicks,scrolls=excluded.scrolls,active_mask=excluded.active_mask",params![b.minute,b.date,b.app,i64::try_from(b.keys).map_err(|_|"按键计数过大")?,i64::try_from(b.clicks).map_err(|_|"点击计数过大")?,i64::try_from(b.scrolls).map_err(|_|"滚动计数过大")?,i64::try_from(b.active_mask).map_err(|_|"活动秒位图无效")?]).map_err(|e|e.to_string())?;
         }
-        tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())?;
+        self.invalidate_archive_days(days);
+        Ok(())
     }
 
     /// Add imported rows to existing minute buckets (merge mode). Counters are
@@ -232,12 +488,12 @@ impl ActivityStore {
             i64::try_from(b.scrolls).map_err(|_| "滚动计数过大")?;
             i64::try_from(b.active_mask).map_err(|_| "活动秒位图无效")?;
         }
+        let days: BTreeSet<i64> = rows
+            .iter()
+            .map(|row| crate::activity_archive::utc_day(row.minute))
+            .collect();
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
-        crate::activity_archive::rehydrate_days(
-            &tx,
-            rows.iter()
-                .map(|row| crate::activity_archive::utc_day(row.minute)),
-        )?;
+        crate::activity_archive::rehydrate_days(&tx, days.iter().copied())?;
         for b in rows {
             tx.execute(
                 "INSERT INTO minute_activity VALUES(?1,?2,?3,?4,?5,?6,?7)
@@ -257,7 +513,9 @@ impl ActivityStore {
             )
             .map_err(|e| e.to_string())?;
         }
-        tx.commit().map_err(|e| e.to_string())
+        tx.commit().map_err(|e| e.to_string())?;
+        self.invalidate_archive_days(days);
+        Ok(())
     }
     pub fn coverage_start(&self) -> Option<String> {
         crate::activity_archive::coverage_start(&self.conn)
@@ -353,14 +611,54 @@ pub fn summarize(rows: &[Bucket], coverage_start: Option<String>) -> ActivityRep
     summary.finish(coverage_start)
 }
 
+pub(crate) struct ActivityBase {
+    summary: ActivitySummary,
+    coverage: Option<String>,
+}
+
+fn archive_fingerprint(header: &crate::activity_archive::ArchiveHeader) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    header.utc_day.hash(&mut hasher);
+    header.version.hash(&mut hasher);
+    header.min_date.hash(&mut hasher);
+    header.max_date.hash(&mut hasher);
+    header.row_count.hash(&mut hasher);
+    header.payload_len.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn build_archive_fragments(
+    rows: Vec<Bucket>,
+) -> Vec<(String, Arc<ActivitySummary>)> {
+    let mut by_date: BTreeMap<String, ActivitySummary> = BTreeMap::new();
+    for row in rows {
+        let date = row.date.clone();
+        by_date
+            .entry(date)
+            .or_insert_with(ActivitySummary::new)
+            .push(row);
+    }
+    by_date
+        .into_iter()
+        .map(|(date, mut summary)| {
+            summary.close_minute();
+            (date, Arc::new(summary))
+        })
+        .collect()
+}
+
 /// Holds one minute, application/day aggregates, and the newest 30 sessions.
 /// Memory is independent of the number of historical minute records.
+#[derive(Clone)]
 struct ActivitySummary {
     minute: Option<Bucket>,
     apps: HashMap<String, AppActivity>,
     hourly: Vec<ActivityPoint>,
     daily: BTreeMap<String, ActivityPoint>,
     sessions: VecDeque<Session>,
+    first_minute: Option<i64>,
+    first_session: Option<Session>,
     last_minute: Option<i64>,
     active_seconds: u64,
     active_minutes: u64,
@@ -381,6 +679,8 @@ impl ActivitySummary {
                 .collect(),
             daily: BTreeMap::new(),
             sessions: VecDeque::with_capacity(30),
+            first_minute: None,
+            first_session: None,
             last_minute: None,
             active_seconds: 0,
             active_minutes: 0,
@@ -408,9 +708,43 @@ impl ActivitySummary {
             self.minute = Some(row);
         }
     }
+    fn push_ref(&mut self, row: &Bucket) {
+        let app = self
+            .apps
+            .entry(row.app.clone())
+            .or_insert_with(|| AppActivity {
+                app: row.app.clone(),
+                ..Default::default()
+            });
+        app.keys += row.keys;
+        app.clicks += row.clicks;
+        app.scrolls += row.scrolls;
+        app.active_seconds += u64::from(row.active_mask.count_ones());
+        if self.minute.as_ref().is_some_and(|b| b.minute == row.minute) {
+            self.minute.as_mut().unwrap().merge(row);
+        } else {
+            self.finish_minute();
+            self.minute = Some(row.clone());
+        }
+    }
+    fn has_open_minute(&self) -> bool {
+        self.minute.is_some()
+    }
+    fn last_seen_minute(&self) -> Option<i64> {
+        self.minute
+            .as_ref()
+            .map(|bucket| bucket.minute)
+            .or(self.last_minute)
+    }
+    fn close_minute(&mut self) {
+        self.finish_minute();
+    }
     fn finish_minute(&mut self) {
         let Some(b) = self.minute.take() else { return };
         let minute = b.minute;
+        if self.first_minute.is_none() {
+            self.first_minute = Some(minute);
+        }
         let sec = u64::from(b.active_mask.count_ones());
         self.active_seconds += sec;
         self.active_minutes += 1;
@@ -449,6 +783,9 @@ impl ActivitySummary {
                 end: stamp.clone(),
                 ..Default::default()
             });
+            if self.first_session.is_none() {
+                self.first_session = self.sessions.back().cloned();
+            }
         }
         if let Some(s) = self.sessions.back_mut() {
             s.end = stamp;
@@ -456,8 +793,113 @@ impl ActivitySummary {
             s.keys += b.keys;
             s.clicks += b.clicks;
             self.longest_session_seconds = self.longest_session_seconds.max(s.active_seconds);
+            if self.session_count == 1 {
+                self.first_session = Some(s.clone());
+            }
         }
         self.last_minute = Some(minute);
+    }
+    /// Append a finalized, later rollup. Both sides must have no open minute.
+    fn merge_closed_from(&mut self, right: &ActivitySummary) {
+        debug_assert!(self.minute.is_none());
+        debug_assert!(right.minute.is_none());
+        let Some(right_first) = right.first_minute else {
+            return;
+        };
+        if self.first_minute.is_none() {
+            *self = right.clone();
+            return;
+        }
+        let left_last = self.last_minute.expect("closed left rollup has last minute");
+        let merge_boundary = right_first - left_last < 300;
+        self.active_seconds += right.active_seconds;
+        self.active_minutes += right.active_minutes;
+        self.keys += right.keys;
+        for (app, other) in &right.apps {
+            let entry = self
+                .apps
+                .entry(app.clone())
+                .or_insert_with(|| AppActivity {
+                    app: app.clone(),
+                    ..Default::default()
+                });
+            entry.keys += other.keys;
+            entry.clicks += other.clicks;
+            entry.scrolls += other.scrolls;
+            entry.active_seconds += other.active_seconds;
+        }
+        for (left, right) in self.hourly.iter_mut().zip(&right.hourly) {
+            left.keys += right.keys;
+            left.clicks += right.clicks;
+            left.scrolls += right.scrolls;
+            left.active_seconds += right.active_seconds;
+        }
+        for (date, other) in &right.daily {
+            let entry = self.daily.entry(date.clone()).or_insert_with(|| ActivityPoint {
+                label: date.clone(),
+                ..Default::default()
+            });
+            entry.keys += other.keys;
+            entry.clicks += other.clicks;
+            entry.scrolls += other.scrolls;
+            entry.active_seconds += other.active_seconds;
+        }
+        let left_count = self.session_count;
+        let right_count = right.session_count;
+        let left_first = self.first_session.clone();
+        let mut sessions = std::mem::take(&mut self.sessions);
+        let mut right_sessions = right.sessions.clone();
+        if merge_boundary {
+            let left_last_session = sessions
+                .pop_back()
+                .expect("closed left rollup with rows has a session");
+            let right_first_session = if right_count <= right_sessions.len() {
+                right_sessions
+                    .pop_front()
+                    .expect("right first session is in the retained history")
+            } else {
+                right
+                    .first_session
+                    .clone()
+                    .expect("right rollup has its first session")
+            };
+            let merged = Session {
+                start: left_last_session.start,
+                end: right_first_session.end,
+                active_seconds: left_last_session.active_seconds
+                    + right_first_session.active_seconds,
+                keys: left_last_session.keys + right_first_session.keys,
+                clicks: left_last_session.clicks + right_first_session.clicks,
+            };
+            sessions.push_back(merged.clone());
+            sessions.extend(right_sessions);
+            while sessions.len() > 30 {
+                sessions.pop_front();
+            }
+            self.sessions = sessions;
+            self.session_count = left_count + right_count - 1;
+            self.first_session = if left_count == 1 {
+                Some(merged.clone())
+            } else {
+                left_first
+            };
+            self.longest_session_seconds = self
+                .longest_session_seconds
+                .max(right.longest_session_seconds)
+                .max(merged.active_seconds);
+        } else {
+            sessions.extend(right_sessions);
+            while sessions.len() > 30 {
+                sessions.pop_front();
+            }
+            self.sessions = sessions;
+            self.session_count = left_count + right_count;
+            self.first_session = left_first.or_else(|| right.first_session.clone());
+            self.longest_session_seconds = self
+                .longest_session_seconds
+                .max(right.longest_session_seconds);
+        }
+        self.last_minute = right.last_minute;
     }
     fn finish(mut self, coverage_start: Option<String>) -> ActivityReport {
         self.finish_minute();
@@ -791,5 +1233,96 @@ mod tests {
         assert!(store
             .report("2026-11-28", "2026-11-28", &BTreeMap::new())
             .is_err());
+    }
+    #[test]
+    fn merged_segments_match_full_stream_summary() {
+        let mut rows = Vec::new();
+        for day in 0..3 {
+            for session in 0..25 {
+                let base = day * 86_400 + session * 600;
+                for step in 0..3 {
+                    let minute = base + step * 60;
+                    let app = if (session + step) % 2 == 0 {
+                        "a.exe"
+                    } else {
+                        "b.exe"
+                    };
+                    let mut bucket =
+                        row(minute, app, 1_u64 << (step + (session % 20)));
+                    bucket.date = format!("2026-11-{:02}", 27 + day);
+                    bucket.keys = (session + step + 1) as u64;
+                    bucket.clicks = step as u64;
+                    rows.push(bucket);
+                }
+            }
+        }
+        let expected = summarize(&rows, None);
+        let cuts = [0, 50, 101, rows.len()];
+        let mut merged = ActivitySummary::new();
+        for pair in cuts.windows(2) {
+            let mut segment = ActivitySummary::new();
+            for bucket in &rows[pair[0]..pair[1]] {
+                segment.push(bucket.clone());
+            }
+            segment.close_minute();
+            merged.merge_closed_from(&segment);
+        }
+        let actual = merged.finish(None);
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+    #[test]
+    fn archived_day_rollups_are_composed_cached_and_overlaid() {
+        let mut store = ActivityStore::open(std::path::Path::new(":memory:")).unwrap();
+        let earlier = row(0, "a.exe", 4);
+        let before = row(86_160, "a.exe", 1);
+        let after = row(86_400, "b.exe", 2);
+        store
+            .replace_import(&[earlier.clone(), before.clone(), after.clone()])
+            .unwrap();
+        store.archive_one_day(2).unwrap().unwrap();
+        store.archive_one_day(2).unwrap().unwrap();
+        let base = store.persisted_base("2026-11-28", "2026-11-28").unwrap();
+        assert_eq!(store.archive_decode_count_for_test(), 2);
+        // Archived summaries are reused across any number of reports.
+        let _ = store.persisted_base("2026-11-28", "2026-11-28").unwrap();
+        assert_eq!(store.archive_decode_count_for_test(), 2);
+
+        let appended = row(86_460, "live.exe", 8);
+        let report = store
+            .report_with_base(
+                &base,
+                "2026-11-28",
+                "2026-11-28",
+                std::slice::from_ref(&appended),
+            )
+            .unwrap();
+        let expected = summarize(&[earlier.clone(), before.clone(), after.clone(), appended.clone()], Some("2026-11-28".into()));
+        assert_eq!(
+            serde_json::to_value(report).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+
+        let overlapping = row(86_400, "b.exe", 4);
+        let report = store
+            .report_with_base(
+                &base,
+                "2026-11-28",
+                "2026-11-28",
+                std::slice::from_ref(&overlapping),
+            )
+            .unwrap();
+        let mut merged_overlap = after;
+        merged_overlap.merge(&overlapping);
+        let expected = summarize(
+            &[earlier, before, merged_overlap],
+            Some("2026-11-28".into()),
+        );
+        assert_eq!(
+            serde_json::to_value(report).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
     }
 }

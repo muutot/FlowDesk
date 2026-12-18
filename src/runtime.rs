@@ -93,6 +93,24 @@ pub enum RuntimeMode {
     TestIsolated,
 }
 
+struct PersistedPeriod {
+    stats_by_day: HashMap<String, HashMap<String, u64>>,
+    apps_by_day: HashMap<String, HashMap<String, (u64, u64)>>,
+    counts: HashMap<String, u64>,
+    daily: BTreeMap<String, u64>,
+    apps: HashMap<String, (u64, u64)>,
+    peaks: (u64, u64),
+    activity: crate::analytics::ActivityBase,
+    degraded: bool,
+}
+
+struct HistoryCacheEntry {
+    start: String,
+    end: String,
+    persist_revision: u64,
+    period: Arc<PersistedPeriod>,
+}
+
 pub struct Runtime {
     operation: Mutex<()>,
     pub change_tx: watch::Sender<()>,
@@ -126,6 +144,10 @@ pub struct Runtime {
     /// revision, so an active-typing report miss only recomputes the current
     /// period instead of both (halving DB query batches).
     previous_cache: Mutex<Option<((String, String, u64), Arc<Value>)>>,
+    /// Persisted aggregates for a report range, valid for one persist
+    /// revision. Live input events only add the tiny in-memory overlay, so
+    /// typing never rescans summary tables, archives or raw minute rows.
+    history_cache: Mutex<Vec<HistoryCacheEntry>>,
 }
 impl Runtime {
     pub async fn start(data_dir: PathBuf) -> Result<Arc<Self>, String> {
@@ -236,6 +258,7 @@ impl Runtime {
             timer: Mutex::new(None),
             report_cache: Mutex::new(None),
             previous_cache: Mutex::new(None),
+            history_cache: Mutex::new(Vec::new()),
         });
         if capture {
             listener::start_with_feedback(
@@ -488,6 +511,7 @@ impl Runtime {
         if result.is_ok() {
             *self.report_cache.lock() = None;
             *self.previous_cache.lock() = None;
+            self.history_cache.lock().clear();
         }
         result
     }
@@ -496,6 +520,7 @@ impl Runtime {
         if result.is_ok() {
             *self.report_cache.lock() = None;
             *self.previous_cache.lock() = None;
+            self.history_cache.lock().clear();
         }
         result
     }
@@ -504,6 +529,7 @@ impl Runtime {
         if result.is_ok() {
             *self.report_cache.lock() = None;
             *self.previous_cache.lock() = None;
+            self.history_cache.lock().clear();
         }
         result
     }
@@ -514,6 +540,7 @@ impl Runtime {
         self.category_store().merge_app(from, to)?;
         *self.report_cache.lock() = None;
         *self.previous_cache.lock() = None;
+        self.history_cache.lock().clear();
         Ok(())
     }
 
@@ -528,6 +555,7 @@ impl Runtime {
         let _operation = self.operation.lock();
         self.report_cache.lock().take();
         self.previous_cache.lock().take();
+        self.history_cache.lock().clear();
     }
     /// Memory-only catch-up on show/subscribe or a lagged bounded stream.
     pub fn live_key_counts(&self) -> Vec<listener::CountUpdate> {
@@ -620,9 +648,87 @@ impl Runtime {
         *self.report_cache.lock() = Some((key, value.clone()));
         Ok(value)
     }
+    fn persisted_period(
+        &self,
+        start: &str,
+        end: &str,
+        persist_revision: u64,
+    ) -> Result<Arc<PersistedPeriod>, String> {
+        {
+            let cache = self.history_cache.lock();
+            if let Some(entry) = cache.iter().find(|entry| {
+                entry.persist_revision == persist_revision
+                    && entry.start == start
+                    && entry.end == end
+            }) {
+                if !entry.period.degraded {
+                    return Ok(entry.period.clone());
+                }
+            }
+        }
+        let db = self.db.lock();
+        // One wide-table scan each for stats and apps feeds both the per-day
+        // maps and the pre-aggregated range totals.
+        let stats_by_day = db.stats_by_day_checked(start, end)?;
+        let apps_by_day = db.apps_by_day_checked(start, end)?;
+        let mut peaks = (0, 0);
+        for (_, k, c) in db.peaks_checked(start, end)? {
+            peaks.0 = peaks.0.max(k);
+            peaks.1 = peaks.1.max(c);
+        }
+        let degraded = db.read_degraded();
+        let activity = self.activity.lock().persisted_base(start, end)?;
+        drop(db);
+        let mut counts: HashMap<String, u64> = HashMap::new();
+        let mut daily: BTreeMap<String, u64> = BTreeMap::new();
+        for (date, per_day) in &stats_by_day {
+            daily.insert(date.clone(), per_day.values().sum());
+            for (k, v) in per_day {
+                *counts.entry(k.clone()).or_insert(0) += v;
+            }
+        }
+        let mut apps: HashMap<String, (u64, u64)> = HashMap::new();
+        for per_day in apps_by_day.values() {
+            for (app, &(k, c)) in per_day {
+                let entry = apps.entry(app.clone()).or_insert((0, 0));
+                entry.0 += k;
+                entry.1 += c;
+            }
+        }
+        let period = Arc::new(PersistedPeriod {
+            stats_by_day,
+            apps_by_day,
+            counts,
+            daily,
+            apps,
+            peaks,
+            activity,
+            degraded,
+        });
+        let mut cache = self.history_cache.lock();
+        cache.retain(|entry| entry.persist_revision == persist_revision);
+        if cache.len() >= 4 {
+            cache.remove(0);
+        }
+        cache.push(HistoryCacheEntry {
+            start: start.to_string(),
+            end: end.to_string(),
+            persist_revision,
+            period: period.clone(),
+        });
+        Ok(period)
+    }
     fn period(&self, start: &str, end: &str) -> Result<Value, String> {
-        // Keep lock order consistent with flush; persisted + pending is one snapshot.
-        let (live_counts, live_apps, live_peaks, pending, live_revision) = {
+        // Persisted history and live deltas are captured with one consistent
+        // persist revision; concurrent flush/import is excluded by operation.
+        let (
+            live_counts,
+            live_apps,
+            live_peaks,
+            pending,
+            live_revision,
+            persist_revision,
+        ) = {
             let db = self.db.lock();
             let mut d = self.data.write();
             d.ensure_day_bases(&db)?;
@@ -630,13 +736,9 @@ impl Runtime {
                 d.counts_in_range(start, end),
                 d.apps_in_range(start, end),
                 d.peaks_in_range(start, end),
-                d.activity
-                    .pending
-                    .iter()
-                    .filter(|(_, row)| row.date.as_str() >= start && row.date.as_str() <= end)
-                    .map(|(key, row)| (key.clone(), row.clone()))
-                    .collect::<BTreeMap<_, _>>(),
+                d.pending_in_range(start, end),
                 d.revision(),
+                d.persist_revision(),
             );
             drop(d);
             drop(db);
@@ -649,37 +751,12 @@ impl Runtime {
             .map(|(date, counts)| (date, counts))
             .collect();
         let live_snapshot = json!({"revision": live_revision, "days": live_days});
-        let db = self.db.lock();
-        let activity = self.activity.lock();
-        // One wide-table scan feeds all three folds: per-key range totals,
-        // per-day totals, and (below) the app aggregate. `stats_range_checked`
-        // used to issue a second, identical SUM() scan; summing the same
-        // non-zero cells here yields identical values with half the DB work.
-        let persisted_by_day = db.stats_by_day_checked(start, end)?;
-        let mut counts: HashMap<String, u64> = HashMap::new();
-        for per_day in persisted_by_day.values() {
-            for (k, v) in per_day {
-                *counts.entry(k.clone()).or_insert(0) += v;
-            }
-        }
-        let mut daily: BTreeMap<String, u64> = persisted_by_day
-            .iter()
-            .map(|(date, map)| (date.clone(), map.values().sum()))
-            .collect();
-        let apps_by_day = db.apps_by_day_checked(start, end)?;
-        // Same elimination for the app table: `apps_by_day_checked` already
-        // scanned it, so fold the range aggregate from that map instead of a
-        // second `GROUP BY app` pass.
-        let mut apps: HashMap<String, (u64, u64)> = HashMap::new();
-        for per_day in apps_by_day.values() {
-            for (app, &(k, c)) in per_day {
-                let entry = apps.entry(app.clone()).or_insert((0, 0));
-                entry.0 += k;
-                entry.1 += c;
-            }
-        }
+        let history = self.persisted_period(start, end, persist_revision)?;
+        let mut counts = history.counts.clone();
+        let mut daily = history.daily.clone();
+        let mut apps = history.apps.clone();
         for (date, live) in live_counts {
-            if let Some(persisted) = persisted_by_day.get(&date) {
+            if let Some(persisted) = history.stats_by_day.get(&date) {
                 for (k, v) in persisted {
                     if let Some(n) = counts.get_mut(k) {
                         *n = n.saturating_sub(*v);
@@ -692,7 +769,7 @@ impl Runtime {
             daily.insert(date, live.values().sum());
         }
         for (date, live) in live_apps {
-            if let Some(persisted) = apps_by_day.get(&date) {
+            if let Some(persisted) = history.apps_by_day.get(&date) {
                 for (app, (k, c)) in persisted {
                     if let Some(n) = apps.get_mut(app) {
                         n.0 = n.0.saturating_sub(*k);
@@ -706,14 +783,13 @@ impl Runtime {
                 n.1 += c;
             }
         }
-        let mut peaks = (0, 0);
-        for (_, k, c) in db.peaks_checked(start, end)? {
-            peaks.0 = peaks.0.max(k);
-            peaks.1 = peaks.1.max(c);
-        }
+        let mut peaks = history.peaks;
         peaks.0 = peaks.0.max(live_peaks.0);
         peaks.1 = peaks.1.max(live_peaks.1);
-        let report = activity.report(start, end, &pending)?;
+        let report = {
+            let activity = self.activity.lock();
+            activity.report_with_base(&history.activity, start, end, &pending)?
+        };
         let mut ranked:Vec<_>=apps.into_iter().map(|(app,(keys,clicks))|json!({"app":app,"keys":keys,"clicks":clicks,"total":keys+clicks})).collect();
         ranked.sort_by_key(|a| std::cmp::Reverse(a["total"].as_u64().unwrap_or(0)));
         let (a, b) = analytics::validate_range(start, end)?;
@@ -1409,6 +1485,7 @@ mod tests {
             timer: Mutex::new(None),
             report_cache: Mutex::new(None),
             previous_cache: Mutex::new(None),
+            history_cache: Mutex::new(Vec::new()),
         }
     }
     fn runtime() -> Runtime {
@@ -1669,6 +1746,71 @@ mod tests {
         let third = rt.report(&today, &today).unwrap();
         assert_eq!(third["current"]["totals"]["total"], 12);
         assert_ne!(third, first);
+    }
+
+    #[test]
+    fn live_events_reuse_persisted_report_and_archived_day_summaries() {
+        let rt = runtime();
+        let archived_at = Local::now() - Duration::days(2);
+        let archived_minute = archived_at.timestamp().div_euclid(60) * 60;
+        let archived_date = archived_at.format("%Y-%m-%d").to_string();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        {
+            let mut activity = rt.activity.lock();
+            activity
+                .replace_import(&[crate::analytics::Bucket {
+                    minute: archived_minute,
+                    date: archived_date.clone(),
+                    app: "old.exe".into(),
+                    keys: 7,
+                    clicks: 2,
+                    scrolls: 0,
+                    active_mask: 3,
+                }])
+                .unwrap();
+            let cutoff = crate::activity_archive::utc_day(archived_minute) + 1;
+            activity.archive_one_day(cutoff).unwrap().unwrap();
+        }
+        let first = rt.report(&archived_date, &today).unwrap();
+        assert_eq!(first["current"]["activity"]["apps"][0]["app"], "old.exe");
+        let base_calls = rt.activity.lock().persisted_base_calls_for_test();
+        assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 1);
+
+        for _ in 0..3 {
+            rt.data.write().record_event(
+                "a",
+                crate::data::EventKind::Keyboard,
+                &Arc::from("live.exe"),
+            );
+        }
+        let second = rt.report(&archived_date, &today).unwrap();
+        assert_eq!(second["current"]["totals"]["total"], 3);
+        assert_eq!(rt.activity.lock().persisted_base_calls_for_test(), base_calls);
+        assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 1);
+
+        rt.flush().unwrap();
+        let third = rt.report(&archived_date, &today).unwrap();
+        assert_eq!(third["current"]["totals"]["total"], 3);
+        assert_eq!(
+            rt.activity.lock().persisted_base_calls_for_test(),
+            base_calls + 2
+        );
+        // The save rescans raw rows but reuses cached archive day summaries
+        // instead of decompressing historical payloads again.
+        assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 1);
+
+        rt.data.write().record_event(
+            "b",
+            crate::data::EventKind::Keyboard,
+            &Arc::from("live.exe"),
+        );
+        let fourth = rt.report(&archived_date, &today).unwrap();
+        assert_eq!(fourth["current"]["totals"]["total"], 4);
+        assert_eq!(
+            rt.activity.lock().persisted_base_calls_for_test(),
+            base_calls + 2
+        );
+        assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 1);
     }
 
     #[test]
