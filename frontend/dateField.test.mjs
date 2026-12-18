@@ -231,6 +231,14 @@ describe("日期时间六框与穿透修复", () => {
     expect(dtf).not.toContain("Date.now()");
   });
 
+  it("日期弹层翻月只更新视图，不改写已提交日期", () => {
+    expect(dtf).toContain("<DateCalendarPanel");
+    expect(dtf).toContain(
+      "setViewMonth(shiftCalendarMonth(calendarView, delta))",
+    );
+    expect(dtf).not.toContain("const next = new Date(dateObj.getFullYear()");
+  });
+
   it("详情 overlay portal 到 body（修穿透）", () => {
     expect(page).toContain("createPortal(");
     expect(page).toContain("document.body");

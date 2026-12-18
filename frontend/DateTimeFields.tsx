@@ -22,6 +22,116 @@ export function validDateTime(date: string, time: string): boolean {
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 
+export type CalendarMonth = { year: number; month: number };
+
+/** Month shown by the calendar popup when it opens from a committed date. */
+export function calendarMonthFromDate(
+  date: string,
+  now = new Date(),
+): CalendarMonth {
+  if (date && validDateTime(date, "")) {
+    const [year, month] = date.split("-").map(Number);
+    return { year, month };
+  }
+  return { year: now.getFullYear(), month: now.getMonth() + 1 };
+}
+
+/** Browse to another month without deriving or emitting a committed date. */
+export function shiftCalendarMonth(
+  view: CalendarMonth,
+  delta: number,
+): CalendarMonth {
+  const total = Math.max(
+    12,
+    Math.min(9999 * 12 + 11, view.year * 12 + (view.month - 1) + delta),
+  );
+  return { year: Math.floor(total / 12), month: (total % 12) + 1 };
+}
+
+export function calendarMonthCells(view: CalendarMonth): (number | null)[] {
+  const firstDow =
+    (new Date(view.year, view.month - 1, 1).getDay() + 6) % 7;
+  const daysInMonth = new Date(view.year, view.month, 0).getDate();
+  return [
+    ...Array.from({ length: firstDow }, () => null),
+    ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
+  ];
+}
+
+export function formatCalendarDate(view: CalendarMonth, day: number): string {
+  return `${pad(view.year, 4)}-${pad(view.month)}-${pad(day)}`;
+}
+
+/** Pure calendar body: navigation only moves the view, selection commits a day. */
+export function DateCalendarPanel({
+  view,
+  selectedDate,
+  today,
+  onShiftMonth,
+  onSelectDay,
+}: {
+  view: CalendarMonth;
+  selectedDate: string;
+  today: string;
+  onShiftMonth: (delta: number) => void;
+  onSelectDay: (day: number) => void;
+}) {
+  const cells = calendarMonthCells(view);
+  return (
+    <>
+      <div className="dt-cal-head">
+        <button
+          type="button"
+          className="dt-cal-nav"
+          aria-label="上一月"
+          onClick={() => onShiftMonth(-1)}
+        >
+          ‹
+        </button>
+        <b>
+          {view.year} 年 {view.month} 月
+        </b>
+        <button
+          type="button"
+          className="dt-cal-nav"
+          aria-label="下一月"
+          onClick={() => onShiftMonth(1)}
+        >
+          ›
+        </button>
+      </div>
+      <div className="dt-cal-grid">
+        {WEEKDAYS.map((w) => (
+          <span className="dt-cal-wd" key={w}>
+            {w}
+          </span>
+        ))}
+        {cells.map((day, i) =>
+          day === null ? (
+            <span className="dt-cal-empty" key={"e" + i} />
+          ) : (
+            <button
+              type="button"
+              key={day}
+              className={[
+                selectedDate === formatCalendarDate(view, day)
+                  ? "selected"
+                  : "",
+                today === formatCalendarDate(view, day) ? "today" : "",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+              onClick={() => onSelectDay(day)}
+            >
+              {day}
+            </button>
+          ),
+        )}
+      </div>
+    </>
+  );
+}
+
 /**
  * Split date+time into two fields — the date shell (年/月/日) and the time
  * shell (时/分/秒) — each with fixed in-field separators and its own themed
@@ -46,6 +156,7 @@ export function DateTimeFields({
   const [y, m, d] = date.split("-");
   const [hh, mm, ss] = time.split(":");
   const [open, setOpen] = useState<null | "time" | "date">(null);
+  const [viewMonth, setViewMonth] = useState<CalendarMonth | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const dateTrigRef = useRef<HTMLButtonElement>(null);
   const timeTrigRef = useRef<HTMLButtonElement>(null);
@@ -170,19 +281,6 @@ export function DateTimeFields({
 
   const view = (() => {
     if (!open) return null;
-    const dateObj = (() => {
-      if (y && m && inRange(m, 1, 12, 2)) {
-        return new Date(Number(y.padStart(4, "0")), Number(m) - 1, 1);
-      }
-      const now = new Date();
-      return new Date(now.getFullYear(), now.getMonth(), 1);
-    })();
-    const firstDow = (new Date(dateObj.getFullYear(), dateObj.getMonth(), 1).getDay() + 6) % 7;
-    const daysInMonth = new Date(dateObj.getFullYear(), dateObj.getMonth() + 1, 0).getDate();
-    const cells: (number | null)[] = [
-      ...Array.from({ length: firstDow }, () => null),
-      ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
-    ];
     const backdrop = (
       <div
         ref={bindBackdrop}
@@ -234,50 +332,40 @@ export function DateTimeFields({
         </>
       );
     }
+    const selectedDate = date && validDateTime(date, "") ? date : "";
+    const calendarView = viewMonth ?? calendarMonthFromDate(selectedDate);
+    const now = new Date();
+    const today = formatCalendarDate(
+      { year: now.getFullYear(), month: now.getMonth() + 1 },
+      now.getDate(),
+    );
     return (
       <>
         {backdrop}
         <div
           ref={popRef}
           className="app-sort-menu portal dt-date-pop"
-        role="dialog"
-        aria-label="选择日期"
-        style={{ left: pos?.left ?? 0, top: pos?.top ?? 0 }}
-      >
-        <div className="dt-cal-head">
-          <button type="button" className="dt-cal-nav" aria-label="上一月" onClick={() => {
-            const next = new Date(dateObj.getFullYear(), dateObj.getMonth() - 1, 1);
-            emit(pad(next.getFullYear(), 4), pad(next.getMonth() + 1), d && inRange(d, 1, 31, 2) ? d : "01");
-          }}>‹</button>
-          <b>{dateObj.getFullYear()} 年 {dateObj.getMonth() + 1} 月</b>
-          <button type="button" className="dt-cal-nav" aria-label="下一月" onClick={() => {
-            const next = new Date(dateObj.getFullYear(), dateObj.getMonth() + 1, 1);
-            emit(pad(next.getFullYear(), 4), pad(next.getMonth() + 1), d && inRange(d, 1, 31, 2) ? d : "01");
-          }}>›</button>
+          role="dialog"
+          aria-label="选择日期"
+          style={{ left: pos?.left ?? 0, top: pos?.top ?? 0 }}
+        >
+          <DateCalendarPanel
+            view={calendarView}
+            selectedDate={selectedDate}
+            today={today}
+            onShiftMonth={(delta) =>
+              setViewMonth(shiftCalendarMonth(calendarView, delta))
+            }
+            onSelectDay={(day) => {
+              emit(
+                pad(calendarView.year, 4),
+                pad(calendarView.month),
+                pad(day),
+              );
+              setOpen(null);
+            }}
+          />
         </div>
-        <div className="dt-cal-grid">
-          {WEEKDAYS.map((w) => (
-            <span className="dt-cal-wd" key={w}>{w}</span>
-          ))}
-          {cells.map((day, i) => day === null ? (
-            <span className="dt-cal-empty" key={"e" + i} />
-          ) : (
-            <button
-              type="button"
-              key={day}
-              className={[
-                y && m && d && Number(m) === dateObj.getMonth() + 1 && Number(d) === day ? "selected" : "",
-                dateObj.getFullYear() === new Date().getFullYear()
-                  && dateObj.getMonth() === new Date().getMonth()
-                  && day === new Date().getDate() ? "today" : "",
-              ].filter(Boolean).join(" ")}
-              onClick={() => { emit(pad(dateObj.getFullYear(), 4), pad(dateObj.getMonth() + 1), pad(day)); setOpen(null); }}
-            >
-              {day}
-            </button>
-          ))}
-        </div>
-      </div>
       </>
     );
   })();
@@ -299,7 +387,15 @@ export function DateTimeFields({
             aria-haspopup="dialog"
             aria-expanded={open === "date"}
             onPointerDown={() => { closingPressRef.current = false; }}
-            onClick={() => { if (closingPressRef.current) { closingPressRef.current = false; return; } setOpen("date"); }}
+            onClick={() => {
+              if (closingPressRef.current) { closingPressRef.current = false; return; }
+              if (open !== "date") {
+                setViewMonth(
+                  calendarMonthFromDate(date && validDateTime(date, "") ? date : ""),
+                );
+              }
+              setOpen("date");
+            }}
           >
             <CalendarDays size={14} />
           </button>
