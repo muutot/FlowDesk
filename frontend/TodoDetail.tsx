@@ -22,11 +22,16 @@ import * as service from "./service";
 import type { MeetingItem, TodoItem, TodoPatch } from "./types";
 import {
   MEETING_TODO_LINKS_MAX,
+  isMeetingOccurrenceDate,
   linkedMeetingsForTodo,
   meetingKind,
   meetingKindLabel,
+  meetingOccurrenceData,
+  meetingOccurrenceLabel,
+  meetingOccurrenceOptions,
   meetingTimeRange,
   setMeetingTodoLink,
+  type LinkedMeeting,
 } from "./meetings";
 import {
   TODO_DEPTH_ERROR,
@@ -55,6 +60,10 @@ import {
   validateTodoRepeat,
   validateTodoTitle,
 } from "./todos";
+
+/** Selection key for one meeting occurrence in the link picker. */
+const meetingSelectionKey = (meetingId: string, date: string) =>
+  `${meetingId}::${date}`;
 
 /**
  * Full editor for one todo. Every field is edited in a local draft and written
@@ -91,8 +100,8 @@ export default function TodoDetail({
   onOpenParent: (parent: TodoItem) => void;
   /** Open a sub-task's own detail panel. */
   onOpenChild: (child: TodoItem) => void;
-  /** Jump to a linked meeting's editor in the meetings tab. */
-  onOpenMeeting: (meeting: MeetingItem) => void;
+  /** Jump to a linked meeting occurrence's editor in the meetings tab. */
+  onOpenMeeting: (meeting: MeetingItem, occurrenceDate: string) => void;
   /** Shared delete guard; asks for confirmation when children exist. */
   onDelete: (item: TodoItem) => void;
   /** Move to the previous/next task in the current list. */
@@ -206,19 +215,25 @@ export default function TodoDetail({
     [meetings, item.id],
   );
   const meetingNeedle = meetingQuery.trim().toLowerCase();
+  // Candidate occurrences (recent past + upcoming) that do not already link
+  // this todo. One-off meetings contribute their single date.
   const linkableMeetings = useMemo(
     () =>
-      meetings.filter(
-        (meeting) => !(meeting.todo_ids ?? []).includes(item.id),
+      meetingOccurrenceOptions(meetings).filter(
+        (option) => !option.data.todo_ids.includes(item.id),
       ),
     [meetings, item.id],
   );
   const filteredMeetings = useMemo(() => {
     if (!meetingNeedle) return linkableMeetings;
     return linkableMeetings.filter(
-      (meeting) =>
-        meeting.title.toLowerCase().includes(meetingNeedle) ||
-        meeting.location.toLowerCase().includes(meetingNeedle),
+      (option) =>
+        option.meeting.title.toLowerCase().includes(meetingNeedle) ||
+        option.data.location.toLowerCase().includes(meetingNeedle) ||
+        option.date.includes(meetingNeedle) ||
+        meetingOccurrenceLabel(option.meeting, option.date)
+          .toLowerCase()
+          .includes(meetingNeedle),
     );
   }, [linkableMeetings, meetingNeedle]);
   const subTargetNode =
@@ -352,20 +367,26 @@ export default function TodoDetail({
     }
   };
 
-  const toggleMeetingLink = (meeting: MeetingItem, linked: boolean) => {
+  const toggleMeetingLink = (target: LinkedMeeting, linked: boolean) => {
     if (busy) return;
+    const data = meetingOccurrenceData(target.meeting, target.occurrenceDate);
     if (
       linked &&
-      !(meeting.todo_ids ?? []).includes(item.id) &&
-      (meeting.todo_ids ?? []).length >= MEETING_TODO_LINKS_MAX
+      !data.todo_ids.includes(item.id) &&
+      data.todo_ids.length >= MEETING_TODO_LINKS_MAX
     ) {
-      setError(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+      setError(`单次会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
       return;
     }
     void run(() =>
       service.updateMeeting(
-        meeting.id,
-        setMeetingTodoLink(meeting, item.id, linked),
+        target.meeting.id,
+        setMeetingTodoLink(
+          target.meeting,
+          target.occurrenceDate,
+          item.id,
+          linked,
+        ),
       ),
     );
   };
@@ -386,20 +407,20 @@ export default function TodoDetail({
     setMeetingPickerError("");
   };
 
-  const toggleMeetingSelection = (meetingId: string, selected: boolean) => {
+  const toggleMeetingSelection = (key: string, selected: boolean) => {
     setMeetingSelected((previous) =>
       selected
-        ? Array.from(new Set([...previous, meetingId]))
-        : previous.filter((id) => id !== meetingId),
+        ? Array.from(new Set([...previous, key]))
+        : previous.filter((entry) => entry !== key),
     );
   };
 
   const confirmMeetingLinks = async () => {
     if (busy || meetingSelected.length === 0) return;
-    const targets = meetings.filter(
-      (meeting) =>
-        meetingSelected.includes(meeting.id) &&
-        !(meeting.todo_ids ?? []).includes(item.id),
+    const targets = linkableMeetings.filter((option) =>
+      meetingSelected.includes(
+        meetingSelectionKey(option.meeting.id, option.date),
+      ),
     );
     if (targets.length === 0) {
       setMeetingPickerOpen(false);
@@ -410,26 +431,27 @@ export default function TodoDetail({
     setBusy(true);
     setError("");
     setMeetingPickerError("");
-    const savedIds: string[] = [];
+    const savedKeys: string[] = [];
     try {
-      for (const meeting of targets) {
-        if ((meeting.todo_ids ?? []).length >= MEETING_TODO_LINKS_MAX) {
-          throw new Error(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+      for (const option of targets) {
+        const data = meetingOccurrenceData(option.meeting, option.date);
+        if (data.todo_ids.length >= MEETING_TODO_LINKS_MAX) {
+          throw new Error(`单次会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
         }
         await service.updateMeeting(
-          meeting.id,
-          setMeetingTodoLink(meeting, item.id, true),
+          option.meeting.id,
+          setMeetingTodoLink(option.meeting, option.date, item.id, true),
         );
-        savedIds.push(meeting.id);
+        savedKeys.push(meetingSelectionKey(option.meeting.id, option.date));
       }
       await onChanged();
       setMeetingPickerOpen(false);
       setMeetingQuery("");
       setMeetingSelected([]);
     } catch (caught) {
-      if (savedIds.length > 0) {
+      if (savedKeys.length > 0) {
         setMeetingSelected((previous) =>
-          previous.filter((id) => !savedIds.includes(id)),
+          previous.filter((key) => !savedKeys.includes(key)),
         );
         try {
           await onChanged();
@@ -1270,7 +1292,7 @@ export default function TodoDetail({
           <div className="meeting-links-toolbar">
             <div className="todo-tab-meta">
               {linkedMeetings.length > 0
-                ? `${linkedMeetings.length} 场关联会议`
+                ? `${linkedMeetings.length} 个关联日程`
                 : "只显示已关联的会议"}
             </div>
             <button
@@ -1295,20 +1317,25 @@ export default function TodoDetail({
             </div>
           ) : (
             <ul className="meeting-linked-list" aria-label="已关联会议">
-              {linkedMeetings.map((meeting) => {
+              {linkedMeetings.map(({ meeting, occurrenceDate }) => {
                 const kind = meetingKind(meeting);
+                const content = meetingOccurrenceData(meeting, occurrenceDate);
+                const label = meetingOccurrenceLabel(meeting, occurrenceDate);
+                const orphan =
+                  meeting.repeat !== "none" &&
+                  !isMeetingOccurrenceDate(meeting, occurrenceDate);
                 return (
                   <li
-                    key={meeting.id}
+                    key={meetingSelectionKey(meeting.id, occurrenceDate)}
                     className={`meeting-linked-item meeting-kind-${kind}`}
                   >
                     <button
                       type="button"
                       className="meeting-linked-main meeting-linked-jump"
                       disabled={busy}
-                      title={`打开会议：${meeting.title}`}
-                      aria-label={`打开会议：${meeting.title}`}
-                      onClick={() => onOpenMeeting(meeting)}
+                      title={`打开会议：${label}`}
+                      aria-label={`打开会议：${label}`}
+                      onClick={() => onOpenMeeting(meeting, occurrenceDate)}
                     >
                       <span className="meeting-link-row-title">
                         {meeting.title}
@@ -1323,12 +1350,17 @@ export default function TodoDetail({
                           <i className="meeting-kind-dot" aria-hidden="true" />
                           {meetingKindLabel(kind)}
                         </span>
+                        {orphan && (
+                          <span className="meeting-link-meta-tag meeting-orphan-tag">
+                            不在当前周期
+                          </span>
+                        )}
                         <span className="meeting-link-meta-text">
-                          {meeting.date} · {meetingTimeRange(meeting)}
+                          {occurrenceDate} · {meetingTimeRange(meeting)}
                         </span>
-                        {meeting.location && (
+                        {content.location && (
                           <span className="meeting-link-meta-text">
-                            {meeting.location}
+                            {content.location}
                           </span>
                         )}
                       </span>
@@ -1337,8 +1369,10 @@ export default function TodoDetail({
                       type="button"
                       className="text-button meeting-unlink-button"
                       disabled={busy}
-                      aria-label={`取消关联会议：${meeting.title}`}
-                      onClick={() => toggleMeetingLink(meeting, false)}
+                      aria-label={`取消关联会议：${label}`}
+                      onClick={() =>
+                        toggleMeetingLink({ meeting, occurrenceDate }, false)
+                      }
                     >
                       <X size={12} aria-hidden="true" />
                       取消关联
@@ -1349,7 +1383,7 @@ export default function TodoDetail({
             </ul>
           )}
           <p className="meeting-field-hint">
-            这里只显示已关联的会议；点击会议可打开编辑，取消关联会立即保存，会议弹窗里也会同步更新。
+            这里只显示已关联的会议日程；点击会议可打开对应日期的编辑，取消关联会立即保存，会议弹窗里也会同步更新。周期会议只关联所选日期的那一次；已不在当前周期的关联会标记为「不在当前周期」，仍可在这里取消关联。
           </p>
         </section>
       )}
@@ -1400,7 +1434,7 @@ export default function TodoDetail({
                 </p>
               ) : linkableMeetings.length === 0 ? (
                 <p className="meeting-link-empty">
-                  所有会议都已关联到这条待办。
+                  所有会议日程都已关联到这条待办。
                 </p>
               ) : (
                 <>
@@ -1409,37 +1443,41 @@ export default function TodoDetail({
                     type="search"
                     className="meeting-link-search"
                     aria-label="搜索会议"
-                    placeholder="搜索会议主题或地点"
+                    placeholder="搜索会议主题、地点或日期"
                     value={meetingQuery}
                     onChange={(event) => setMeetingQuery(event.target.value)}
                   />
                   <div className="meeting-link-picker-meta">
-                    可关联 {linkableMeetings.length} 场会议
+                    可关联 {linkableMeetings.length} 个日程
                     {meetingNeedle
-                      ? ` · 匹配 ${filteredMeetings.length} 场`
+                      ? ` · 匹配 ${filteredMeetings.length} 个`
                       : ""}
                     {meetingSelected.length > 0
-                      ? ` · 已选 ${meetingSelected.length} 场`
+                      ? ` · 已选 ${meetingSelected.length} 个`
                       : ""}
                     {" · 勾选后点击「关联所选」保存"}
                   </div>
                   {filteredMeetings.length === 0 ? (
-                    <p className="meeting-link-empty">没有匹配的会议。</p>
+                    <p className="meeting-link-empty">
+                      没有匹配的会议日程。
+                    </p>
                   ) : (
                     <div
                       className="meeting-link-list"
                       role="group"
                       aria-label="选择关联会议"
                     >
-                      {filteredMeetings.map((meeting) => {
+                      {filteredMeetings.map((option) => {
+                        const { meeting, date, data } = option;
                         const kind = meetingKind(meeting);
                         const atLimit =
-                          (meeting.todo_ids ?? []).length >=
-                          MEETING_TODO_LINKS_MAX;
-                        const selected = meetingSelected.includes(meeting.id);
+                          data.todo_ids.length >= MEETING_TODO_LINKS_MAX;
+                        const key = meetingSelectionKey(meeting.id, date);
+                        const selected = meetingSelected.includes(key);
+                        const label = meetingOccurrenceLabel(meeting, date);
                         return (
                           <label
-                            key={meeting.id}
+                            key={key}
                             className={
                               "meeting-link-row meeting-link-meeting meeting-kind-" +
                               kind +
@@ -1451,10 +1489,10 @@ export default function TodoDetail({
                               type="checkbox"
                               checked={selected}
                               disabled={busy || atLimit}
-                              aria-label={`${selected ? "取消选择会议" : "选择会议"}：${meeting.title}`}
+                              aria-label={`${selected ? "取消选择会议" : "选择会议"}：${label}`}
                               onChange={(event) =>
                                 toggleMeetingSelection(
-                                  meeting.id,
+                                  key,
                                   event.target.checked,
                                 )
                               }
@@ -1472,11 +1510,11 @@ export default function TodoDetail({
                                   {meetingKindLabel(kind)}
                                 </span>
                                 <span className="meeting-link-meta-text">
-                                  {meeting.date} · {meetingTimeRange(meeting)}
+                                  {date} · {meetingTimeRange(meeting)}
                                 </span>
-                                {meeting.location && (
+                                {data.location && (
                                   <span className="meeting-link-meta-text">
-                                    {meeting.location}
+                                    {data.location}
                                   </span>
                                 )}
                               </span>

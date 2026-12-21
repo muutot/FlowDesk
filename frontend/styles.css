@@ -5362,6 +5362,7 @@ textarea { font-size: inherit; }
   color: var(--muted); font-size: var(--font-caption); line-height: 1.55;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.meeting-day-summary { color: var(--meeting-text); font-weight: 500; }
 
 /* Editor modal */
 .meeting-editor-panel { width: min(620px, 100%); }
@@ -5373,6 +5374,30 @@ textarea { font-size: inherit; }
   display: flex; flex-direction: column; min-width: 0;
 }
 .meeting-editor-tab-panel .meeting-link-card { margin-top: 0; }
+/* Per-occurrence context bar shown above every tab while a series is edited. */
+.meeting-occurrence-bar {
+  position: relative; z-index: 2;
+  display: flex; flex-direction: column; gap: 4px;
+  margin: 0 0 12px; padding: 9px 11px;
+  border: 1px solid var(--meeting-edge); border-left: 3px solid var(--meeting-color);
+  border-radius: var(--radius-sm);
+  background: var(--meeting-soft);
+  font-size: var(--font-caption);
+}
+.meeting-occurrence-bar-main {
+  display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  color: var(--text); font-size: var(--font-small);
+}
+.meeting-occurrence-bar-main svg { flex: 0 0 auto; color: var(--meeting-text); }
+.meeting-occurrence-bar-main b { font-weight: 600; }
+.meeting-occurrence-bar-main > span {
+  color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.meeting-occurrence-bar-hint { color: var(--muted); line-height: 1.5; }
+.meeting-occurrence-bar-warn {
+  color: var(--accent-peach-text); font-weight: 500; line-height: 1.5;
+}
+.todo-field textarea.meeting-summary-input { min-height: 180px; line-height: 1.6; }
 .meeting-field-hint {
   margin: 1px 0 0; color: var(--faint);
   font-size: var(--font-caption); line-height: 1.5;
@@ -5583,6 +5608,11 @@ textarea { font-size: inherit; }
   background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
   color: var(--muted); font-size: var(--font-caption); line-height: 1.35;
   white-space: nowrap;
+}
+.meeting-orphan-tag {
+  border-color: rgba(251,146,60,.4);
+  background: rgba(251,146,60,.12);
+  color: var(--accent-peach-text);
 }
 .meeting-link-row-note {
   color: var(--accent-peach-text, var(--muted));

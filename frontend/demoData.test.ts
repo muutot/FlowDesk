@@ -24,7 +24,9 @@ import {
   meetingCalendarWindow,
   meetingEventsForRange,
   meetingToDraft,
+  weekdayOfDate,
 } from "./meetings";
+import { shiftDate } from "./lib";
 
 async function loadService(search: string) {
   vi.stubGlobal("location", new URL("http://127.0.0.1:1420/" + search));
@@ -238,8 +240,31 @@ describe("演示模式：待办与会议演示数据", () => {
           meeting.repeat_until !== null && meeting.repeat_until < today,
       ),
     ).toBe(true);
-    expect(meetings.some((meeting) => meeting.location.trim())).toBe(true);
-    expect(meetings.some((meeting) => meeting.notes.trim())).toBe(true);
+    const occurrencesOf = (meeting: (typeof meetings)[number]) =>
+      Object.values(meeting.occurrences);
+    expect(
+      meetings.some((meeting) =>
+        occurrencesOf(meeting).some((data) => data.location.trim()),
+      ),
+    ).toBe(true);
+    expect(
+      meetings.some((meeting) =>
+        occurrencesOf(meeting).some((data) => data.notes.trim()),
+      ),
+    ).toBe(true);
+    expect(
+      meetings.some((meeting) =>
+        occurrencesOf(meeting).some((data) => data.summary.trim()),
+      ),
+    ).toBe(true);
+    // 至少一个周期会议在不同日期保存了不同内容，用来演示“互不共享”。
+    const multiOccurrence = meetings.find(
+      (meeting) =>
+        Object.keys(meeting.occurrences).length >= 2 &&
+        new Set(occurrencesOf(meeting).map((data) => JSON.stringify(data)))
+          .size >= 2,
+    );
+    expect(multiOccurrence).toBeTruthy();
     expect(
       new Set(meetings.map((meeting) => meeting.duration_minutes)).size,
     ).toBeGreaterThanOrEqual(4);
@@ -250,12 +275,16 @@ describe("演示模式：待办与会议演示数据", () => {
     }
 
     const todoIds = new Set((await service.listTodos()).map((item) => item.id));
-    expect(meetings.some((meeting) => meeting.todo_ids.length > 0)).toBe(true);
-    expect(meetings.some((meeting) => meeting.todo_ids.length === 0)).toBe(
-      true,
+    const allLinks = meetings.flatMap((meeting) =>
+      occurrencesOf(meeting).flatMap((data) => data.todo_ids),
     );
-    for (const meeting of meetings)
-      for (const id of meeting.todo_ids) expect(todoIds.has(id)).toBe(true);
+    expect(allLinks.length).toBeGreaterThan(0);
+    for (const id of allLinks) expect(todoIds.has(id)).toBe(true);
+    expect(
+      meetings.some((meeting) =>
+        occurrencesOf(meeting).some((data) => data.todo_ids.length === 0),
+      ),
+    ).toBe(true);
 
     for (const scale of ["day", "week", "month"] as const) {
       const { start, end } = meetingCalendarWindow(scale, today);
@@ -332,30 +361,81 @@ describe("演示模式：待办与会议演示数据", () => {
     items = await service.listTodos();
     expect(items.some((item) => item.done)).toBe(false);
 
+    const todayKey = todayKeyOf(new Date());
+    const nextWeekKey = shiftDate(todayKey, 7);
     const meetingInput = {
       title: "演示会议",
-      date: todayKeyOf(new Date()),
+      date: todayKey,
       start_time: "13:00",
       duration_minutes: 30,
-      location: "线上",
-      notes: "只保存在内存中",
       repeat: "weekly" as const,
       repeat_interval: 1,
-      repeat_weekdays: [1],
+      repeat_weekdays: [weekdayOfDate(todayKey)],
       repeat_until: null,
+      occurrence: {
+        location: "线上",
+        notes: "只保存在内存中",
+        summary: "演示总结",
+        todo_ids: [],
+      },
     };
     const meeting = await service.createMeeting(meetingInput);
     expect(
       (await service.listMeetings()).some((item) => item.id === meeting.id),
     ).toBe(true);
-    await service.updateMeeting(meeting.id, {
+    expect(meeting.occurrences[todayKey]).toEqual({
+      location: "线上",
+      notes: "只保存在内存中",
+      summary: "演示总结",
+      todo_ids: [],
+    });
+
+    // 每次会议独立保存：修改下一周的内容不影响本周。
+    const second = await service.updateMeeting(meeting.id, {
+      ...meetingInput,
+      occurrence_date: nextWeekKey,
+      occurrence: {
+        location: "会议室",
+        notes: "",
+        summary: "第二周总结",
+        todo_ids: [],
+      },
+    });
+    expect(second.occurrences[todayKey].summary).toBe("演示总结");
+    expect(second.occurrences[nextWeekKey].summary).toBe("第二周总结");
+
+    // 省略的字段保留原值，只更新传入的部分。
+    const merged = await service.updateMeeting(meeting.id, {
+      ...meetingInput,
+      occurrence_date: nextWeekKey,
+      occurrence: { todo_ids: ["t-demo"] },
+    });
+    expect(merged.occurrences[nextWeekKey]).toEqual({
+      location: "会议室",
+      notes: "",
+      summary: "第二周总结",
+      todo_ids: ["t-demo"],
+    });
+    expect(merged.occurrences[todayKey].summary).toBe("演示总结");
+
+    // 系列级更新不会改动各周期的内容。
+    const renamed = await service.updateMeeting(meeting.id, {
       ...meetingInput,
       title: "演示会议（已改）",
     });
-    expect(
-      (await service.listMeetings()).find((item) => item.id === meeting.id)
-        ?.title,
-    ).toBe("演示会议（已改）");
+    expect(renamed.title).toBe("演示会议（已改）");
+    expect(renamed.occurrences[todayKey].summary).toBe("演示总结");
+    expect(renamed.occurrences[nextWeekKey].summary).toBe("第二周总结");
+
+    // 任意不在周期内的显式日期会被拒绝，避免产生隐藏记录。
+    await expect(
+      service.updateMeeting(meeting.id, {
+        ...meetingInput,
+        occurrence_date: shiftDate(todayKey, 1),
+        occurrence: { summary: "隐藏记录" },
+      }),
+    ).rejects.toThrow("会议周期日期不在该会议的日程内");
+
     await service.deleteMeeting(meeting.id);
     expect(
       (await service.listMeetings()).some((item) => item.id === meeting.id),

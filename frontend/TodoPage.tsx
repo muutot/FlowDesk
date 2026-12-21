@@ -277,9 +277,12 @@ export default function TodoPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [detailId, setDetailId] = useState<string | null>(null);
-  // Set when the todo detail jumps to a linked meeting: the meetings tab opens
-  // that meeting's editor once and then clears the request.
-  const [openMeetingId, setOpenMeetingId] = useState<string | null>(null);
+  // Set when the todo detail jumps to a linked meeting occurrence: the
+  // meetings tab opens that occurrence's editor once and then clears it.
+  const [openMeetingTarget, setOpenMeetingTarget] = useState<{
+    id: string;
+    date: string;
+  } | null>(null);
   const [dialog, setDialog] = useState<TodoDialog | null>(null);
   const [smartView, setSmartView] = useState<
     "all" | "today" | "important" | "planned" | "completed"
@@ -438,13 +441,14 @@ export default function TodoPage() {
     setDetailId(id);
   };
   // Jumping from a todo's linked meeting closes the todo detail, switches to
-  // the meetings tab and hands that meeting id to TodoMeetings (one-shot).
-  const openMeeting = (meeting: MeetingItem) => {
+  // the meetings tab and hands that meeting occurrence to TodoMeetings
+  // (one-shot).
+  const openMeeting = (meeting: MeetingItem, occurrenceDate: string) => {
     setDetailId(null);
-    setOpenMeetingId(meeting.id);
+    setOpenMeetingTarget({ id: meeting.id, date: occurrenceDate });
     setTab("meetings");
   };
-  const clearOpenMeeting = useCallback(() => setOpenMeetingId(null), []);
+  const clearOpenMeeting = useCallback(() => setOpenMeetingTarget(null), []);
 
   const reload = useCallback(async () => {
     // Browser preview calls listTodos too: it returns deterministic fixtures
@@ -1131,7 +1135,7 @@ export default function TodoPage() {
           todos={items}
           onChanged={reload}
           onOpenTodo={(todo) => openDetail(todo.id)}
-          openMeetingId={openMeetingId}
+          openMeetingTarget={openMeetingTarget}
           onOpenMeetingHandled={clearOpenMeeting}
         />
       ) : (

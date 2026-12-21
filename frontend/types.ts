@@ -169,6 +169,14 @@ export type TodoPatch = {
 export type TodoDoneResult = { item: TodoItem; cascaded: TodoItem[] };
 /** Repeat cadence for a meeting; `none` is a single meeting. */
 export type MeetingRepeat = "none" | "daily" | "weekly" | "monthly";
+/** Content that belongs to one occurrence date only. Mirrors `MeetingOccurrenceData`. */
+export type MeetingOccurrenceData = {
+  location: string;
+  notes: string;
+  summary: string;
+  /** Linked todo ids, stored on the meeting side per occurrence. */
+  todo_ids: string[];
+};
 /** One local meeting series. Mirrors the Rust `meeting::MeetingItem` wire shape. */
 export type MeetingItem = {
   id: string;
@@ -179,18 +187,25 @@ export type MeetingItem = {
   start_time: string;
   /** Planned duration in minutes, 1–1440. */
   duration_minutes: number;
-  location: string;
-  notes: string;
   repeat: MeetingRepeat;
   repeat_interval: number;
   /** Monday=1 … Sunday=7; only present for weekly meetings. */
   repeat_weekdays: number[];
   /** Inclusive final date of a repeating series, or null. */
   repeat_until: string | null;
-  /** Linked todo ids, stored once on the meeting side. */
-  todo_ids: string[];
+  /** Per-occurrence content keyed by `YYYY-MM-DD`; occurrences never share it. */
+  occurrences: Record<string, MeetingOccurrenceData>;
   created_at: string;
   updated_at: string;
+};
+/** Content for one occurrence date in a create/update request. Omitted fields
+ *  keep the stored value; an explicit empty string / list clears them. */
+export type MeetingOccurrenceInput = {
+  location?: string;
+  notes?: string;
+  summary?: string;
+  /** Complete desired linked todo ids; omitted keeps the stored links. */
+  todo_ids?: string[];
 };
 /** Complete editable state required to create or replace a meeting. */
 export type MeetingInput = {
@@ -198,11 +213,13 @@ export type MeetingInput = {
   date: string;
   start_time: string;
   duration_minutes: number;
-  location?: string;
-  notes?: string;
   repeat?: MeetingRepeat;
   repeat_interval?: number;
   repeat_weekdays?: number[];
   repeat_until?: string | null;
-  todo_ids?: string[];
+  /** Occurrence whose content is being edited; defaults to the first real
+   *  occurrence (one-off meetings use their own date). */
+  occurrence_date?: string | null;
+  /** Content for `occurrence_date`; omitted leaves stored content untouched. */
+  occurrence?: MeetingOccurrenceInput;
 };

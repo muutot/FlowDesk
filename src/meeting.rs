@@ -1,20 +1,22 @@
 //! Local meeting schedule stored as one JSON file next to the other data files.
 //!
 //! A meeting is a single row, optionally with a recurrence series. Repeating
-//! meetings are stored once (not expanded into per-date instances): the date is
-//! the series anchor, and the frontend derives upcoming occurrences from the
-//! repeat settings. Editing a repeating meeting therefore updates the whole
-//! series.
+//! meetings are stored once (not expanded into per-date rows): the date is the
+//! series anchor, and the frontend derives occurrences from the repeat
+//! settings. Series fields (title, start time, duration, repeat rule) belong to
+//! the whole series, while per-occurrence content (location, notes, summary
+//! and linked todo ids) lives in `occurrences`, keyed by `YYYY-MM-DD`. Each
+//! occurrence is independent: nothing is shared with or inherited from another
+//! date.
 //!
-//! A meeting may also keep the ids of linked todo items in `todo_ids`; the todo
-//! side derives its linked meetings from this single source of truth, so the
-//! todo file layout stays untouched.
+//! The todo side derives its linked meetings from `occurrences[*].todo_ids` in
+//! this single source of truth, so the todo file layout stays untouched.
 //!
 //! The file uses the same safety rules as `todos.json`: atomic temp-file
 //! replacement, quarantine of corrupt content, and a read-only mode when a file
 //! cannot be safely read (for example, one written by a newer build).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,17 +25,23 @@ use chrono::{Datelike, Duration, Local, NaiveDate};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-/// Schema version this build writes. Version 1 files are still read (they have
-/// no `todo_ids` yet) and are upgraded the next time the file is written.
-pub const MEETING_SCHEMA_VERSION: u32 = 2;
+/// Schema version this build writes. Version 1/2 files (series-level location,
+/// notes and todo ids) are still read: their content is attached in memory to
+/// the next occurrence on or after today (or the last occurrence for a series
+/// that has already ended; a one-off keeps its own date) and the file is
+/// upgraded the next time it is written.
+pub const MEETING_SCHEMA_VERSION: u32 = 3;
 /// Hard cap on stored meeting series so a full-file rewrite stays bounded.
 pub const MAX_MEETINGS: usize = 500;
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_LOCATION_CHARS: usize = 200;
 pub const MAX_NOTES_CHARS: usize = 2000;
+pub const MAX_SUMMARY_CHARS: usize = 10000;
+/// Hard cap on per-occurrence content records for one meeting.
+pub const MAX_OCCURRENCE_RECORDS: usize = 1000;
 pub const MAX_DURATION_MINUTES: u32 = 1440;
 pub const MAX_INTERVAL: u32 = 99;
-/// Hard caps on linked todo ids so one meeting row cannot grow without bound.
+/// Hard caps on linked todo ids so one occurrence cannot grow without bound.
 pub const MAX_LINKED_TODOS: usize = 50;
 pub const MAX_TODO_ID_CHARS: usize = 128;
 
@@ -42,10 +50,14 @@ const ERR_TITLE_TOO_LONG: &str = "会议主题最多 200 个字符";
 const ERR_FULL: &str = "会议数量已达上限 500 个";
 const ERR_MISSING_ID: &str = "会议不存在";
 const ERR_BAD_DATE: &str = "会议日期格式应为 YYYY-MM-DD";
+const ERR_BAD_OCCURRENCE_DATE: &str = "会议周期日期格式应为 YYYY-MM-DD";
 const ERR_BAD_TIME: &str = "开始时间格式应为 HH:MM";
 const ERR_BAD_DURATION: &str = "会议时长必须是 1 到 1440 分钟的整数";
 const ERR_LOCATION_TOO_LONG: &str = "地点最多 200 个字符";
 const ERR_NOTES_TOO_LONG: &str = "备注最多 2000 个字符";
+const ERR_SUMMARY_TOO_LONG: &str = "会议总结最多 10000 个字符";
+const ERR_TOO_MANY_OCCURRENCES: &str = "单个会议最多保存 1000 个周期的内容";
+const ERR_OCCURRENCE_OUT_OF_SERIES: &str = "会议周期日期不在该会议的日程内";
 const ERR_BAD_REPEAT: &str = "重复规则只能是每天/每周/每月/不重复";
 const ERR_BAD_INTERVAL: &str = "重复间隔必须是 1 到 99 的整数";
 const ERR_WEEKLY_EMPTY: &str = "每周重复至少选择一天";
@@ -53,9 +65,33 @@ const ERR_BAD_WEEKDAY: &str = "每周重复日期必须是周一到周日";
 const ERR_BAD_UNTIL: &str = "结束日期格式应为 YYYY-MM-DD";
 const ERR_UNTIL_BEFORE_START: &str = "结束日期不能早于会议日期";
 const ERR_EMPTY_SERIES: &str = "结束日期前没有符合条件的会议日期";
-const ERR_TOO_MANY_TODO_LINKS: &str = "单个会议最多关联 50 条待办";
+const ERR_TOO_MANY_TODO_LINKS: &str = "单次会议最多关联 50 条待办";
 const ERR_BAD_TODO_ID: &str = "待办 ID 不能为空且最多 128 个字符";
 const ERR_READ_ONLY: &str = "会议文件无法安全读取（可能是较新版本或已损坏），已暂停写入以保护原文件；请修复或移走 meetings.json 后重启";
+
+/// Content that belongs to one occurrence date only. Empty fields are omitted
+/// when the occurrence has no content at all.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeetingOccurrenceData {
+    #[serde(default)]
+    pub location: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub summary: String,
+    /// Linked todo ids, trimmed and deduplicated.
+    #[serde(default)]
+    pub todo_ids: Vec<String>,
+}
+
+impl MeetingOccurrenceData {
+    fn is_empty(&self) -> bool {
+        self.location.is_empty()
+            && self.notes.is_empty()
+            && self.summary.is_empty()
+            && self.todo_ids.is_empty()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeetingItem {
@@ -67,10 +103,6 @@ pub struct MeetingItem {
     pub start_time: String,
     /// Planned duration in minutes, 1–1440.
     pub duration_minutes: u32,
-    #[serde(default)]
-    pub location: String,
-    #[serde(default)]
-    pub notes: String,
     /// `none` | `daily` | `weekly` | `monthly`.
     #[serde(default = "default_repeat")]
     pub repeat: String,
@@ -83,10 +115,11 @@ pub struct MeetingItem {
     /// Inclusive last possible date for a repeating series.
     #[serde(default)]
     pub repeat_until: Option<String>,
-    /// Linked todo ids, trimmed and deduplicated. `#[serde(default)]` also lets
-    /// v1 files (which lack the field) load unchanged.
+    /// Per-occurrence content keyed by local `YYYY-MM-DD`. Dates that are not
+    /// produced by the current repeat rule are kept so schedule edits never
+    /// destroy content; they are simply not shown until the date occurs again.
     #[serde(default)]
-    pub todo_ids: Vec<String>,
+    pub occurrences: BTreeMap<String, MeetingOccurrenceData>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -99,18 +132,31 @@ fn default_interval() -> u32 {
     1
 }
 
+/// Content for one occurrence date in a create/update request. Omitted fields
+/// keep the stored value for the target occurrence (empty when none); an empty
+/// string or list clears that field.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MeetingOccurrenceInput {
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub todo_ids: Option<Vec<String>>,
+}
+
 /// Fields accepted when creating or replacing a meeting. `update` takes the
-/// complete desired state so a cancelled edit never sends a partial patch.
+/// complete desired series state plus optional content for one occurrence so a
+/// cancelled edit never sends a partial patch.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct MeetingInput {
     pub title: String,
     pub date: String,
     pub start_time: String,
     pub duration_minutes: u32,
-    #[serde(default)]
-    pub location: Option<String>,
-    #[serde(default)]
-    pub notes: Option<String>,
+    /// Omitted means `none`.
     #[serde(default)]
     pub repeat: Option<String>,
     #[serde(default)]
@@ -119,16 +165,57 @@ pub struct MeetingInput {
     pub repeat_weekdays: Option<Vec<u8>>,
     #[serde(default)]
     pub repeat_until: Option<String>,
-    /// Complete desired linked todo ids; omitted means no links.
+    /// Occurrence whose content is being edited. Defaults to the first
+    /// occurrence of the series (or the one-off's `date`).
     #[serde(default)]
-    pub todo_ids: Option<Vec<String>>,
+    pub occurrence_date: Option<String>,
+    /// Content for `occurrence_date`. Omitting it leaves stored occurrence
+    /// content untouched, except that a one-off's content follows the meeting
+    /// when it changes kind and collapsing a series to a one-off drops the
+    /// other dates. Sending every field as empty removes the record.
+    #[serde(default)]
+    pub occurrence: Option<MeetingOccurrenceInput>,
+}
+
+#[derive(Deserialize)]
+struct MeetingFileHeader {
+    version: u32,
 }
 
 #[derive(Deserialize)]
 struct MeetingFileIn {
     version: u32,
     #[serde(default)]
-    items: Vec<MeetingItem>,
+    items: Vec<MeetingItemIn>,
+}
+
+/// Stored row as read from disk. Legacy versions carry `location`, `notes` and
+/// `todo_ids` at the top level; version 3 carries `occurrences` instead.
+#[derive(Deserialize)]
+struct MeetingItemIn {
+    id: String,
+    title: String,
+    date: String,
+    start_time: String,
+    duration_minutes: u32,
+    #[serde(default)]
+    location: String,
+    #[serde(default)]
+    notes: String,
+    #[serde(default = "default_repeat")]
+    repeat: String,
+    #[serde(default = "default_interval")]
+    repeat_interval: u32,
+    #[serde(default)]
+    repeat_weekdays: Vec<u8>,
+    #[serde(default)]
+    repeat_until: Option<String>,
+    #[serde(default)]
+    todo_ids: Vec<String>,
+    #[serde(default)]
+    occurrences: BTreeMap<String, MeetingOccurrenceData>,
+    created_at: String,
+    updated_at: String,
 }
 
 #[derive(Serialize)]
@@ -149,13 +236,10 @@ struct CleanMeeting {
     date: String,
     start_time: String,
     duration_minutes: u32,
-    location: String,
-    notes: String,
     repeat: String,
     repeat_interval: u32,
     repeat_weekdays: Vec<u8>,
     repeat_until: Option<String>,
-    todo_ids: Vec<String>,
 }
 
 /// Persisted meeting schedule. All mutations happen under one mutex, and every
@@ -177,34 +261,46 @@ impl MeetingStore {
     /// `meetings.json.bad`; if it cannot be preserved, or the file is from a
     /// newer schema or cannot be read, the store stays read-only.
     pub fn load(file: PathBuf) -> Self {
+        Self::load_at(file, Local::now().date_naive())
+    }
+
+    /// `load` with an explicit "today" so legacy migration targets are
+    /// deterministic in tests.
+    fn load_at(file: PathBuf, today: NaiveDate) -> Self {
         let (items, read_only) = match fs::read_to_string(&file) {
-            Ok(text) => match serde_json::from_str::<MeetingFileIn>(&text) {
-                // v1 predates `todo_ids`; serde fills an empty list and the next
-                // write promotes the file to the current schema.
-                Ok(parsed) if parsed.version == 1 || parsed.version == MEETING_SCHEMA_VERSION => {
-                    match normalize_stored_items(&parsed.items) {
-                        Ok(normalized) => (normalized, false),
-                        Err(error) => {
-                            let quarantined = quarantine(&file);
-                            crate::twarn!(
-                                "meeting",
-                                "meetings.json 内容无效（{}），已跳过读取{}",
-                                error,
-                                if quarantined {
-                                    "并把原文件改名保留"
-                                } else {
-                                    "，原文件无法改名保留，已暂停写入"
+            Ok(text) => match serde_json::from_str::<MeetingFileHeader>(&text) {
+                Ok(header) if (1..=MEETING_SCHEMA_VERSION).contains(&header.version) => {
+                    match serde_json::from_str::<MeetingFileIn>(&text) {
+                        Ok(parsed) => {
+                            match normalize_stored_items(&parsed.items, parsed.version, today) {
+                                Ok(normalized) => (normalized, false),
+                                Err(error) => {
+                                    let quarantined = quarantine(&file);
+                                    crate::twarn!(
+                                        "meeting",
+                                        "meetings.json 内容无效（{}），已跳过读取{}",
+                                        error,
+                                        if quarantined {
+                                            "并把原文件改名保留"
+                                        } else {
+                                            "，原文件无法改名保留，已暂停写入"
+                                        }
+                                    );
+                                    (Vec::new(), !quarantined)
                                 }
-                            );
+                            }
+                        }
+                        Err(_) => {
+                            let quarantined = quarantine(&file);
                             (Vec::new(), !quarantined)
                         }
                     }
                 }
-                Ok(parsed) => {
+                Ok(header) => {
                     crate::twarn!(
                         "meeting",
-                        "meetings.json 版本 {} 不受支持（本程序支持 {}），已跳过读取且暂停写入",
-                        parsed.version,
+                        "meetings.json 版本 {} 不受支持（本程序支持 1–{}），已跳过读取且暂停写入",
+                        header.version,
                         MEETING_SCHEMA_VERSION
                     );
                     (Vec::new(), true)
@@ -242,7 +338,22 @@ impl MeetingStore {
 
     pub fn create(&self, input: MeetingInput) -> Result<MeetingItem, String> {
         self.check_writable()?;
-        let clean = clean_input(input)?;
+        let clean = clean_series_input(&input)?;
+        // Validated for wire symmetry, but creation content always belongs to
+        // the first real occurrence so no hidden record can be invented on a
+        // date the series never produces.
+        let _ = clean_occurrence_date(input.occurrence_date.as_deref())?;
+        let content = match input.occurrence.as_ref() {
+            Some(occurrence) => Some(apply_occurrence(None, occurrence)?),
+            None => None,
+        };
+        let first_date = first_occurrence_date(&clean)?;
+        let mut occurrences = BTreeMap::new();
+        if let Some(content) = content {
+            if !content.is_empty() {
+                occurrences.insert(first_date, content);
+            }
+        }
         let mut items = self.items.lock();
         if items.len() >= MAX_MEETINGS {
             return Err(ERR_FULL.to_string());
@@ -256,13 +367,11 @@ impl MeetingStore {
             date: clean.date,
             start_time: clean.start_time,
             duration_minutes: clean.duration_minutes,
-            location: clean.location,
-            notes: clean.notes,
             repeat: clean.repeat,
             repeat_interval: clean.repeat_interval,
             repeat_weekdays: clean.repeat_weekdays,
             repeat_until: clean.repeat_until,
-            todo_ids: clean.todo_ids,
+            occurrences,
             created_at: stamp.clone(),
             updated_at: stamp,
         };
@@ -273,32 +382,113 @@ impl MeetingStore {
         Ok(item)
     }
 
-    /// Replace one meeting's editable fields, preserving its id and creation
-    /// time. Repeating meetings are series definitions, so this updates the
-    /// whole series.
+    /// Replace one meeting's series fields and, when `occurrence` is supplied,
+    /// the content of one occurrence, preserving the meeting id and creation
+    /// time. Other occurrences keep their own content.
     pub fn update(&self, id: &str, input: MeetingInput) -> Result<MeetingItem, String> {
         self.check_writable()?;
-        let clean = clean_input(input)?;
+        let clean = clean_series_input(&input)?;
+        let requested_date = clean_occurrence_date(input.occurrence_date.as_deref())?;
+        let first_date = first_occurrence_date(&clean)?;
         let mut items = self.items.lock();
         let mut next = items.clone();
         let index = next
             .iter()
             .position(|item| item.id == id)
             .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        let old = next[index].clone();
+        let old_repeat = old.repeat.as_str();
+        let new_repeat = clean.repeat.as_str();
+        // One-off meetings have a single occurrence: collapsing a series to a
+        // one-off drops the other dates, and expanding a one-off seeds only the
+        // first occurrence of the new series.
+        let mut occurrences = if old_repeat == "none" || new_repeat == "none" {
+            BTreeMap::new()
+        } else {
+            old.occurrences.clone()
+        };
+        let target_date = if new_repeat == "none" {
+            clean.date.clone()
+        } else if old_repeat == "none" {
+            first_date
+        } else {
+            // Without an explicit occurrence date, recurring content belongs
+            // to the first real occurrence, never to an anchor date that the
+            // repeat rule does not produce. An explicit date is accepted when
+            // it is a real occurrence of the new or old schedule, or already
+            // holds a stored record (an orphan the user is editing/clearing);
+            // arbitrary hidden records are rejected.
+            match requested_date.clone() {
+                Some(requested) => {
+                    let old_clean = clean_series(
+                        &old.title,
+                        &old.date,
+                        &old.start_time,
+                        old.duration_minutes,
+                        &old.repeat,
+                        old.repeat_interval,
+                        &old.repeat_weekdays,
+                        old.repeat_until.as_deref(),
+                    )
+                    .ok();
+                    let allowed = is_occurrence_date(&clean, &requested)
+                        || old.occurrences.contains_key(&requested)
+                        || old_clean
+                            .as_ref()
+                            .is_some_and(|spec| is_occurrence_date(spec, &requested));
+                    if !allowed {
+                        return Err(ERR_OCCURRENCE_OUT_OF_SERIES.to_string());
+                    }
+                    requested
+                }
+                None => first_date,
+            }
+        };
+        // The stored record the edit applies to: a one-off's content moves
+        // with the meeting, a recurring occurrence keeps its own record.
+        let existing = if old_repeat == "none" {
+            old.occurrences.get(&old.date)
+        } else {
+            old.occurrences.get(&target_date)
+        };
+        match input.occurrence.as_ref() {
+            Some(occurrence) => {
+                let content = apply_occurrence(existing, occurrence)?;
+                if content.is_empty() {
+                    occurrences.remove(&target_date);
+                } else {
+                    occurrences.insert(target_date, content);
+                }
+            }
+            None => {
+                // No occurrence payload: recurring occurrences stay untouched;
+                // a one-off's content follows the meeting when it changes kind.
+                if old_repeat == "none" {
+                    if let Some(existing) = existing {
+                        occurrences.insert(target_date, existing.clone());
+                    }
+                } else if new_repeat == "none" {
+                    if let Some(existing) = old.occurrences.get(&clean.date) {
+                        occurrences.insert(clean.date.clone(), existing.clone());
+                    }
+                }
+            }
+        }
+        if occurrences.len() > MAX_OCCURRENCE_RECORDS {
+            return Err(ERR_TOO_MANY_OCCURRENCES.to_string());
+        }
         let updated = MeetingItem {
-            id: next[index].id.clone(),
+            id: old.id.clone(),
             title: clean.title,
             date: clean.date,
             start_time: clean.start_time,
             duration_minutes: clean.duration_minutes,
-            location: clean.location,
-            notes: clean.notes,
             repeat: clean.repeat,
             repeat_interval: clean.repeat_interval,
             repeat_weekdays: clean.repeat_weekdays,
             repeat_until: clean.repeat_until,
-            todo_ids: clean.todo_ids,
-            created_at: next[index].created_at.clone(),
+            occurrences,
+            created_at: old.created_at.clone(),
             updated_at: Local::now().to_rfc3339(),
         };
         next[index] = updated.clone();
@@ -344,35 +534,29 @@ impl MeetingStore {
     }
 }
 
-fn clean_input(input: MeetingInput) -> Result<CleanMeeting, String> {
-    clean_fields(
+fn clean_series_input(input: &MeetingInput) -> Result<CleanMeeting, String> {
+    clean_series(
         &input.title,
         &input.date,
         &input.start_time,
         input.duration_minutes,
-        input.location.as_deref().unwrap_or(""),
-        input.notes.as_deref().unwrap_or(""),
         input.repeat.as_deref().unwrap_or("none"),
         input.repeat_interval.unwrap_or(1),
         input.repeat_weekdays.as_deref().unwrap_or(&[]),
         input.repeat_until.as_deref(),
-        input.todo_ids.as_deref().unwrap_or(&[]),
     )
 }
 
 #[allow(clippy::too_many_arguments)]
-fn clean_fields(
+fn clean_series(
     title: &str,
     date: &str,
     start_time: &str,
     duration_minutes: u32,
-    location: &str,
-    notes: &str,
     repeat: &str,
     repeat_interval: u32,
     repeat_weekdays: &[u8],
     repeat_until: Option<&str>,
-    todo_ids: &[String],
 ) -> Result<CleanMeeting, String> {
     let title = clean_text(
         title,
@@ -384,14 +568,6 @@ fn clean_fields(
     let date = clean_date(date, ERR_BAD_DATE)?;
     let start_time = clean_start_time(start_time)?;
     check_duration(duration_minutes)?;
-    let location = clean_text(
-        location,
-        false,
-        MAX_LOCATION_CHARS,
-        "",
-        ERR_LOCATION_TOO_LONG,
-    )?;
-    let notes = clean_text(notes, false, MAX_NOTES_CHARS, "", ERR_NOTES_TOO_LONG)?;
     let repeat = match repeat.trim() {
         "" | "none" => "none",
         "daily" => "daily",
@@ -440,21 +616,98 @@ fn clean_fields(
             until = Some(end);
         }
     }
-    let todo_ids = clean_todo_ids(todo_ids)?;
 
     Ok(CleanMeeting {
         title,
         date,
         start_time,
         duration_minutes,
-        location,
-        notes,
         repeat: repeat.to_string(),
         repeat_interval,
         repeat_weekdays: weekdays,
         repeat_until: until,
+    })
+}
+
+fn clean_occurrence_value(
+    value: Option<&str>,
+    existing: &str,
+    max_chars: usize,
+    too_long_error: &str,
+) -> Result<String, String> {
+    match value {
+        Some(raw) => clean_text(raw, false, max_chars, "", too_long_error),
+        None => Ok(existing.to_string()),
+    }
+}
+
+/// Merge a partial occurrence payload onto the stored record: omitted fields
+/// keep their stored value, empty strings / lists clear them.
+fn apply_occurrence(
+    existing: Option<&MeetingOccurrenceData>,
+    input: &MeetingOccurrenceInput,
+) -> Result<MeetingOccurrenceData, String> {
+    let location = clean_occurrence_value(
+        input.location.as_deref(),
+        existing.map(|entry| entry.location.as_str()).unwrap_or(""),
+        MAX_LOCATION_CHARS,
+        ERR_LOCATION_TOO_LONG,
+    )?;
+    let notes = clean_occurrence_value(
+        input.notes.as_deref(),
+        existing.map(|entry| entry.notes.as_str()).unwrap_or(""),
+        MAX_NOTES_CHARS,
+        ERR_NOTES_TOO_LONG,
+    )?;
+    let summary = clean_occurrence_value(
+        input.summary.as_deref(),
+        existing.map(|entry| entry.summary.as_str()).unwrap_or(""),
+        MAX_SUMMARY_CHARS,
+        ERR_SUMMARY_TOO_LONG,
+    )?;
+    let todo_ids = match input.todo_ids.as_ref() {
+        Some(ids) => clean_todo_ids(ids)?,
+        None => existing
+            .map(|entry| entry.todo_ids.clone())
+            .unwrap_or_default(),
+    };
+    Ok(MeetingOccurrenceData {
+        location,
+        notes,
+        summary,
         todo_ids,
     })
+}
+
+fn clean_occurrence(
+    location: &str,
+    notes: &str,
+    summary: &str,
+    todo_ids: &[String],
+) -> Result<MeetingOccurrenceData, String> {
+    let location = clean_text(
+        location,
+        false,
+        MAX_LOCATION_CHARS,
+        "",
+        ERR_LOCATION_TOO_LONG,
+    )?;
+    let notes = clean_text(notes, false, MAX_NOTES_CHARS, "", ERR_NOTES_TOO_LONG)?;
+    let summary = clean_text(summary, false, MAX_SUMMARY_CHARS, "", ERR_SUMMARY_TOO_LONG)?;
+    let todo_ids = clean_todo_ids(todo_ids)?;
+    Ok(MeetingOccurrenceData {
+        location,
+        notes,
+        summary,
+        todo_ids,
+    })
+}
+
+fn clean_occurrence_date(value: Option<&str>) -> Result<Option<String>, String> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => clean_date(raw, ERR_BAD_OCCURRENCE_DATE).map(Some),
+        None => Ok(None),
+    }
 }
 
 /// Trim, validate and deduplicate linked todo ids while preserving order.
@@ -506,6 +759,10 @@ fn parse_date(value: &str) -> Result<NaiveDate, String> {
     NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| ERR_BAD_DATE.to_string())
 }
 
+fn format_date(date: NaiveDate) -> String {
+    format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
+}
+
 fn is_strict_date(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 10
@@ -546,7 +803,8 @@ fn check_duration(minutes: u32) -> Result<(), String> {
 }
 
 /// First date the recurrence can produce on or after its anchor. Used to catch
-/// an end date that excludes every selected weekday before any occurrence.
+/// an end date that excludes every selected weekday before any occurrence, and
+/// to place legacy series-level content and newly recurring content.
 fn first_occurrence(
     anchor: NaiveDate,
     repeat: &str,
@@ -571,9 +829,224 @@ fn first_occurrence(
     }
 }
 
+fn first_occurrence_date(clean: &CleanMeeting) -> Result<String, String> {
+    let anchor = parse_date(&clean.date)?;
+    let first = first_occurrence(
+        anchor,
+        &clean.repeat,
+        clean.repeat_interval,
+        &clean.repeat_weekdays,
+    )
+    .ok_or_else(|| ERR_EMPTY_SERIES.to_string())?;
+    Ok(format_date(first))
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    match NaiveDate::from_ymd_opt(next_year, next_month, 1) {
+        Some(first_next) => (first_next - Duration::days(1)).day(),
+        None => 31,
+    }
+}
+
+fn ceil_div(value: i64, divisor: i64) -> i64 {
+    if value <= 0 {
+        0
+    } else {
+        (value + divisor - 1) / divisor
+    }
+}
+
+/// First occurrence of the series on or after `from`, ignoring `repeat_until`.
+fn first_occurrence_on_or_after(clean: &CleanMeeting, from: NaiveDate) -> Option<NaiveDate> {
+    let anchor = parse_date(&clean.date).ok()?;
+    let interval = clean.repeat_interval as i64;
+    match clean.repeat.as_str() {
+        "none" => Some(anchor),
+        "daily" => {
+            let lower = if from > anchor { from } else { anchor };
+            let k = ceil_div((lower - anchor).num_days(), interval);
+            anchor.checked_add_signed(Duration::days(k * interval))
+        }
+        "weekly" => {
+            let days = &clean.repeat_weekdays;
+            if days.is_empty() {
+                return None;
+            }
+            let lower = if from > anchor { from } else { anchor };
+            let anchor_monday =
+                anchor - Duration::days(anchor.weekday().num_days_from_monday() as i64);
+            let lower_monday =
+                lower - Duration::days(lower.weekday().num_days_from_monday() as i64);
+            let week_diff = (lower_monday - anchor_monday).num_days() / 7;
+            let mut k = ceil_div(week_diff, interval);
+            for _ in 0..3 {
+                let monday = anchor_monday.checked_add_signed(Duration::days(k * interval * 7))?;
+                for day in days {
+                    let candidate = monday + Duration::days((*day - 1) as i64);
+                    if candidate >= lower {
+                        return Some(candidate);
+                    }
+                }
+                k += 1;
+            }
+            None
+        }
+        "monthly" => {
+            let anchor_index = anchor.year() as i64 * 12 + anchor.month() as i64 - 1;
+            let lower = if from > anchor { from } else { anchor };
+            let lower_index = lower.year() as i64 * 12 + lower.month() as i64 - 1;
+            let mut k = ceil_div(lower_index - anchor_index, interval);
+            let anchor_day = anchor.day();
+            for _ in 0..3 {
+                let index = anchor_index + k * interval;
+                let year = index.div_euclid(12) as i32;
+                let month = (index.rem_euclid(12) + 1) as u32;
+                let day = anchor_day.min(days_in_month(year, month));
+                if let Some(candidate) = NaiveDate::from_ymd_opt(year, month, day) {
+                    if candidate >= lower {
+                        return Some(candidate);
+                    }
+                }
+                k += 1;
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Last occurrence of the series on or before `limit`, ignoring `repeat_until`.
+fn last_occurrence_on_or_before(clean: &CleanMeeting, limit: NaiveDate) -> Option<NaiveDate> {
+    let anchor = parse_date(&clean.date).ok()?;
+    if limit < anchor {
+        return None;
+    }
+    let interval = clean.repeat_interval as i64;
+    match clean.repeat.as_str() {
+        "none" => Some(anchor),
+        "daily" => {
+            let k = (limit - anchor).num_days() / interval;
+            anchor.checked_add_signed(Duration::days(k * interval))
+        }
+        "weekly" => {
+            let days = &clean.repeat_weekdays;
+            if days.is_empty() {
+                return None;
+            }
+            let anchor_monday =
+                anchor - Duration::days(anchor.weekday().num_days_from_monday() as i64);
+            let limit_monday =
+                limit - Duration::days(limit.weekday().num_days_from_monday() as i64);
+            let week_diff = (limit_monday - anchor_monday).num_days() / 7;
+            if week_diff < 0 {
+                return None;
+            }
+            let mut k = week_diff / interval;
+            for _ in 0..3 {
+                if k < 0 {
+                    return None;
+                }
+                let monday = anchor_monday.checked_add_signed(Duration::days(k * interval * 7))?;
+                for day in days.iter().rev() {
+                    let candidate = monday + Duration::days((*day - 1) as i64);
+                    if candidate <= limit && candidate >= anchor {
+                        return Some(candidate);
+                    }
+                }
+                k -= 1;
+            }
+            None
+        }
+        "monthly" => {
+            let anchor_index = anchor.year() as i64 * 12 + anchor.month() as i64 - 1;
+            let limit_index = limit.year() as i64 * 12 + limit.month() as i64 - 1;
+            let diff = limit_index - anchor_index;
+            if diff < 0 {
+                return None;
+            }
+            let mut k = diff / interval;
+            let anchor_day = anchor.day();
+            for _ in 0..3 {
+                if k < 0 {
+                    return None;
+                }
+                let index = anchor_index + k * interval;
+                let year = index.div_euclid(12) as i32;
+                let month = (index.rem_euclid(12) + 1) as u32;
+                let day = anchor_day.min(days_in_month(year, month));
+                if let Some(candidate) = NaiveDate::from_ymd_opt(year, month, day) {
+                    if candidate <= limit && candidate >= anchor {
+                        return Some(candidate);
+                    }
+                }
+                k -= 1;
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// Whether `date` is one of the dates the series produces (respecting
+/// `repeat_until`). One-off meetings produce only their own date.
+fn is_occurrence_date(clean: &CleanMeeting, date: &str) -> bool {
+    let Ok(target) = parse_date(date) else {
+        return false;
+    };
+    if clean.repeat == "none" {
+        return clean.date == date;
+    }
+    if first_occurrence_on_or_after(clean, target) != Some(target) {
+        return false;
+    }
+    match clean
+        .repeat_until
+        .as_deref()
+        .and_then(|raw| parse_date(raw).ok())
+    {
+        Some(until) => target <= until,
+        None => true,
+    }
+}
+
+/// Occurrence that inherits legacy series-level content: the next occurrence
+/// on or after `today`, or the last occurrence when the series has ended.
+fn migration_occurrence_date(clean: &CleanMeeting, today: NaiveDate) -> Result<String, String> {
+    let anchor = parse_date(&clean.date)?;
+    if clean.repeat == "none" {
+        return Ok(format_date(anchor));
+    }
+    let end = match clean.repeat_until.as_deref() {
+        Some(raw) => Some(parse_date(raw)?),
+        None => None,
+    };
+    if let Some(target) = first_occurrence_on_or_after(clean, today) {
+        if end.map_or(true, |end| target <= end) {
+            return Ok(format_date(target));
+        }
+    }
+    let limit = end.unwrap_or(today);
+    if let Some(target) = last_occurrence_on_or_before(clean, limit) {
+        return Ok(format_date(target));
+    }
+    first_occurrence_date(clean)
+}
+
 /// Validate stored rows and return the normalized in-memory copy so a valid
-/// v1 file with legacy/stale repeat fields cannot confuse the frontend.
-fn normalize_stored_items(items: &[MeetingItem]) -> Result<Vec<MeetingItem>, String> {
+/// legacy file with stale repeat fields cannot confuse the frontend. Version
+/// 1/2 rows keep their series-level location/notes/todo ids on the next
+/// occurrence (or the last one for an ended series); version 3 rows normalize
+/// `occurrences` and drop records whose content is entirely empty.
+fn normalize_stored_items(
+    items: &[MeetingItemIn],
+    version: u32,
+    today: NaiveDate,
+) -> Result<Vec<MeetingItem>, String> {
     if items.len() > MAX_MEETINGS {
         return Err(ERR_FULL.to_string());
     }
@@ -586,32 +1059,53 @@ fn normalize_stored_items(items: &[MeetingItem]) -> Result<Vec<MeetingItem>, Str
         if !ids.insert(item.id.as_str()) {
             return Err("会议文件包含重复 ID".to_string());
         }
-        let clean = clean_fields(
+        let clean = clean_series(
             &item.title,
             &item.date,
             &item.start_time,
             item.duration_minutes,
-            &item.location,
-            &item.notes,
             &item.repeat,
             item.repeat_interval,
             &item.repeat_weekdays,
             item.repeat_until.as_deref(),
-            &item.todo_ids,
         )?;
+        let mut occurrences = BTreeMap::new();
+        let has_legacy_content = !item.location.trim().is_empty()
+            || !item.notes.trim().is_empty()
+            || !item.todo_ids.is_empty();
+        if version < MEETING_SCHEMA_VERSION || (item.occurrences.is_empty() && has_legacy_content) {
+            let content = clean_occurrence(&item.location, &item.notes, "", &item.todo_ids)?;
+            if !content.is_empty() {
+                let target = migration_occurrence_date(&clean, today)?;
+                occurrences.insert(target, content);
+            }
+        } else {
+            for (raw_date, data) in &item.occurrences {
+                let date = clean_date(raw_date, ERR_BAD_OCCURRENCE_DATE)?;
+                let content =
+                    clean_occurrence(&data.location, &data.notes, &data.summary, &data.todo_ids)?;
+                if content.is_empty() {
+                    continue;
+                }
+                if occurrences.insert(date, content).is_some() {
+                    return Err("会议文件包含重复的周期日期".to_string());
+                }
+            }
+            if occurrences.len() > MAX_OCCURRENCE_RECORDS {
+                return Err(ERR_TOO_MANY_OCCURRENCES.to_string());
+            }
+        }
         normalized.push(MeetingItem {
             id: item.id.clone(),
             title: clean.title,
             date: clean.date,
             start_time: clean.start_time,
             duration_minutes: clean.duration_minutes,
-            location: clean.location,
-            notes: clean.notes,
             repeat: clean.repeat,
             repeat_interval: clean.repeat_interval,
             repeat_weekdays: clean.repeat_weekdays,
             repeat_until: clean.repeat_until,
-            todo_ids: clean.todo_ids,
+            occurrences,
             created_at: item.created_at.clone(),
             updated_at: item.updated_at.clone(),
         });
@@ -699,16 +1193,49 @@ mod tests {
         }
     }
 
+    fn occurrence(location: &str, notes: &str, summary: &str) -> MeetingOccurrenceInput {
+        MeetingOccurrenceInput {
+            location: Some(location.to_string()),
+            notes: Some(notes.to_string()),
+            summary: Some(summary.to_string()),
+            todo_ids: None,
+        }
+    }
+
+    fn cleared_occurrence() -> MeetingOccurrenceInput {
+        MeetingOccurrenceInput {
+            location: Some(String::new()),
+            notes: Some(String::new()),
+            summary: Some(String::new()),
+            todo_ids: Some(Vec::new()),
+        }
+    }
+
+    fn clean_series_for_test(
+        date: &str,
+        repeat: &str,
+        interval: u32,
+        weekdays: &[u8],
+        until: Option<&str>,
+    ) -> CleanMeeting {
+        clean_series("会议", date, "10:00", 60, repeat, interval, weekdays, until).unwrap()
+    }
+
     fn weekly_input(title: &str) -> MeetingInput {
         MeetingInput {
             repeat: Some("weekly".to_string()),
             repeat_interval: Some(1),
             repeat_weekdays: Some(vec![3, 1, 3]),
             repeat_until: Some("2027-01-31".to_string()),
-            location: Some("  会议室 A  ".to_string()),
-            notes: Some("  带上进度  ".to_string()),
+            occurrence: Some(occurrence("  会议室 A  ", "  带上进度  ", "  本周结论  ")),
             ..input(title)
         }
+    }
+
+    fn occurrence_at<'a>(item: &'a MeetingItem, date: &str) -> &'a MeetingOccurrenceData {
+        item.occurrences
+            .get(date)
+            .unwrap_or_else(|| panic!("missing occurrence {date}: {:?}", item.occurrences))
     }
 
     #[test]
@@ -717,13 +1244,25 @@ mod tests {
         let s = store(&dir);
         let item = s.create(weekly_input("  项目周会  ")).unwrap();
         assert_eq!(item.title, "项目周会");
-        assert_eq!(item.location, "会议室 A");
-        assert_eq!(item.notes, "带上进度");
         assert_eq!(item.repeat_weekdays, vec![1, 3]);
         assert_eq!(item.repeat_interval, 1);
         assert!(item.id.starts_with('m'));
+        // Content is stored on the first occurrence of the series only.
+        assert_eq!(item.occurrences.len(), 1);
+        let data = occurrence_at(&item, "2026-12-21");
+        assert_eq!(data.location, "会议室 A");
+        assert_eq!(data.notes, "带上进度");
+        assert_eq!(data.summary, "本周结论");
+        assert!(data.todo_ids.is_empty());
         let text = fs::read_to_string(dir.file()).unwrap();
-        assert!(text.contains("\"version\": 2"));
+        assert!(text.contains("\"version\": 3"));
+        let written: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = &written["items"][0];
+        assert!(row.get("location").is_none());
+        assert!(row.get("notes").is_none());
+        assert!(row.get("todo_ids").is_none());
+        assert_eq!(row["occurrences"]["2026-12-21"]["location"], "会议室 A");
+        assert_eq!(row["occurrences"]["2026-12-21"]["summary"], "本周结论");
         assert_eq!(s.list(), vec![item.clone()]);
         drop(s);
         let reloaded = store(&dir);
@@ -762,11 +1301,39 @@ mod tests {
         assert_eq!(s.create(bad).unwrap_err(), ERR_BAD_DURATION);
 
         bad = input("会议");
-        bad.location = Some("地".repeat(MAX_LOCATION_CHARS + 1));
+        bad.occurrence = Some(MeetingOccurrenceInput {
+            location: Some("地".repeat(MAX_LOCATION_CHARS + 1)),
+            ..Default::default()
+        });
         assert_eq!(s.create(bad).unwrap_err(), ERR_LOCATION_TOO_LONG);
         bad = input("会议");
-        bad.notes = Some("注".repeat(MAX_NOTES_CHARS + 1));
+        bad.occurrence = Some(MeetingOccurrenceInput {
+            notes: Some("注".repeat(MAX_NOTES_CHARS + 1)),
+            ..Default::default()
+        });
         assert_eq!(s.create(bad).unwrap_err(), ERR_NOTES_TOO_LONG);
+        bad = input("会议");
+        bad.occurrence = Some(MeetingOccurrenceInput {
+            summary: Some("结".repeat(MAX_SUMMARY_CHARS + 1)),
+            ..Default::default()
+        });
+        assert_eq!(s.create(bad).unwrap_err(), ERR_SUMMARY_TOO_LONG);
+        bad = input("会议");
+        bad.occurrence_date = Some("2026-13-01".into());
+        assert_eq!(s.create(bad).unwrap_err(), ERR_BAD_OCCURRENCE_DATE);
+        // A summary at the cap is accepted.
+        let mut max_summary = input("会议");
+        max_summary.occurrence = Some(MeetingOccurrenceInput {
+            summary: Some("结".repeat(MAX_SUMMARY_CHARS)),
+            ..Default::default()
+        });
+        assert_eq!(
+            occurrence_at(&s.create(max_summary).unwrap(), "2026-12-21")
+                .summary
+                .chars()
+                .count(),
+            MAX_SUMMARY_CHARS
+        );
     }
 
     #[test]
@@ -847,49 +1414,184 @@ mod tests {
         let s = store(&dir);
 
         let mut with_links = input("带待办");
-        with_links.todo_ids = Some(vec![" t1 ".into(), "t2".into(), "t1".into(), "  ".into()]);
+        with_links.occurrence = Some(MeetingOccurrenceInput {
+            todo_ids: Some(vec![" t1 ".into(), "t2".into(), "t1".into(), "  ".into()]),
+            ..Default::default()
+        });
         assert_eq!(s.create(with_links).unwrap_err(), ERR_BAD_TODO_ID);
 
         let mut with_links = input("带待办");
-        with_links.todo_ids = Some(vec![" t1 ".into(), "t2".into(), "t1".into()]);
+        with_links.occurrence = Some(MeetingOccurrenceInput {
+            todo_ids: Some(vec![" t1 ".into(), "t2".into(), "t1".into()]),
+            ..Default::default()
+        });
         let created = s.create(with_links).unwrap();
-        assert_eq!(created.todo_ids, vec!["t1", "t2"]);
+        assert_eq!(
+            occurrence_at(&created, "2026-12-21").todo_ids,
+            vec!["t1", "t2"]
+        );
         let text = fs::read_to_string(dir.file()).unwrap();
         assert!(text.contains("\"todo_ids\""));
         assert_eq!(store(&dir).list(), vec![created.clone()]);
 
+        // Clearing every field removes the empty occurrence record.
         let mut cleared = input("带待办");
-        cleared.todo_ids = Some(Vec::new());
+        cleared.occurrence = Some(cleared_occurrence());
         let updated = s.update(&created.id, cleared).unwrap();
-        assert!(updated.todo_ids.is_empty());
+        assert!(updated.occurrences.is_empty());
 
         let mut restored = input("带待办");
-        restored.todo_ids = Some(vec!["t3".into()]);
+        restored.occurrence = Some(MeetingOccurrenceInput {
+            todo_ids: Some(vec!["t3".into()]),
+            ..Default::default()
+        });
         let updated = s.update(&created.id, restored).unwrap();
-        assert_eq!(updated.todo_ids, vec!["t3"]);
+        assert_eq!(occurrence_at(&updated, "2026-12-21").todo_ids, vec!["t3"]);
         assert_eq!(store(&dir).list(), vec![updated]);
 
         let mut too_many = input("太多");
-        too_many.todo_ids = Some((0..=MAX_LINKED_TODOS).map(|i| format!("t{i}")).collect());
+        too_many.occurrence = Some(MeetingOccurrenceInput {
+            todo_ids: Some((0..=MAX_LINKED_TODOS).map(|i| format!("t{i}")).collect()),
+            ..Default::default()
+        });
         assert_eq!(s.create(too_many).unwrap_err(), ERR_TOO_MANY_TODO_LINKS);
 
         let mut too_long = input("太长");
-        too_long.todo_ids = Some(vec!["t".repeat(MAX_TODO_ID_CHARS + 1)]);
+        too_long.occurrence = Some(MeetingOccurrenceInput {
+            todo_ids: Some(vec!["t".repeat(MAX_TODO_ID_CHARS + 1)]),
+            ..Default::default()
+        });
         assert_eq!(s.create(too_long).unwrap_err(), ERR_BAD_TODO_ID);
 
         // Duplicate ids within the input still count once after deduplication.
         let mut duplicates = input("重复");
-        duplicates.todo_ids = Some(
-            (0..MAX_LINKED_TODOS)
-                .map(|i| format!("t{i}"))
-                .chain(std::iter::once("t0".into()))
-                .collect(),
-        );
+        duplicates.occurrence = Some(MeetingOccurrenceInput {
+            todo_ids: Some(
+                (0..MAX_LINKED_TODOS)
+                    .map(|i| format!("t{i}"))
+                    .chain(std::iter::once("t0".into()))
+                    .collect(),
+            ),
+            ..Default::default()
+        });
         assert!(s.create(duplicates).is_ok());
     }
 
     #[test]
-    fn v1_file_loads_and_is_upgraded_to_v2_on_next_write() {
+    fn occurrence_content_is_independent_per_date() {
+        let dir = TempDir::new("per-occurrence");
+        let s = store(&dir);
+        let mut create = weekly_input("组会");
+        create.repeat_until = None;
+        create.occurrence = Some(occurrence("会议室 A", "第一周备注", "第一周总结"));
+        let created = s.create(create).unwrap();
+        assert_eq!(created.occurrences.len(), 1);
+        assert_eq!(occurrence_at(&created, "2026-12-21").summary, "第一周总结");
+
+        // Editing a later occurrence leaves the first one untouched.
+        let mut second = input("组会");
+        second.repeat = Some("weekly".into());
+        second.repeat_weekdays = Some(vec![1]);
+        second.occurrence_date = Some("2026-12-28".into());
+        second.occurrence = Some(occurrence("会议室 B", "第二周备注", "第二周总结"));
+        let updated = s.update(&created.id, second).unwrap();
+        assert_eq!(occurrence_at(&updated, "2026-12-21").summary, "第一周总结");
+        assert_eq!(occurrence_at(&updated, "2026-12-21").location, "会议室 A");
+        assert_eq!(occurrence_at(&updated, "2026-12-28").summary, "第二周总结");
+        assert_eq!(occurrence_at(&updated, "2026-12-28").location, "会议室 B");
+        assert_eq!(occurrence_at(&updated, "2026-12-28").notes, "第二周备注");
+        assert_eq!(store(&dir).list(), vec![updated.clone()]);
+
+        // Clearing one occurrence's content removes only that record.
+        let mut cleared = input("组会");
+        cleared.repeat = Some("weekly".into());
+        cleared.repeat_weekdays = Some(vec![1]);
+        cleared.occurrence_date = Some("2026-12-28".into());
+        cleared.occurrence = Some(cleared_occurrence());
+        let updated = s.update(&created.id, cleared).unwrap();
+        assert_eq!(updated.occurrences.len(), 1);
+        assert_eq!(occurrence_at(&updated, "2026-12-21").summary, "第一周总结");
+
+        // A series-only update (no occurrence content) keeps every record.
+        let mut series_only = input("改名组会");
+        series_only.repeat = Some("weekly".into());
+        series_only.repeat_interval = Some(2);
+        series_only.repeat_weekdays = Some(vec![1]);
+        let updated = s.update(&created.id, series_only).unwrap();
+        assert_eq!(updated.title, "改名组会");
+        assert_eq!(updated.repeat_interval, 2);
+        assert_eq!(occurrence_at(&updated, "2026-12-21").summary, "第一周总结");
+        assert_eq!(store(&dir).list(), vec![updated]);
+    }
+
+    #[test]
+    fn one_off_and_repeat_transitions_keep_content_rules() {
+        let dir = TempDir::new("transitions");
+        let s = store(&dir);
+
+        // One-off: content follows the date; moving the date carries it along.
+        let mut once = input("单次");
+        once.occurrence = Some(occurrence("A", "N", "S"));
+        let created = s.create(once).unwrap();
+        assert_eq!(occurrence_at(&created, "2026-12-21").summary, "S");
+        let mut moved = input("单次");
+        moved.date = "2026-12-22".into();
+        moved.occurrence = Some(occurrence("A2", "N2", "S2"));
+        let updated = s.update(&created.id, moved).unwrap();
+        assert_eq!(updated.occurrences.len(), 1);
+        assert_eq!(occurrence_at(&updated, "2026-12-22").summary, "S2");
+
+        // One-off -> recurring: content lands on the first occurrence of the
+        // new series, even when the anchor itself is not a selected weekday.
+        let mut expand = input("单次");
+        expand.date = "2026-12-17".into(); // Thursday anchor
+        expand.repeat = Some("weekly".into());
+        expand.repeat_weekdays = Some(vec![1]);
+        expand.occurrence = Some(occurrence("A3", "N3", "S3"));
+        let expanded = s.update(&created.id, expand).unwrap();
+        assert_eq!(expanded.occurrences.len(), 1);
+        assert_eq!(occurrence_at(&expanded, "2026-12-21").summary, "S3");
+
+        // Recurring -> recurring: another occurrence is added alongside.
+        let mut another = input("单次");
+        another.date = "2026-12-17".into();
+        another.repeat = Some("weekly".into());
+        another.repeat_weekdays = Some(vec![1]);
+        another.occurrence_date = Some("2026-12-28".into());
+        another.occurrence = Some(occurrence("B", "N4", "S4"));
+        let two = s.update(&created.id, another).unwrap();
+        assert_eq!(two.occurrences.len(), 2);
+        assert_eq!(occurrence_at(&two, "2026-12-21").summary, "S3");
+        assert_eq!(occurrence_at(&two, "2026-12-28").summary, "S4");
+
+        // Recurring -> one-off: other dates are dropped; the target date's
+        // content is the one supplied with the update.
+        let mut collapse = input("单次");
+        collapse.date = "2026-12-28".into();
+        collapse.occurrence = Some(occurrence("C", "N5", "S5"));
+        let collapsed = s.update(&created.id, collapse).unwrap();
+        assert_eq!(collapsed.repeat, "none");
+        assert_eq!(collapsed.occurrences.len(), 1);
+        assert_eq!(occurrence_at(&collapsed, "2026-12-28").summary, "S5");
+
+        // Collapsing without occurrence content keeps the content stored on
+        // the resulting date.
+        let mut back = input("单次");
+        back.date = "2026-12-17".into();
+        back.repeat = Some("weekly".into());
+        back.repeat_weekdays = Some(vec![1]);
+        back.occurrence = Some(occurrence("D", "N6", "S6"));
+        let weekly = s.update(&created.id, back).unwrap();
+        assert_eq!(occurrence_at(&weekly, "2026-12-21").summary, "S6");
+        let mut collapse_keep = input("单次");
+        collapse_keep.date = "2026-12-21".into();
+        let kept = s.update(&created.id, collapse_keep).unwrap();
+        assert_eq!(kept.occurrences.len(), 1);
+        assert_eq!(occurrence_at(&kept, "2026-12-21").summary, "S6");
+    }
+
+    #[test]
+    fn v1_file_loads_and_is_upgraded_to_v3_on_next_write() {
         let dir = TempDir::new("v1-migrate");
         let original = r#"{"version":1,"items":[{"id":"m1","title":"旧会议","date":"2026-12-17","start_time":"10:00","duration_minutes":60,"created_at":"x","updated_at":"x"}]}"#;
         fs::write(dir.file(), original).unwrap();
@@ -897,30 +1599,347 @@ mod tests {
         let s = store(&dir);
         let items = s.list();
         assert_eq!(items.len(), 1);
-        assert!(items[0].todo_ids.is_empty());
+        assert!(items[0].occurrences.is_empty());
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
 
         let mut replacement = input("升级后");
-        replacement.todo_ids = Some(vec!["t1".into()]);
+        replacement.occurrence = Some(MeetingOccurrenceInput {
+            todo_ids: Some(vec!["t1".into()]),
+            ..Default::default()
+        });
         let updated = s.update("m1", replacement).unwrap();
-        assert_eq!(updated.todo_ids, vec!["t1"]);
+        assert_eq!(occurrence_at(&updated, "2026-12-21").todo_ids, vec!["t1"]);
         let text = fs::read_to_string(dir.file()).unwrap();
-        assert!(text.contains("\"version\": 2"));
+        assert!(text.contains("\"version\": 3"));
         assert_eq!(store(&dir).list(), vec![updated]);
     }
 
     #[test]
-    fn stored_todo_links_are_normalized_on_load() {
-        let dir = TempDir::new("normalize-links");
-        let raw = serde_json::json!({
+    fn v2_file_migrates_series_content_to_next_or_last_occurrence() {
+        let dir = TempDir::new("v2-migrate");
+        let today = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap(); // Friday
+                                                                    // Active Monday series: the next occurrence on/after Friday is 12-21.
+        let active_anchor = "2026-10-19"; // Monday
+        let ended_anchor = "2026-10-19";
+        let ended_until = "2026-12-14"; // Monday
+        let ended_last = "2026-12-14";
+        let original = serde_json::json!({
             "version": 2,
+            "items": [
+                {
+                    "id": "weekly",
+                    "title": "组会",
+                    "date": active_anchor,
+                    "start_time": "09:30",
+                    "duration_minutes": 60,
+                    "location": "  会议室 A  ",
+                    "notes": "  23213  ",
+                    "repeat": "weekly",
+                    "repeat_interval": 1,
+                    "repeat_weekdays": [1],
+                    "todo_ids": ["t1", "t2"],
+                    "created_at": "x",
+                    "updated_at": "x"
+                },
+                {
+                    "id": "ended",
+                    "title": "旧周会",
+                    "date": ended_anchor,
+                    "start_time": "11:00",
+                    "duration_minutes": 30,
+                    "location": "线上",
+                    "notes": "已结束",
+                    "repeat": "weekly",
+                    "repeat_interval": 1,
+                    "repeat_weekdays": [1],
+                    "repeat_until": ended_until,
+                    "todo_ids": [],
+                    "created_at": "x",
+                    "updated_at": "x"
+                },
+                {
+                    "id": "once",
+                    "title": "单次",
+                    "date": "2026-12-18",
+                    "start_time": "14:00",
+                    "duration_minutes": 30,
+                    "location": "线上",
+                    "notes": "",
+                    "repeat": "none",
+                    "todo_ids": [],
+                    "created_at": "x",
+                    "updated_at": "x"
+                }
+            ]
+        })
+        .to_string();
+        fs::write(dir.file(), &original).unwrap();
+
+        let s = MeetingStore::load_at(dir.file(), today);
+        let items = s.list();
+        assert_eq!(items.len(), 3);
+        let weekly = items.iter().find(|item| item.id == "weekly").unwrap();
+        assert_eq!(weekly.occurrences.len(), 1);
+        let data = occurrence_at(weekly, "2026-12-21");
+        assert_eq!(data.location, "会议室 A");
+        assert_eq!(data.notes, "23213");
+        assert_eq!(data.summary, "");
+        assert_eq!(data.todo_ids, vec!["t1", "t2"]);
+        let ended = items.iter().find(|item| item.id == "ended").unwrap();
+        assert_eq!(ended.occurrences.len(), 1);
+        assert_eq!(occurrence_at(ended, ended_last).notes, "已结束");
+        let once = items.iter().find(|item| item.id == "once").unwrap();
+        assert_eq!(occurrence_at(once, "2026-12-18").location, "线上");
+        // Loading migrates in memory only; the file is untouched.
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
+
+        // The next write promotes the file to v3 with per-occurrence content.
+        let mut rename = input("组会");
+        rename.date = active_anchor.into();
+        rename.start_time = "09:30".into();
+        rename.repeat = Some("weekly".into());
+        rename.repeat_weekdays = Some(vec![1]);
+        let updated = s.update("weekly", rename).unwrap();
+        assert_eq!(occurrence_at(&updated, "2026-12-21").summary, "");
+        let text = fs::read_to_string(dir.file()).unwrap();
+        assert!(text.contains("\"version\": 3"));
+        let written: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let row = written["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "weekly")
+            .unwrap();
+        assert!(row.get("location").is_none());
+        assert!(row.get("notes").is_none());
+        assert!(row.get("todo_ids").is_none());
+        assert_eq!(row["occurrences"]["2026-12-21"]["location"], "会议室 A");
+        assert_eq!(row["occurrences"]["2026-12-21"]["notes"], "23213");
+        assert_eq!(row["occurrences"]["2026-12-21"]["todo_ids"][0], "t1");
+        assert_eq!(store(&dir).list().len(), 3);
+    }
+
+    #[test]
+    fn migration_target_prefers_next_occurrence_then_last() {
+        let friday = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let weekly = clean_series_for_test("2026-12-17", "weekly", 1, &[1], None);
+        assert_eq!(
+            migration_occurrence_date(&weekly, friday).unwrap(),
+            "2026-12-21"
+        );
+        // On a meeting day the next occurrence is that day itself.
+        let monday = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        assert_eq!(
+            migration_occurrence_date(&weekly, monday).unwrap(),
+            "2026-12-21"
+        );
+        // Ended series: last occurrence on or before repeat_until.
+        let ended = clean_series_for_test("2026-11-02", "weekly", 1, &[1], Some("2026-12-14"));
+        assert_eq!(
+            migration_occurrence_date(&ended, friday).unwrap(),
+            "2026-12-14"
+        );
+        // Future series: first occurrence.
+        let future = clean_series_for_test("2027-01-07", "weekly", 1, &[1], None);
+        assert_eq!(
+            migration_occurrence_date(&future, friday).unwrap(),
+            "2027-01-11"
+        );
+        // Weekly interval uses the anchor week; the anchor weekday is not selected.
+        let biweekly = clean_series_for_test("2026-12-17", "weekly", 2, &[1], None);
+        assert_eq!(
+            migration_occurrence_date(&biweekly, friday).unwrap(),
+            "2026-12-28"
+        );
+        // Monthly clamps the anchor day to the end of each month.
+        let monthly = clean_series_for_test("2026-01-31", "monthly", 1, &[], None);
+        assert_eq!(
+            migration_occurrence_date(&monthly, NaiveDate::from_ymd_opt(2026, 3, 15).unwrap())
+                .unwrap(),
+            "2026-03-31"
+        );
+        let monthly_ended =
+            clean_series_for_test("2026-01-31", "monthly", 1, &[], Some("2026-03-15"));
+        assert_eq!(
+            migration_occurrence_date(&monthly_ended, NaiveDate::from_ymd_opt(2026, 6, 1).unwrap())
+                .unwrap(),
+            "2026-02-28"
+        );
+        let daily = clean_series_for_test("2026-12-01", "daily", 3, &[], None);
+        assert_eq!(
+            migration_occurrence_date(&daily, friday).unwrap(),
+            "2026-12-19"
+        );
+        // One-off meetings keep their own date regardless of today.
+        let once = clean_series_for_test("2026-12-18", "none", 1, &[], None);
+        assert_eq!(
+            migration_occurrence_date(&once, NaiveDate::from_ymd_opt(2027, 6, 1).unwrap()).unwrap(),
+            "2026-12-18"
+        );
+    }
+
+    #[test]
+    fn partial_occurrence_payload_keeps_other_fields() {
+        let dir = TempDir::new("partial-occurrence");
+        let s = store(&dir);
+        let mut create = weekly_input("组会");
+        create.repeat_until = None;
+        let created = s.create(create).unwrap();
+
+        // Only todo_ids supplied: location/notes/summary stay as stored.
+        let mut link = input("组会");
+        link.repeat = Some("weekly".into());
+        link.repeat_weekdays = Some(vec![1, 3]);
+        link.occurrence_date = Some("2026-12-21".into());
+        link.occurrence = Some(MeetingOccurrenceInput {
+            todo_ids: Some(vec!["t9".into()]),
+            ..Default::default()
+        });
+        let updated = s.update(&created.id, link).unwrap();
+        let data = occurrence_at(&updated, "2026-12-21");
+        assert_eq!(data.todo_ids, vec!["t9"]);
+        assert_eq!(data.location, "会议室 A");
+        assert_eq!(data.notes, "带上进度");
+        assert_eq!(data.summary, "本周结论");
+
+        // An empty payload keeps the record; explicit empty fields clear it.
+        let mut noop = input("组会");
+        noop.repeat = Some("weekly".into());
+        noop.repeat_weekdays = Some(vec![1, 3]);
+        noop.occurrence_date = Some("2026-12-21".into());
+        noop.occurrence = Some(MeetingOccurrenceInput::default());
+        let kept = s.update(&created.id, noop).unwrap();
+        assert_eq!(occurrence_at(&kept, "2026-12-21").summary, "本周结论");
+
+        let mut clear = input("组会");
+        clear.repeat = Some("weekly".into());
+        clear.repeat_weekdays = Some(vec![1, 3]);
+        clear.occurrence_date = Some("2026-12-21".into());
+        clear.occurrence = Some(cleared_occurrence());
+        let cleared = s.update(&created.id, clear).unwrap();
+        assert!(cleared.occurrences.is_empty());
+    }
+
+    #[test]
+    fn recurring_update_without_occurrence_date_uses_first_occurrence() {
+        let dir = TempDir::new("update-default-date");
+        let s = store(&dir);
+        let mut create = input("组会");
+        create.date = "2026-12-17".into(); // Thursday anchor
+        create.repeat = Some("weekly".into());
+        create.repeat_weekdays = Some(vec![1]);
+        let created = s.create(create).unwrap();
+        assert!(created.occurrences.is_empty());
+
+        let mut update = input("组会");
+        update.date = "2026-12-17".into();
+        update.repeat = Some("weekly".into());
+        update.repeat_weekdays = Some(vec![1]);
+        update.occurrence = Some(occurrence("A", "N", "S"));
+        let updated = s.update(&created.id, update).unwrap();
+        assert_eq!(occurrence_at(&updated, "2026-12-21").summary, "S");
+        assert!(!updated.occurrences.contains_key("2026-12-17"));
+    }
+
+    #[test]
+    fn create_stores_content_on_first_real_occurrence_only() {
+        let dir = TempDir::new("create-first");
+        let s = store(&dir);
+        // One-off: an explicit occurrence_date different from the meeting date
+        // is ignored so content never lands on a hidden date.
+        let mut once = input("单次");
+        once.occurrence_date = Some("2026-12-25".into());
+        once.occurrence = Some(occurrence("A", "", "S"));
+        let created = s.create(once).unwrap();
+        assert_eq!(created.occurrences.len(), 1);
+        assert_eq!(occurrence_at(&created, "2026-12-21").summary, "S");
+        assert!(!created.occurrences.contains_key("2026-12-25"));
+
+        // Recurring: content always belongs to the first produced occurrence,
+        // not the anchor date when the anchor weekday is not selected.
+        let mut weekly = input("组会");
+        weekly.date = "2026-12-17".into(); // Thursday anchor
+        weekly.repeat = Some("weekly".into());
+        weekly.repeat_weekdays = Some(vec![1]);
+        weekly.occurrence_date = Some("2026-12-17".into());
+        weekly.occurrence = Some(occurrence("B", "", "S2"));
+        let created = s.create(weekly).unwrap();
+        assert_eq!(created.occurrences.len(), 1);
+        assert_eq!(occurrence_at(&created, "2026-12-21").summary, "S2");
+        assert!(!created.occurrences.contains_key("2026-12-17"));
+    }
+
+    #[test]
+    fn update_rejects_invented_occurrence_dates_but_keeps_orphans() {
+        let dir = TempDir::new("out-of-series");
+        let s = store(&dir);
+        let mut create = input("组会"); // 2026-12-21 is a Monday
+        create.repeat = Some("weekly".into());
+        create.repeat_weekdays = Some(vec![1]);
+        create.occurrence = Some(occurrence("A", "", "S1"));
+        let created = s.create(create).unwrap();
+        assert_eq!(occurrence_at(&created, "2026-12-21").summary, "S1");
+
+        let mut invented = input("组会");
+        invented.repeat = Some("weekly".into());
+        invented.repeat_weekdays = Some(vec![1]);
+        invented.occurrence_date = Some("2026-12-23".into()); // Wednesday
+        invented.occurrence = Some(occurrence("X", "", "X"));
+        assert_eq!(
+            s.update(&created.id, invented).unwrap_err(),
+            ERR_OCCURRENCE_OUT_OF_SERIES
+        );
+
+        // A date that was a real occurrence of the old schedule may become an
+        // orphan after the rule change; its content is kept.
+        let mut orphan = input("组会");
+        orphan.repeat = Some("weekly".into());
+        orphan.repeat_weekdays = Some(vec![2]); // Tuesdays
+        orphan.occurrence_date = Some("2026-12-28".into()); // Monday, old date
+        orphan.occurrence = Some(occurrence("B", "", "S2"));
+        let updated = s.update(&created.id, orphan).unwrap();
+        assert_eq!(occurrence_at(&updated, "2026-12-21").summary, "S1");
+        assert_eq!(occurrence_at(&updated, "2026-12-28").summary, "S2");
+
+        // The stored orphan can still be edited and cleared later.
+        let mut edit_orphan = input("组会");
+        edit_orphan.repeat = Some("weekly".into());
+        edit_orphan.repeat_weekdays = Some(vec![2]);
+        edit_orphan.occurrence_date = Some("2026-12-28".into());
+        edit_orphan.occurrence = Some(MeetingOccurrenceInput {
+            notes: Some("补充".into()),
+            ..Default::default()
+        });
+        let edited = s.update(&created.id, edit_orphan).unwrap();
+        assert_eq!(occurrence_at(&edited, "2026-12-28").location, "B");
+        assert_eq!(occurrence_at(&edited, "2026-12-28").summary, "S2");
+        assert_eq!(occurrence_at(&edited, "2026-12-28").notes, "补充");
+
+        let mut clear_orphan = input("组会");
+        clear_orphan.repeat = Some("weekly".into());
+        clear_orphan.repeat_weekdays = Some(vec![2]);
+        clear_orphan.occurrence_date = Some("2026-12-28".into());
+        clear_orphan.occurrence = Some(cleared_occurrence());
+        let cleared = s.update(&created.id, clear_orphan).unwrap();
+        assert!(!cleared.occurrences.contains_key("2026-12-28"));
+        assert_eq!(occurrence_at(&cleared, "2026-12-21").summary, "S1");
+    }
+
+    #[test]
+    fn v3_file_with_legacy_fields_and_no_occurrences_is_migrated() {
+        let dir = TempDir::new("v3-legacy");
+        let raw = serde_json::json!({
+            "version": 3,
             "items": [{
                 "id": "m1",
                 "title": "会议",
                 "date": "2026-12-17",
                 "start_time": "10:00",
                 "duration_minutes": 60,
-                "todo_ids": [" t1 ", "t2", "t1"],
+                "location": "旧地点",
+                "notes": "旧备注",
+                "repeat": "none",
+                "todo_ids": ["t1"],
                 "created_at": "x",
                 "updated_at": "x"
             }]
@@ -928,20 +1947,61 @@ mod tests {
         .to_string();
         fs::write(dir.file(), &raw).unwrap();
         let s = store(&dir);
-        assert_eq!(s.list()[0].todo_ids, vec!["t1", "t2"]);
-        assert_eq!(fs::read_to_string(dir.file()).unwrap(), raw);
-        // An invalid stored link quarantines the file rather than silently
-        // dropping the link on load.
-        let bad_dir = TempDir::new("normalize-links-bad");
-        let bad = serde_json::json!({
-            "version": 2,
+        let items = s.list();
+        let data = occurrence_at(&items[0], "2026-12-17");
+        assert_eq!(data.location, "旧地点");
+        assert_eq!(data.notes, "旧备注");
+        assert_eq!(data.todo_ids, vec!["t1"]);
+    }
+
+    #[test]
+    fn stored_todo_links_are_normalized_on_load() {
+        let dir = TempDir::new("normalize-links");
+        let raw = serde_json::json!({
+            "version": 3,
             "items": [{
                 "id": "m1",
                 "title": "会议",
                 "date": "2026-12-17",
                 "start_time": "10:00",
                 "duration_minutes": 60,
-                "todo_ids": [""],
+                "occurrences": {
+                    "2026-12-17": {
+                        "location": "  地点  ",
+                        "notes": "  备注  ",
+                        "summary": "  总结  ",
+                        "todo_ids": [" t1 ", "t2", "t1"]
+                    },
+                    "2026-12-18": { "location": "", "notes": "", "summary": "", "todo_ids": [] }
+                },
+                "created_at": "x",
+                "updated_at": "x"
+            }]
+        })
+        .to_string();
+        fs::write(dir.file(), &raw).unwrap();
+        let s = store(&dir);
+        let items = s.list();
+        assert_eq!(items[0].occurrences.len(), 1);
+        let data = occurrence_at(&items[0], "2026-12-17");
+        assert_eq!(data.location, "地点");
+        assert_eq!(data.notes, "备注");
+        assert_eq!(data.summary, "总结");
+        assert_eq!(data.todo_ids, vec!["t1", "t2"]);
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), raw);
+
+        // An invalid stored link quarantines the file rather than silently
+        // dropping the link on load.
+        let bad_dir = TempDir::new("normalize-links-bad");
+        let bad = serde_json::json!({
+            "version": 3,
+            "items": [{
+                "id": "m1",
+                "title": "会议",
+                "date": "2026-12-17",
+                "start_time": "10:00",
+                "duration_minutes": 60,
+                "occurrences": { "2026-12-17": { "todo_ids": [""] } },
                 "created_at": "x",
                 "updated_at": "x"
             }]
@@ -953,6 +2013,65 @@ mod tests {
         assert_eq!(
             fs::read_to_string(bad_dir.0.join("meetings.json.bad")).unwrap(),
             bad
+        );
+
+        // An invalid occurrence date key also quarantines the file.
+        let bad_date_dir = TempDir::new("normalize-links-bad-date");
+        let bad_date = serde_json::json!({
+            "version": 3,
+            "items": [{
+                "id": "m1",
+                "title": "会议",
+                "date": "2026-12-17",
+                "start_time": "10:00",
+                "duration_minutes": 60,
+                "occurrences": { "2026-13-40": { "notes": "x" } },
+                "created_at": "x",
+                "updated_at": "x"
+            }]
+        })
+        .to_string();
+        fs::write(bad_date_dir.file(), &bad_date).unwrap();
+        let bad_date_store = store(&bad_date_dir);
+        assert!(bad_date_store.list().is_empty());
+        assert_eq!(
+            fs::read_to_string(bad_date_dir.0.join("meetings.json.bad")).unwrap(),
+            bad_date
+        );
+    }
+
+    #[test]
+    fn stored_occurrence_records_are_capped() {
+        let dir = TempDir::new("occurrence-cap");
+        let mut occurrences = serde_json::Map::new();
+        let start = NaiveDate::from_ymd_opt(2020, 1, 1).unwrap();
+        for index in 0..=MAX_OCCURRENCE_RECORDS {
+            let date = start + Duration::days(index as i64);
+            occurrences.insert(
+                format_date(date),
+                serde_json::json!({ "notes": format!("n{index}") }),
+            );
+        }
+        let raw = serde_json::json!({
+            "version": 3,
+            "items": [{
+                "id": "m1",
+                "title": "会议",
+                "date": "2026-12-17",
+                "start_time": "10:00",
+                "duration_minutes": 60,
+                "occurrences": occurrences,
+                "created_at": "x",
+                "updated_at": "x"
+            }]
+        })
+        .to_string();
+        fs::write(dir.file(), &raw).unwrap();
+        let s = store(&dir);
+        assert!(s.list().is_empty());
+        assert_eq!(
+            fs::read_to_string(dir.0.join("meetings.json.bad")).unwrap(),
+            raw
         );
     }
 
@@ -1026,13 +2145,11 @@ mod tests {
                 date: "2026-12-21".into(),
                 start_time: "10:00".into(),
                 duration_minutes: 60,
-                location: String::new(),
-                notes: String::new(),
                 repeat: "none".into(),
                 repeat_interval: 1,
                 repeat_weekdays: Vec::new(),
                 repeat_until: None,
-                todo_ids: Vec::new(),
+                occurrences: BTreeMap::new(),
                 created_at: "2026-12-17T09:00:00+08:00".into(),
                 updated_at: "2026-12-17T09:00:00+08:00".into(),
             })
@@ -1069,6 +2186,17 @@ mod tests {
         assert_eq!(s.create(input("会议")).unwrap_err(), ERR_READ_ONLY);
         assert_eq!(s.update("m1", input("会议")).unwrap_err(), ERR_READ_ONLY);
         assert_eq!(s.delete("m1").unwrap_err(), ERR_READ_ONLY);
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
+    }
+
+    #[test]
+    fn newer_schema_is_not_quarantined() {
+        let dir = TempDir::new("newer-no-quarantine");
+        let original = r#"{"version":4,"items":[{"id":"m1","format":"changed"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+        let s = store(&dir);
+        assert!(s.list().is_empty());
+        assert!(!dir.0.join("meetings.json.bad").exists());
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
     }
 
@@ -1155,16 +2283,15 @@ mod tests {
         let items = s.list();
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].title, "会议");
-        assert_eq!(items[0].location, "地点");
-        assert_eq!(items[0].notes, "备注");
+        assert_eq!(occurrence_at(&items[0], "2026-12-17").location, "地点");
+        assert_eq!(occurrence_at(&items[0], "2026-12-17").notes, "备注");
         assert_eq!(items[0].repeat, "none");
         assert_eq!(items[0].repeat_interval, 1);
         assert!(items[0].repeat_weekdays.is_empty());
         assert_eq!(items[0].repeat_until, None);
-        assert!(items[0].todo_ids.is_empty());
         assert_eq!(items[1].repeat_weekdays, vec![1, 5]);
         assert_eq!(items[1].repeat_until, None);
-        assert!(items[1].todo_ids.is_empty());
+        assert!(items[1].occurrences.is_empty());
         // Loading normalizes the in-memory copy only; the file is untouched.
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), raw);
         assert_eq!(s.update("m2", input("改名")).unwrap().id, "m2");

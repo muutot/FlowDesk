@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  FileText,
   ListTodo,
   MapPin,
   Plus,
@@ -28,13 +29,17 @@ import {
   MEETING_NOTES_MAX,
   MEETING_REPEAT_OPTIONS,
   MEETING_REPEAT_UNITS,
+  MEETING_SUMMARY_MAX,
   MEETING_TITLE_MAX,
   MEETING_TODO_LINKS_MAX,
   MEETING_WEEKDAYS,
   draftToMeetingInput,
   emptyMeetingDraft,
   firstMeetingOccurrences,
+  firstOccurrenceDate,
+  formatMeetingDateLabel,
   formatMeetingShortDate,
+  isMeetingOccurrenceDate,
   meetingCalendarTitle,
   meetingCalendarWindow,
   meetingDurationLabel,
@@ -43,6 +48,8 @@ import {
   meetingKind,
   meetingKindLabel,
   meetingMonthGrid,
+  meetingOccurrenceData,
+  meetingDefaultOccurrenceDate,
   meetingRepeatLabel,
   meetingTimeRange,
   meetingToDraft,
@@ -60,18 +67,20 @@ const MONTH_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 
 type MeetingEditorState =
   | { mode: "create"; date: string }
-  | { mode: "edit"; meeting: MeetingItem };
+  | { mode: "edit"; meeting: MeetingItem; occurrenceDate: string };
 
-type MeetingEditorTab = "basic" | "links" | "schedule";
+type MeetingEditorTab = "basic" | "links" | "summary" | "schedule";
 
 const MEETING_EDITOR_TABS: { value: MeetingEditorTab; label: string }[] = [
   { value: "basic", label: "基本信息" },
   { value: "links", label: "关联待办" },
+  { value: "summary", label: "会议总结" },
   { value: "schedule", label: "周期与预览" },
 ];
 
 /** Land on the tab that owns the field reported by draft validation. */
 function meetingErrorTab(message: string): MeetingEditorTab {
+  if (message.includes("总结")) return "summary";
   if (message.includes("关联") || message.includes("待办 ID")) return "links";
   if (/重复|间隔|每周|结束日期|周期/.test(message)) return "schedule";
   return "basic";
@@ -94,7 +103,8 @@ function entryAriaLabel(
 }
 
 function initialDraft(editor: MeetingEditorState): MeetingDraft {
-  if (editor.mode === "edit") return meetingToDraft(editor.meeting);
+  if (editor.mode === "edit")
+    return meetingToDraft(editor.meeting, editor.occurrenceDate);
   const draft = emptyMeetingDraft(new Date());
   if (isValidDateKey(editor.date)) {
     return {
@@ -241,7 +251,28 @@ function MeetingEditor({
       ) {
         repeatWeekdays = [weekdayOfDate(previous.date)];
       }
-      return { ...previous, repeat, repeat_weekdays: repeatWeekdays };
+      // Collapsing a recurring series to a one-off keeps the occurrence being
+      // edited: its content follows that date as the new single meeting.
+      const editedOccurrence = previous.occurrence_date.trim();
+      const collapseToOnce =
+        repeat === "none" &&
+        previous.repeat !== "none" &&
+        isValidDateKey(editedOccurrence);
+      const date = collapseToOnce ? editedOccurrence : previous.date;
+      if (collapseToOnce) repeatWeekdays = [weekdayOfDate(date)];
+      // Switching between one-off and recurring changes which occurrence owns
+      // the content; let the draft derive the target date again.
+      const occurrence_date =
+        repeat === "none" || previous.repeat === "none"
+          ? ""
+          : previous.occurrence_date;
+      return {
+        ...previous,
+        date,
+        repeat,
+        repeat_weekdays: repeatWeekdays,
+        occurrence_date,
+      };
     });
 
   const toggleWeekday = (day: number) =>
@@ -259,6 +290,26 @@ function MeetingEditor({
   const kind = meetingKind({ repeat: draft.repeat });
   const kindLabel = meetingKindLabel(kind);
   const repeatUnit = draft.repeat === "none" ? "" : MEETING_REPEAT_UNITS[draft.repeat];
+  // Content (location/notes/summary/todo links) is always scoped to one
+  // occurrence; the context bar explains that while a series is involved.
+  const occurrenceScoped =
+    draft.repeat !== "none" || (editing !== null && editing.repeat !== "none");
+  const intervalNumber = /^\d+$/.test(draft.repeat_interval.trim())
+    ? Number(draft.repeat_interval.trim())
+    : 1;
+  const explicitOccurrence = draft.occurrence_date.trim();
+  const effectiveOccurrenceDate =
+    draft.repeat === "none"
+      ? draft.date
+      : isValidDateKey(explicitOccurrence)
+        ? explicitOccurrence
+        : (firstOccurrenceDate(
+            draft.date,
+            draft.repeat,
+            intervalNumber,
+            draft.repeat_weekdays,
+          ) ?? draft.date);
+  const summaryLength = [...draft.summary].length;
   const todoById = useMemo(
     () => new Map(todos.map((todo) => [todo.id, todo])),
     [todos],
@@ -295,7 +346,7 @@ function MeetingEditor({
       !draft.todo_ids.includes(todoId) &&
       draft.todo_ids.length >= MEETING_TODO_LINKS_MAX
     ) {
-      setError(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+      setError(`单次会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
       return;
     }
     setError("");
@@ -329,7 +380,7 @@ function MeetingEditor({
         !todoSelected.includes(todoId) &&
         draft.todo_ids.length + todoSelected.length >= MEETING_TODO_LINKS_MAX
       ) {
-        setTodoPickerError(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+        setTodoPickerError(`单次会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
         return;
       }
       setTodoPickerError("");
@@ -348,7 +399,7 @@ function MeetingEditor({
     for (const todoId of todoSelected) {
       if (nextIds.includes(todoId) || !todoById.has(todoId)) continue;
       if (nextIds.length >= MEETING_TODO_LINKS_MAX) {
-        setTodoPickerError(`单个会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+        setTodoPickerError(`单次会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
         return;
       }
       nextIds = setTodoLink(nextIds, todoId, true);
@@ -376,6 +427,7 @@ function MeetingEditor({
     const result = draftToMeetingInput({
       ...draft,
       title: draft.title.trim() || "预览",
+      summary: "",
       todo_ids: [],
     });
     if (!result.ok) return null;
@@ -392,6 +444,7 @@ function MeetingEditor({
     const upcoming = upcomingMeetingOccurrences(spec, baseNow, 3);
     const ended = upcoming.length === 0;
     return {
+      spec,
       label: meetingRepeatLabel(spec),
       timeRange: meetingTimeRange(spec),
       ended,
@@ -402,6 +455,63 @@ function MeetingEditor({
         : upcoming,
     };
   }, [draft, baseNow]);
+
+  const editedOccurrenceMissing =
+    editing !== null &&
+    editing.repeat !== "none" &&
+    draft.repeat !== "none" &&
+    isValidDateKey(explicitOccurrence) &&
+    preview !== null &&
+    !isMeetingOccurrenceDate(preview.spec, explicitOccurrence);
+
+  const hasOccurrenceContent = (meeting: MeetingItem, date: string) => {
+    const data = meetingOccurrenceData(meeting, date);
+    return (
+      data.location !== "" ||
+      data.notes !== "" ||
+      data.summary !== "" ||
+      data.todo_ids.length > 0
+    );
+  };
+
+  // Stored dates that would leave the schedule after saving (kept losslessly
+  // by the backend, but no longer shown in the calendar).
+  const orphanedDates = useMemo(() => {
+    if (
+      editing === null ||
+      editing.repeat === "none" ||
+      draft.repeat === "none" ||
+      preview === null
+    )
+      return [];
+    return Object.keys(editing.occurrences ?? {})
+      .filter(
+        (date) =>
+          isValidDateKey(date) &&
+          !isMeetingOccurrenceDate(preview.spec, date) &&
+          hasOccurrenceContent(editing, date),
+      )
+      .sort();
+  }, [editing, draft.repeat, preview]);
+
+  // Other occurrences whose content is dropped when a series becomes one-off.
+  const collapseDroppedDates = useMemo(() => {
+    if (
+      editing === null ||
+      editing.repeat === "none" ||
+      draft.repeat !== "none" ||
+      !isValidDateKey(draft.date)
+    )
+      return [];
+    return Object.keys(editing.occurrences ?? {})
+      .filter(
+        (date) =>
+          date !== draft.date &&
+          isValidDateKey(date) &&
+          hasOccurrenceContent(editing, date),
+      )
+      .sort();
+  }, [editing, draft.repeat, draft.date]);
 
   const monthlyDay = isValidDateKey(draft.date)
     ? Number(draft.date.slice(8, 10))
@@ -535,6 +645,56 @@ function MeetingEditor({
             })}
           </div>
 
+          {occurrenceScoped && (
+            <div
+              className={`meeting-occurrence-bar meeting-kind-${kind}`}
+              role="note"
+            >
+              <span className="meeting-occurrence-bar-main">
+                <Repeat size={12} aria-hidden="true" />
+                <b>
+                  {editing === null ? "首次会议：" : "本次："}
+                  {formatMeetingDateLabel(effectiveOccurrenceDate, baseNow)}
+                </b>
+                {startValid && validDuration && (
+                  <span>
+                    {meetingTimeRange({
+                      start_time: draft.start_time,
+                      duration_minutes: durationNumber,
+                    })}
+                  </span>
+                )}
+              </span>
+              <span className="meeting-occurrence-bar-hint">
+                {draft.repeat === "none"
+                  ? "改为单次会议后，只保留这一次会议的内容；主题、开始时间、时长作用于整个会议。"
+                  : editing === null
+                    ? `新建周期会议时，地点、备注、会议总结和关联待办只保存到首次会议（${formatMeetingDateLabel(effectiveOccurrenceDate, baseNow)}），其他日程不会共享；主题、开始时间、时长和周期规则作用于整个系列。`
+                    : "地点、备注、会议总结和关联待办只属于这一次会议，不会与其他周期共享；主题、开始时间、时长和周期规则作用于整个系列。"}
+              </span>
+              {editedOccurrenceMissing && (
+                <span className="meeting-occurrence-bar-warn" role="status">
+                  保存后 {effectiveOccurrenceDate}{" "}
+                  不再是该周期内的会议日期：这次填写的内容仍会保留为该日期的独立记录，但不会显示在日历中。
+                </span>
+              )}
+              {collapseDroppedDates.length > 0 && (
+                <span className="meeting-occurrence-bar-warn" role="status">
+                  改为单次会议后，只保留 {effectiveOccurrenceDate}{" "}
+                  这一次会议的内容；其余 {collapseDroppedDates.length}{" "}
+                  个周期（{collapseDroppedDates.join("、")}
+                  ）的地点、备注、会议总结和关联待办将被删除。
+                </span>
+              )}
+              {orphanedDates.length > 0 && (
+                <span className="meeting-occurrence-bar-warn" role="status">
+                  保存后 {orphanedDates.join("、")}
+                  {" "}不在新的周期规则内：这些日期已填写的内容仍会保留，但不会显示在日历中。
+                </span>
+              )}
+            </div>
+          )}
+
           {tab === "basic" && (
             <div
               id={`${tabBaseId}-basic-panel`}
@@ -558,7 +718,9 @@ function MeetingEditor({
               </label>
 
               <div className="todo-field">
-                <span>开始时间</span>
+                <span>
+                  {draft.repeat === "none" ? "开始时间" : "周期开始时间"}
+                </span>
                 <div role="group" aria-label="开始日期与时间">
                   <DateTimeFields
                     date={draft.date}
@@ -567,6 +729,11 @@ function MeetingEditor({
                     onChange={changeStart}
                   />
                 </div>
+                {draft.repeat !== "none" && (
+                  <small className="meeting-field-hint">
+                    周期开始日期是系列的起点，具体日程按重复规则生成。
+                  </small>
+                )}
               </div>
 
               <div className="todo-field-row">
@@ -589,7 +756,9 @@ function MeetingEditor({
                   <small className="meeting-field-hint">{timePreview}</small>
                 </label>
                 <label className="todo-field">
-                  <span>地点（可选）</span>
+                  <span>
+                    {occurrenceScoped ? "地点（仅本次，可选）" : "地点（可选）"}
+                  </span>
                   <input
                     type="text"
                     value={draft.location}
@@ -603,7 +772,9 @@ function MeetingEditor({
               </div>
 
               <label className="todo-field">
-                <span>备注（可选）</span>
+                <span>
+                  {occurrenceScoped ? "备注（仅本次，可选）" : "备注（可选）"}
+                </span>
                 <textarea
                   rows={3}
                   value={draft.notes}
@@ -722,6 +893,9 @@ function MeetingEditor({
                 <div className="meeting-link-foot">
                   <p className="meeting-field-hint">
                     只显示已关联的待办；点击待办可打开详情，当前弹窗未保存的修改不会保留。添加或取消关联会先更新当前草稿，保存会议后生效，在待办详情里也能查看关联。
+                    {occurrenceScoped
+                      ? "关联关系只属于本次会议，不会同步到其他周期。"
+                      : ""}
                   </p>
                   {staleTodoCount > 0 && (
                     <button
@@ -742,6 +916,38 @@ function MeetingEditor({
                   )}
                 </div>
               </fieldset>
+            </div>
+          )}
+
+          {tab === "summary" && (
+            <div
+              id={`${tabBaseId}-summary-panel`}
+              role="tabpanel"
+              aria-labelledby={`${tabBaseId}-summary-tab`}
+              className="meeting-editor-tab-panel"
+            >
+              <label className="todo-field">
+                <span>
+                  {occurrenceScoped ? "会议总结（仅本次）" : "会议总结"}
+                </span>
+                <textarea
+                  className="meeting-summary-input"
+                  rows={9}
+                  value={draft.summary}
+                  maxLength={MEETING_SUMMARY_MAX}
+                  aria-label="会议总结"
+                  placeholder="记录本次会议的结论、决定和后续跟进…"
+                  onChange={(event) =>
+                    updateDraft({ summary: event.target.value })
+                  }
+                />
+                <small className="meeting-field-hint">
+                  {occurrenceScoped
+                    ? `会议总结只保存在 ${effectiveOccurrenceDate} 这一次会议上，不会与其他周期共享。`
+                    : "会议总结只属于本次会议。"}{" "}
+                  {summaryLength} / {MEETING_SUMMARY_MAX}
+                </small>
+              </label>
             </div>
           )}
 
@@ -879,7 +1085,7 @@ function MeetingEditor({
                     </p>
                   )}
                 <p className="meeting-field-hint">
-                  周期会议按整个系列保存：保存修改或删除会作用于该系列的全部日程。
+                  主题、开始时间、时长和周期规则作用于整个系列；地点、备注、会议总结和关联待办按每次会议分别保存。删除会议会移除整个系列及全部日程。
                 </p>
               </div>
             )}
@@ -932,7 +1138,7 @@ function MeetingEditor({
             >
               <p>
                 {editing.repeat !== "none"
-                  ? "将删除整个周期会议系列及该系列的全部日程，且不可恢复。"
+                  ? "将删除整个周期会议系列、该系列的全部日程以及每次会议的总结、备注和关联，且不可恢复。"
                   : "删除后将无法恢复。"}
               </p>
               <div className="todo-delete-actions">
@@ -1174,14 +1380,15 @@ function MeetingEditor({
 /**
  * Meetings tab: a day / week / month calendar over recurring series.
  * Recurring meetings are blue and one-off meetings are gold; clicking any
- * event opens the editor modal for its series.
+ * event opens the editor modal for that occurrence (its own location, notes,
+ * summary and linked todos are edited independently of other dates).
  */
 export default function TodoMeetings({
   meetings,
   todos,
   onChanged,
   onOpenTodo,
-  openMeetingId = null,
+  openMeetingTarget = null,
   onOpenMeetingHandled,
 }: {
   meetings: MeetingItem[];
@@ -1189,8 +1396,8 @@ export default function TodoMeetings({
   onChanged: () => Promise<void>;
   /** Open a linked todo's detail panel (closes the meeting editor first). */
   onOpenTodo: (todo: TodoItem) => void;
-  /** One-shot meeting id requested by a jump from the todo detail. */
-  openMeetingId?: string | null;
+  /** One-shot meeting occurrence requested by a jump from the todo detail. */
+  openMeetingTarget?: { id: string; date: string } | null;
   onOpenMeetingHandled?: () => void;
 }) {
   const [now, setNow] = useState(() => new Date());
@@ -1230,9 +1437,17 @@ export default function TodoMeetings({
       date: isValidDateKey(anchor) ? anchor : dateKey(fresh),
     });
   };
-  const openEdit = (meeting: MeetingItem) => {
+  const openEdit = (
+    meeting: MeetingItem,
+    occurrenceDate: string = meetingDefaultOccurrenceDate(meeting),
+  ) => {
     setNow(new Date());
-    setEditor({ mode: "edit", meeting });
+    setEditor({
+      mode: "edit",
+      meeting,
+      occurrenceDate:
+        meeting.repeat === "none" ? meeting.date : occurrenceDate,
+    });
   };
   const jumpToDay = (day: string) => {
     setNow(new Date());
@@ -1245,14 +1460,20 @@ export default function TodoMeetings({
     setAnchor(dateKey(fresh));
   };
   // A jump from the todo detail's linked meetings asks this tab to open one
-  // meeting's editor. It is one-shot: acknowledge immediately so closing the
-  // editor afterwards does not reopen it.
+  // meeting occurrence's editor. It is one-shot: acknowledge immediately so
+  // closing the editor afterwards does not reopen it.
   useEffect(() => {
-    if (!openMeetingId) return;
-    const target = meetings.find((meeting) => meeting.id === openMeetingId);
-    if (target) openEdit(target);
+    if (!openMeetingTarget) return;
+    const target = meetings.find(
+      (meeting) => meeting.id === openMeetingTarget.id,
+    );
+    if (target) {
+      if (isValidDateKey(openMeetingTarget.date))
+        setAnchor(openMeetingTarget.date);
+      openEdit(target, openMeetingTarget.date);
+    }
     onOpenMeetingHandled?.();
-  }, [openMeetingId, meetings, onOpenMeetingHandled]);
+  }, [openMeetingTarget, meetings, onOpenMeetingHandled]);
   const openTodoFromEditor = (todo: TodoItem) => {
     setEditor(null);
     onOpenTodo(todo);
@@ -1265,7 +1486,7 @@ export default function TodoMeetings({
     const kind = meetingKind(entry.meeting);
     return (
       <button
-        key={entry.meeting.id}
+        key={`${entry.meeting.id}-${entry.occurrence.date}`}
         type="button"
         className={
           "meeting-event-chip meeting-kind-" +
@@ -1273,10 +1494,11 @@ export default function TodoMeetings({
           (entry.occurrence.active ? " active" : "")
         }
         data-meeting-id={entry.meeting.id}
+        data-meeting-date={entry.occurrence.date}
         data-meeting-kind={kind}
         title={`${entry.meeting.title} · ${meetingTimeRange(entry.meeting)} · ${meetingKindLabel(kind)}`}
         aria-label={entryAriaLabel(entry, now)}
-        onClick={() => openEdit(entry.meeting)}
+        onClick={() => openEdit(entry.meeting, entry.occurrence.date)}
       >
         <span className="meeting-chip-icon">
           <KindIcon kind={kind} />
@@ -1289,12 +1511,13 @@ export default function TodoMeetings({
 
   const dayCard = (entry: MeetingCalendarEntry) => {
     const kind = meetingKind(entry.meeting);
-    const linkedTodoCount = (entry.meeting.todo_ids ?? []).filter((id) =>
+    const content = meetingOccurrenceData(entry.meeting, entry.occurrence.date);
+    const linkedTodoCount = content.todo_ids.filter((id) =>
       todoIds.has(id),
     ).length;
     return (
       <button
-        key={entry.meeting.id}
+        key={`${entry.meeting.id}-${entry.occurrence.date}`}
         type="button"
         className={
           "meeting-day-card meeting-kind-" +
@@ -1302,10 +1525,11 @@ export default function TodoMeetings({
           (entry.occurrence.active ? " active" : "")
         }
         data-meeting-id={entry.meeting.id}
+        data-meeting-date={entry.occurrence.date}
         data-meeting-kind={kind}
         title={`编辑：${entry.meeting.title}`}
         aria-label={entryAriaLabel(entry, now)}
-        onClick={() => openEdit(entry.meeting)}
+        onClick={() => openEdit(entry.meeting, entry.occurrence.date)}
       >
         <span className="meeting-day-time">
           <b>{entry.meeting.start_time}</b>
@@ -1329,10 +1553,10 @@ export default function TodoMeetings({
             {entry.meeting.repeat !== "none" &&
               ` · ${meetingRepeatLabel(entry.meeting)}`}
           </span>
-          {entry.meeting.location && (
+          {content.location && (
             <span className="meeting-day-meta">
               <MapPin size={12} aria-hidden="true" />
-              {entry.meeting.location}
+              {content.location}
             </span>
           )}
           {linkedTodoCount > 0 && (
@@ -1341,8 +1565,14 @@ export default function TodoMeetings({
               关联 {linkedTodoCount} 条待办
             </span>
           )}
-          {entry.meeting.notes && (
-            <span className="meeting-day-notes">{entry.meeting.notes}</span>
+          {content.summary && (
+            <span className="meeting-day-meta meeting-day-summary">
+              <FileText size={12} aria-hidden="true" />
+              已填写会议总结
+            </span>
+          )}
+          {content.notes && (
+            <span className="meeting-day-notes">{content.notes}</span>
           )}
         </span>
       </button>
@@ -1561,9 +1791,9 @@ export default function TodoMeetings({
       )}
 
       <Note>
-        点击会议可打开编辑弹窗；周期会议用蓝色、一次性会议用金色区分。弹窗里可以关联清单待办，待办详情也能查看和调整关联。会议只保存在本机{" "}
+        点击会议可打开编辑弹窗；周期会议用蓝色、一次性会议用金色区分。每次会议的地点、备注、会议总结和关联待办分别保存、互不共享，主题、时间与周期规则作用于整个系列。弹窗里可以关联清单待办，待办详情也能查看和调整关联。会议只保存在本机{" "}
         <code>meetings.json</code>
-        ，不进入键鼠统计与备份文件；周期会议按整个系列保存，修改或删除会作用于全部日程。
+        ，不进入键鼠统计与备份文件。
       </Note>
 
       {editor &&
@@ -1571,7 +1801,7 @@ export default function TodoMeetings({
           <MeetingEditor
             key={
               editor.mode === "edit"
-                ? `edit-${editor.meeting.id}`
+                ? `edit-${editor.meeting.id}-${editor.occurrenceDate}`
                 : `create-${editor.date}`
             }
             editor={editor}

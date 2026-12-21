@@ -3,6 +3,9 @@ import type {
   ForegroundReport,
   MeetingInput,
   MeetingItem,
+  MeetingOccurrenceData,
+  MeetingOccurrenceInput,
+  MeetingRepeat,
   Report,
   Status,
   TodoDoneResult,
@@ -10,7 +13,8 @@ import type {
   TodoItem,
   TodoPatch,
 } from "./types";
-import { demoReport, dateKey, reportCSV } from "./lib";
+import { demoReport, dateKey, isValidDateKey, reportCSV } from "./lib";
+import { firstOccurrenceDate, isMeetingOccurrenceDate } from "./meetings";
 import type { WeeklyListKind } from "./todos";
 import {
   formatTodosMarkdown,
@@ -1216,11 +1220,24 @@ export async function deleteTodoProgress(
 let demoMeetings: MeetingItem[] | null = null;
 
 function cloneMeeting(item: MeetingItem): MeetingItem {
+  const occurrences: Record<string, MeetingOccurrenceData> = {};
+  for (const [date, data] of Object.entries(item.occurrences ?? {})) {
+    occurrences[date] = { ...data, todo_ids: [...(data.todo_ids ?? [])] };
+  }
   return {
     ...item,
     repeat_weekdays: [...item.repeat_weekdays],
-    todo_ids: [...(item.todo_ids ?? [])],
+    occurrences,
   };
+}
+
+function demoOccurrence(
+  location: string,
+  notes: string,
+  summary = "",
+  todoIds: string[] = [],
+): MeetingOccurrenceData {
+  return { location, notes, summary, todo_ids: [...todoIds] };
 }
 
 function demoMeetingFixtures(): MeetingItem[] {
@@ -1246,6 +1263,9 @@ function demoMeetingFixtures(): MeetingItem[] {
   const monthStart = today.slice(0, 7) + "-01";
   const endedStart = day(-14);
   const endedWeekday = weekdayOf(endedStart);
+  const forumDate = today.slice(0, 7) + "-10";
+  const onceDate = day(1);
+  const demoDate = day(6);
   demoMeetings = [
     {
       id: "demo-meeting-weekly",
@@ -1253,29 +1273,40 @@ function demoMeetingFixtures(): MeetingItem[] {
       date: today,
       start_time: "10:00",
       duration_minutes: 60,
-      location: "会议室 A / 线上",
-      notes: "同步进度、风险与下周计划",
       repeat: "weekly",
       repeat_interval: 1,
       repeat_weekdays: [weekday],
       repeat_until: null,
-      todo_ids: ["demo-torch", "demo-profile"],
+      occurrences: {
+        [today]: demoOccurrence(
+          "会议室 A / 线上",
+          "同步进度、风险与下周计划",
+          "本周结论：范围不变，风险项继续跟踪。",
+          ["demo-torch", "demo-profile"],
+        ),
+        [day(7)]: demoOccurrence("会议室 B", "下周：评审发布清单"),
+      },
       created_at: stamp,
       updated_at: stamp,
     },
     {
       id: "demo-meeting-once",
       title: "需求评审",
-      date: day(1),
+      date: onceDate,
       start_time: "14:30",
       duration_minutes: 90,
-      location: "3F 会议室",
-      notes: "确认本期范围与负责人，输出评审结论与待办。",
       repeat: "none",
       repeat_interval: 1,
       repeat_weekdays: [],
       repeat_until: null,
-      todo_ids: ["demo-review"],
+      occurrences: {
+        [onceDate]: demoOccurrence(
+          "3F 会议室",
+          "确认本期范围与负责人，输出评审结论与待办。",
+          "",
+          ["demo-review"],
+        ),
+      },
       created_at: stamp,
       updated_at: stamp,
     },
@@ -1285,13 +1316,18 @@ function demoMeetingFixtures(): MeetingItem[] {
       date: today,
       start_time: "09:30",
       duration_minutes: 15,
-      location: "线上 · 会议链接",
-      notes: "同步昨日进展与今日阻塞。",
       repeat: "daily",
       repeat_interval: 1,
       repeat_weekdays: [],
       repeat_until: day(14),
-      todo_ids: ["demo-torch-hif8"],
+      occurrences: {
+        [today]: demoOccurrence(
+          "线上 · 会议链接",
+          "同步昨日进展与今日阻塞。",
+          "",
+          ["demo-torch-hif8"],
+        ),
+      },
       created_at: stamp,
       updated_at: stamp,
     },
@@ -1301,13 +1337,18 @@ function demoMeetingFixtures(): MeetingItem[] {
       date: weekStart,
       start_time: "11:00",
       duration_minutes: 60,
-      location: "设计工坊",
-      notes: "隔周一/三/五评审设计稿与交互细节。",
       repeat: "weekly",
       repeat_interval: 2,
       repeat_weekdays: [1, 3, 5],
       repeat_until: day(60),
-      todo_ids: ["demo-paper"],
+      occurrences: {
+        [weekStart]: demoOccurrence(
+          "设计工坊",
+          "隔周一/三/五评审设计稿与交互细节。",
+          "",
+          ["demo-paper"],
+        ),
+      },
       created_at: stamp,
       updated_at: stamp,
     },
@@ -1317,29 +1358,32 @@ function demoMeetingFixtures(): MeetingItem[] {
       date: monthStart,
       start_time: "16:00",
       duration_minutes: 120,
-      location: "大会议室",
-      notes: "回顾本月目标完成情况，确定下月计划。",
       repeat: "monthly",
       repeat_interval: 1,
       repeat_weekdays: [],
       repeat_until: day(90),
-      todo_ids: [],
+      occurrences: {
+        [monthStart]: demoOccurrence(
+          "大会议室",
+          "回顾本月目标完成情况，确定下月计划。",
+        ),
+      },
       created_at: stamp,
       updated_at: stamp,
     },
     {
       id: "demo-meeting-bimonthly-forum",
       title: "双月架构论坛",
-      date: today.slice(0, 7) + "-10",
+      date: forumDate,
       start_time: "19:00",
       duration_minutes: 90,
-      location: "报告厅",
-      notes: "双月一次的技术分享与架构讨论。",
       repeat: "monthly",
       repeat_interval: 2,
       repeat_weekdays: [],
       repeat_until: null,
-      todo_ids: [],
+      occurrences: {
+        [forumDate]: demoOccurrence("报告厅", "双月一次的技术分享与架构讨论。"),
+      },
       created_at: stamp,
       updated_at: stamp,
     },
@@ -1349,29 +1393,35 @@ function demoMeetingFixtures(): MeetingItem[] {
       date: endedStart,
       start_time: "17:00",
       duration_minutes: 45,
-      location: "线上 · 回顾板",
-      notes: "上一轮冲刺的复盘与改进项跟踪。",
       repeat: "weekly",
       repeat_interval: 1,
       repeat_weekdays: [endedWeekday],
       repeat_until: day(-3),
-      todo_ids: [],
+      occurrences: {
+        [endedStart]: demoOccurrence(
+          "线上 · 回顾板",
+          "上一轮冲刺的复盘与改进项跟踪。",
+        ),
+      },
       created_at: stamp,
       updated_at: stamp,
     },
     {
       id: "demo-meeting-once-demo",
       title: "客户演示与培训",
-      date: day(6),
+      date: demoDate,
       start_time: "15:00",
       duration_minutes: 120,
-      location: "客户现场 / 线上",
-      notes: "演示新版本功能并培训管理员。",
       repeat: "none",
       repeat_interval: 1,
       repeat_weekdays: [],
       repeat_until: null,
-      todo_ids: [],
+      occurrences: {
+        [demoDate]: demoOccurrence(
+          "客户现场 / 线上",
+          "演示新版本功能并培训管理员。",
+        ),
+      },
       created_at: stamp,
       updated_at: stamp,
     },
@@ -1386,8 +1436,6 @@ function demoMeetingFields(input: MeetingInput) {
     date: input.date,
     start_time: input.start_time,
     duration_minutes: input.duration_minutes,
-    location: (input.location ?? "").trim(),
-    notes: (input.notes ?? "").trim(),
     repeat,
     repeat_interval: repeat === "none" ? 1 : (input.repeat_interval ?? 1),
     repeat_weekdays:
@@ -1396,14 +1444,60 @@ function demoMeetingFields(input: MeetingInput) {
         : [],
     repeat_until:
       repeat !== "none" && input.repeat_until ? input.repeat_until : null,
-    todo_ids: Array.from(
-      new Set(
-        (input.todo_ids ?? [])
-          .map((id) => id.trim())
-          .filter((id) => id.length > 0),
-      ),
-    ).slice(0, 50),
   };
+}
+
+/** Mirror `apply_occurrence` in src/meeting.rs: omitted fields keep the stored
+ *  value, explicit empty strings/lists clear them. */
+function applyDemoOccurrence(
+  existing: MeetingOccurrenceData | undefined,
+  input: MeetingOccurrenceInput,
+): MeetingOccurrenceData {
+  const base: MeetingOccurrenceData = existing ?? {
+    location: "",
+    notes: "",
+    summary: "",
+    todo_ids: [],
+  };
+  return {
+    location:
+      input.location === undefined ? base.location : input.location.trim(),
+    notes: input.notes === undefined ? base.notes : input.notes.trim(),
+    summary: input.summary === undefined ? base.summary : input.summary.trim(),
+    todo_ids:
+      input.todo_ids === undefined
+        ? [...base.todo_ids]
+        : Array.from(
+            new Set(
+              input.todo_ids
+                .map((id) => id.trim())
+                .filter((id) => id.length > 0),
+            ),
+          ).slice(0, 50),
+  };
+}
+
+function demoOccurrenceEmpty(data: MeetingOccurrenceData): boolean {
+  return (
+    !data.location && !data.notes && !data.summary && data.todo_ids.length === 0
+  );
+}
+
+function demoFirstOccurrenceDate(fields: {
+  date: string;
+  repeat: MeetingRepeat;
+  repeat_interval: number;
+  repeat_weekdays: number[];
+}): string {
+  if (fields.repeat === "none") return fields.date;
+  return (
+    firstOccurrenceDate(
+      fields.date,
+      fields.repeat,
+      fields.repeat_interval,
+      fields.repeat_weekdays,
+    ) ?? fields.date
+  );
 }
 
 function sortDemoMeetings(items: MeetingItem[]): MeetingItem[] {
@@ -1420,9 +1514,20 @@ let demoMeetingSeq = 0;
 
 function demoMeetingFromInput(id: string, input: MeetingInput): MeetingItem {
   const stamp = new Date().toISOString();
+  const fields = demoMeetingFields(input);
+  const occurrences: Record<string, MeetingOccurrenceData> = {};
+  // Creation content always belongs to the first real occurrence (one-off:
+  // its own date), matching `MeetingStore::create`.
+  if (input.occurrence) {
+    const content = applyDemoOccurrence(undefined, input.occurrence);
+    if (!demoOccurrenceEmpty(content)) {
+      occurrences[demoFirstOccurrenceDate(fields)] = content;
+    }
+  }
   return {
     id,
-    ...demoMeetingFields(input),
+    ...fields,
+    occurrences,
     created_at: stamp,
     updated_at: stamp,
   };
@@ -1458,7 +1563,68 @@ export async function updateMeeting(
     const items = demoMeetingFixtures();
     const item = items.find((entry) => entry.id === id);
     if (!item) throw new Error("会议不存在");
-    Object.assign(item, demoMeetingFields(input), {
+    const fields = demoMeetingFields(input);
+    const oldRepeat = item.repeat;
+    const oldDate = item.date;
+    const newRepeat = fields.repeat;
+    // Mirror src/meeting.rs: collapsing to a one-off drops other dates, and
+    // expanding a one-off seeds only the first occurrence of the new series.
+    const occurrences: Record<string, MeetingOccurrenceData> =
+      oldRepeat === "none" || newRepeat === "none"
+        ? {}
+        : cloneMeeting(item).occurrences;
+    const requested =
+      input.occurrence_date && isValidDateKey(input.occurrence_date)
+        ? input.occurrence_date
+        : null;
+    let targetDate: string;
+    if (newRepeat === "none") {
+      targetDate = fields.date;
+    } else if (oldRepeat === "none") {
+      targetDate = demoFirstOccurrenceDate(fields);
+    } else if (requested) {
+      const oldSpec = {
+        date: item.date,
+        repeat: item.repeat,
+        repeat_interval: item.repeat_interval,
+        repeat_weekdays: item.repeat_weekdays,
+        repeat_until: item.repeat_until,
+      };
+      const allowed =
+        isMeetingOccurrenceDate(fields, requested) ||
+        item.occurrences[requested] !== undefined ||
+        isMeetingOccurrenceDate(oldSpec, requested);
+      if (!allowed) throw new Error("会议周期日期不在该会议的日程内");
+      targetDate = requested;
+    } else {
+      targetDate = demoFirstOccurrenceDate(fields);
+    }
+    const existing =
+      oldRepeat === "none"
+        ? item.occurrences[oldDate]
+        : item.occurrences[targetDate];
+    if (input.occurrence) {
+      const content = applyDemoOccurrence(existing, input.occurrence);
+      if (demoOccurrenceEmpty(content)) delete occurrences[targetDate];
+      else occurrences[targetDate] = content;
+    } else if (oldRepeat === "none") {
+      if (existing) {
+        occurrences[targetDate] = {
+          ...existing,
+          todo_ids: [...existing.todo_ids],
+        };
+      }
+    } else if (newRepeat === "none") {
+      const kept = item.occurrences[fields.date];
+      if (kept) {
+        occurrences[fields.date] = {
+          ...kept,
+          todo_ids: [...kept.todo_ids],
+        };
+      }
+    }
+    Object.assign(item, fields, {
+      occurrences,
       updated_at: new Date().toISOString(),
     });
     demoMeetings = sortDemoMeetings(items);

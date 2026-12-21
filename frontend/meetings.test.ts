@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  MEETING_SUMMARY_MAX,
   MEETING_TODO_LINKS_MAX,
   draftToMeetingInput,
   emptyMeetingDraft,
@@ -7,16 +8,21 @@ import {
   firstOccurrenceDate,
   formatMeetingDateLabel,
   formatMeetingShortDate,
+  isMeetingOccurrenceDate,
   linkedMeetingsForTodo,
   meetingCalendarTitle,
   meetingCalendarWindow,
+  meetingDefaultOccurrenceDate,
   meetingDurationLabel,
   meetingEndTimeLabel,
   meetingEventsForRange,
   meetingKind,
   meetingKindLabel,
   meetingMonthGrid,
+  meetingOccurrenceData,
   meetingOccurrenceDates,
+  meetingOccurrenceLabel,
+  meetingOccurrenceOptions,
   meetingRepeatLabel,
   meetingTimeRange,
   meetingToDraft,
@@ -31,7 +37,20 @@ import {
   weekdayOfDate,
   type MeetingDraft,
 } from "./meetings";
-import type { MeetingItem, MeetingRepeat } from "./types";
+import type {
+  MeetingItem,
+  MeetingOccurrenceData,
+  MeetingRepeat,
+} from "./types";
+
+function occurrence(
+  location = "",
+  notes = "",
+  summary = "",
+  todoIds: string[] = [],
+): MeetingOccurrenceData {
+  return { location, notes, summary, todo_ids: todoIds };
+}
 
 function meeting(overrides: Partial<MeetingItem> = {}): MeetingItem {
   return {
@@ -40,13 +59,11 @@ function meeting(overrides: Partial<MeetingItem> = {}): MeetingItem {
     date: "2026-12-17",
     start_time: "10:00",
     duration_minutes: 60,
-    location: "",
-    notes: "",
     repeat: "none",
     repeat_interval: 1,
     repeat_weekdays: [],
     repeat_until: null,
-    todo_ids: [],
+    occurrences: {},
     created_at: "2026-12-01T00:00:00Z",
     updated_at: "2026-12-01T00:00:00Z",
     ...overrides,
@@ -57,10 +74,12 @@ function draft(overrides: Partial<MeetingDraft> = {}): MeetingDraft {
   return {
     title: "项目周会",
     date: "2026-12-17",
+    occurrence_date: "",
     start_time: "10:00",
     duration_minutes: "60",
     location: "",
     notes: "",
+    summary: "",
     repeat: "none",
     repeat_interval: "1",
     repeat_weekdays: [],
@@ -81,12 +100,14 @@ describe("会议表单校验与规范化", () => {
     const now = new Date(2026, 11, 17, 9, 0);
     const result = emptyMeetingDraft(now);
     expect(result.date).toBe("2026-12-17");
+    expect(result.occurrence_date).toBe("");
     expect(result.start_time).toBe("10:00");
     expect(result.duration_minutes).toBe("60");
     expect(result.repeat).toBe("none");
     expect(result.repeat_interval).toBe("1");
     expect(result.repeat_weekdays).toEqual([4]);
     expect(result.repeat_until).toBe("");
+    expect(result.summary).toBe("");
     expect(result.todo_ids).toEqual([]);
   });
 
@@ -96,6 +117,7 @@ describe("会议表单校验与规范化", () => {
         title: "  项目周会  ",
         location: "  A 会议室 ",
         notes: "  同步进度 ",
+        summary: "  结论  ",
         repeat: "none",
         repeat_interval: "5",
         repeat_weekdays: [1, 3],
@@ -109,15 +131,65 @@ describe("会议表单校验与规范化", () => {
         date: "2026-12-17",
         start_time: "10:00",
         duration_minutes: 60,
-        location: "A 会议室",
-        notes: "同步进度",
         repeat: "none",
         repeat_interval: 1,
         repeat_weekdays: [],
         repeat_until: null,
-        todo_ids: [],
+        occurrence_date: "2026-12-17",
+        occurrence: {
+          location: "A 会议室",
+          notes: "同步进度",
+          summary: "结论",
+          todo_ids: [],
+        },
       },
     });
+  });
+
+  it("校验会议总结长度上限", () => {
+    expect(draftToMeetingInput(draft({ summary: "总".repeat(10001) }))).toEqual(
+      { ok: false, error: "会议总结最多 10000 个字符" },
+    );
+    const atMax = draftToMeetingInput(
+      draft({ summary: "总".repeat(MEETING_SUMMARY_MAX) }),
+    );
+    expect(atMax.ok).toBe(true);
+    if (atMax.ok)
+      expect(atMax.input.occurrence?.summary).toHaveLength(MEETING_SUMMARY_MAX);
+  });
+
+  it("周期草稿默认写入首次实际发生日，并保留显式指定的周期日期", () => {
+    const defaulted = draftToMeetingInput(
+      draft({
+        date: "2026-12-17",
+        repeat: "weekly",
+        repeat_weekdays: [1],
+      }),
+    );
+    expect(defaulted.ok).toBe(true);
+    if (defaulted.ok) expect(defaulted.input.occurrence_date).toBe("2026-12-21");
+
+    const explicit = draftToMeetingInput(
+      draft({
+        date: "2026-12-17",
+        occurrence_date: "2026-12-28",
+        repeat: "weekly",
+        repeat_weekdays: [1],
+      }),
+    );
+    expect(explicit.ok).toBe(true);
+    if (explicit.ok) expect(explicit.input.occurrence_date).toBe("2026-12-28");
+
+    expect(
+      draftToMeetingInput(draft({ occurrence_date: "2026-13-01" })),
+    ).toEqual({ ok: false, error: "会议周期日期格式应为 YYYY-MM-DD" });
+
+    // 一次性会议的内容始终跟随会议日期，忽略残留的周期日期。
+    const once = draftToMeetingInput(
+      draft({ date: "2026-12-17", occurrence_date: "2026-12-25" }),
+    );
+    expect(once.ok).toBe(true);
+    if (once.ok) expect(once.input.occurrence_date).toBe("2026-12-17");
   });
 
   it("标题按字符计数，空白标题与其他字段上限会报错", () => {
@@ -243,21 +315,23 @@ describe("会议表单校验与规范化", () => {
     const item = meeting({
       title: "评审",
       duration_minutes: 90,
-      location: "3F",
-      notes: "备注",
       repeat: "weekly",
       repeat_interval: 2,
       repeat_weekdays: [1, 4],
       repeat_until: "2027-01-31",
-      todo_ids: ["t1", "t2"],
+      occurrences: {
+        "2026-12-17": occurrence("3F", "备注", "总结", ["t1", "t2"]),
+      },
     });
     expect(meetingToDraft(item)).toEqual({
       title: "评审",
       date: "2026-12-17",
+      occurrence_date: "2026-12-17",
       start_time: "10:00",
       duration_minutes: "90",
       location: "3F",
       notes: "备注",
+      summary: "总结",
       repeat: "weekly",
       repeat_interval: "2",
       repeat_weekdays: [1, 4],
@@ -266,7 +340,72 @@ describe("会议表单校验与规范化", () => {
     });
     const input = draftToMeetingInput(draft({ todo_ids: ["t1", "t2"] }));
     expect(input.ok).toBe(true);
-    if (input.ok) expect(input.input.todo_ids).toEqual(["t1", "t2"]);
+    if (input.ok) expect(input.input.occurrence?.todo_ids).toEqual(["t1", "t2"]);
+  });
+
+  it("meetingToDraft / meetingToInput 按周期日期读取内容，默认取首次实际发生日", () => {
+    // 周四锚点只选周一：锚点不是发生日，首次实际发生日是 12-21。
+    const item = meeting({
+      id: "weekly",
+      repeat: "weekly",
+      date: "2026-12-17",
+      repeat_interval: 1,
+      repeat_weekdays: [1],
+      occurrences: {
+        "2026-12-21": occurrence("A", "第一周", "总结一", ["t1"]),
+        "2026-12-28": occurrence("B", "", "总结二"),
+      },
+    });
+    expect(meetingDefaultOccurrenceDate(item)).toBe("2026-12-21");
+    expect(meetingToDraft(item)).toMatchObject({
+      occurrence_date: "2026-12-21",
+      location: "A",
+      notes: "第一周",
+      summary: "总结一",
+      todo_ids: ["t1"],
+    });
+    expect(meetingToDraft(item, "2026-12-28")).toMatchObject({
+      occurrence_date: "2026-12-28",
+      location: "B",
+      notes: "",
+      summary: "总结二",
+      todo_ids: [],
+    });
+    // 没有内容的周期日期读到空内容，而不是其他日期的内容。
+    expect(meetingToDraft(item, "2027-01-04")).toMatchObject({
+      occurrence_date: "2027-01-04",
+      location: "",
+      notes: "",
+      summary: "",
+      todo_ids: [],
+    });
+    expect(meetingToInput(item)).toMatchObject({
+      occurrence_date: "2026-12-21",
+      occurrence: occurrence("A", "第一周", "总结一", ["t1"]),
+    });
+    expect(meetingToInput(item, "2026-12-28")).toMatchObject({
+      occurrence_date: "2026-12-28",
+      occurrence: occurrence("B", "", "总结二"),
+    });
+    // 一次性会议始终读取自身日期的内容。
+    const once = meeting({
+      id: "once",
+      date: "2026-12-17",
+      occurrences: { "2026-12-17": occurrence("3F", "备注", "总结", ["t9"]) },
+    });
+    expect(meetingDefaultOccurrenceDate(once)).toBe("2026-12-17");
+    expect(meetingToDraft(once, "2026-12-25")).toMatchObject({
+      date: "2026-12-17",
+      occurrence_date: "",
+      location: "3F",
+      notes: "备注",
+      summary: "总结",
+      todo_ids: ["t9"],
+    });
+    expect(meetingToInput(once, "2026-12-25")).toMatchObject({
+      occurrence_date: null,
+      occurrence: occurrence("3F", "备注", "总结", ["t9"]),
+    });
   });
 
   it("校验并清理关联待办 ID，限制最多 50 条", () => {
@@ -274,7 +413,8 @@ describe("会议表单校验与规范化", () => {
       draft({ todo_ids: [" t1 ", "t2", "t1", "t2"] }),
     );
     expect(cleaned.ok).toBe(true);
-    if (cleaned.ok) expect(cleaned.input.todo_ids).toEqual(["t1", "t2"]);
+    if (cleaned.ok)
+      expect(cleaned.input.occurrence?.todo_ids).toEqual(["t1", "t2"]);
 
     expect(draftToMeetingInput(draft({ todo_ids: [" "] }))).toEqual({
       ok: false,
@@ -289,7 +429,7 @@ describe("会议表单校验与规范化", () => {
     );
     expect(draftToMeetingInput(draft({ todo_ids: tooMany }))).toEqual({
       ok: false,
-      error: "单个会议最多关联 50 条待办",
+      error: "单次会议最多关联 50 条待办",
     });
     // Duplicates do not count toward the 50-link cap.
     const atCap = Array.from(
@@ -300,7 +440,8 @@ describe("会议表单校验与规范化", () => {
       draft({ todo_ids: [...atCap, ...atCap] }),
     );
     expect(atCapResult.ok).toBe(true);
-    if (atCapResult.ok) expect(atCapResult.input.todo_ids).toHaveLength(50);
+    if (atCapResult.ok)
+      expect(atCapResult.input.occurrence?.todo_ids).toHaveLength(50);
   });
 });
 
@@ -308,13 +449,13 @@ describe("待办与会议双向关联", () => {
   it("meetingToInput 保留全部字段并复制数组", () => {
     const item = meeting({
       title: "评审",
-      location: "3F",
-      notes: "备注",
       repeat: "weekly",
       repeat_interval: 2,
       repeat_weekdays: [1, 4],
       repeat_until: "2027-01-31",
-      todo_ids: ["t1", "t2"],
+      occurrences: {
+        "2026-12-17": occurrence("3F", "备注", "总结", ["t1", "t2"]),
+      },
     });
     const input = meetingToInput(item);
     expect(input).toEqual({
@@ -322,18 +463,22 @@ describe("待办与会议双向关联", () => {
       date: "2026-12-17",
       start_time: "10:00",
       duration_minutes: 60,
-      location: "3F",
-      notes: "备注",
       repeat: "weekly",
       repeat_interval: 2,
       repeat_weekdays: [1, 4],
       repeat_until: "2027-01-31",
-      todo_ids: ["t1", "t2"],
+      occurrence_date: "2026-12-17",
+      occurrence: {
+        location: "3F",
+        notes: "备注",
+        summary: "总结",
+        todo_ids: ["t1", "t2"],
+      },
     });
     input.repeat_weekdays?.push(6);
-    input.todo_ids?.push("t3");
+    input.occurrence?.todo_ids?.push("t3");
     expect(item.repeat_weekdays).toEqual([1, 4]);
-    expect(item.todo_ids).toEqual(["t1", "t2"]);
+    expect(item.occurrences["2026-12-17"].todo_ids).toEqual(["t1", "t2"]);
   });
 
   it("setTodoLink / setMeetingTodoLink 增加或移除关联且不重复", () => {
@@ -342,27 +487,69 @@ describe("待办与会议双向关联", () => {
     expect(setTodoLink(["t1", "t2"], "t1", false)).toEqual(["t2"]);
     expect(setTodoLink(["t2"], "t1", false)).toEqual(["t2"]);
 
-    const item = meeting({ id: "m1", todo_ids: ["t1"] });
-    expect(setMeetingTodoLink(item, "t2", true).todo_ids).toEqual(["t1", "t2"]);
-    const unlinked = setMeetingTodoLink(item, "t1", false);
-    expect(unlinked.todo_ids).toEqual([]);
+    const item = meeting({
+      id: "m1",
+      occurrences: { "2026-12-17": occurrence("A", "N", "S", ["t1"]) },
+    });
+    const linked = setMeetingTodoLink(item, "2026-12-17", "t2", true);
+    expect(linked.occurrence_date).toBeNull();
+    expect(linked.occurrence).toEqual(occurrence("A", "N", "S", ["t1", "t2"]));
+    const unlinked = setMeetingTodoLink(item, "2026-12-17", "t1", false);
+    expect(unlinked.occurrence?.todo_ids).toEqual([]);
+    expect(unlinked.occurrence?.summary).toBe("S");
     expect(unlinked.title).toBe(item.title);
     expect(unlinked.date).toBe(item.date);
   });
 
-  it("linkedMeetingsForTodo 从会议列表反向推导且兼容缺失字段", () => {
-    const a = meeting({ id: "a", todo_ids: ["t1"] });
-    const b = meeting({ id: "b", todo_ids: ["t2", "t1"] });
-    const c = meeting({ id: "c", todo_ids: [] });
-    expect(linkedMeetingsForTodo([a, b, c], "t1").map((m) => m.id)).toEqual([
-      "a",
-      "b",
-    ]);
+  it("setMeetingTodoLink 只修改指定周期日期的关联，不影响同系列其他日期", () => {
+    const weekly = meeting({
+      id: "w",
+      repeat: "weekly",
+      date: "2026-12-17",
+      repeat_interval: 1,
+      repeat_weekdays: [4],
+      occurrences: {
+        "2026-12-17": occurrence("A", "", "S1", ["t1"]),
+        "2026-12-24": occurrence("B", "", "S2"),
+      },
+    });
+    const linked = setMeetingTodoLink(weekly, "2026-12-24", "t9", true);
+    expect(linked.occurrence_date).toBe("2026-12-24");
+    expect(linked.occurrence).toEqual(occurrence("B", "", "S2", ["t9"]));
+    expect(weekly.occurrences["2026-12-24"].todo_ids).toEqual([]);
+
+    const unlinked = setMeetingTodoLink(weekly, "2026-12-17", "t1", false);
+    expect(unlinked.occurrence_date).toBe("2026-12-17");
+    // 取消关联只清空 todo_ids，该日期的地点/备注/总结保持不变。
+    expect(unlinked.occurrence).toEqual(occurrence("A", "", "S1"));
+    expect(unlinked.occurrence?.todo_ids).toEqual([]);
+  });
+
+  it("linkedMeetingsForTodo 按周期日期反向推导且兼容缺失字段", () => {
+    const a = meeting({
+      id: "a",
+      occurrences: { "2026-12-17": occurrence("", "", "", ["t1"]) },
+    });
+    const b = meeting({
+      id: "b",
+      occurrences: {
+        "2026-12-20": occurrence("", "", "", ["t1"]),
+        "2026-12-18": occurrence("", "", "", ["t2", "t1"]),
+      },
+    });
+    const c = meeting({ id: "c", occurrences: {} });
+    expect(
+      linkedMeetingsForTodo([a, b, c], "t1").map(
+        (entry) => `${entry.meeting.id}::${entry.occurrenceDate}`,
+      ),
+    ).toEqual(["a::2026-12-17", "b::2026-12-18", "b::2026-12-20"]);
     expect(linkedMeetingsForTodo([a, b, c], "missing")).toEqual([]);
     const legacy = meeting({ id: "legacy" });
-    delete (legacy as Partial<MeetingItem>).todo_ids;
+    delete (legacy as Partial<MeetingItem>).occurrences;
     expect(linkedMeetingsForTodo([legacy], "t1")).toEqual([]);
-    expect(setMeetingTodoLink(legacy, "t1", true).todo_ids).toEqual(["t1"]);
+    expect(
+      setMeetingTodoLink(legacy, "2026-12-17", "t1", true).occurrence?.todo_ids,
+    ).toEqual(["t1"]);
   });
 });
 
@@ -914,5 +1101,221 @@ describe("墙钟时长与防御性结束日期", () => {
     expect(
       firstMeetingOccurrences(emptyUntil, 2, now).map((entry) => entry.date),
     ).toEqual(["2026-12-17", "2026-12-18"]);
+  });
+});
+
+describe("单次内容与关联选择器", () => {
+  it("meetingOccurrenceData 对缺失记录返回空内容并复制关联数组", () => {
+    const data = meetingOccurrenceData(meeting(), "2026-12-17");
+    expect(data).toEqual(occurrence());
+    data.todo_ids.push("t1");
+    expect(meetingOccurrenceData(meeting(), "2026-12-17").todo_ids).toEqual(
+      [],
+    );
+  });
+
+  it("isMeetingOccurrenceDate 判断日期是否属于当前周期", () => {
+    const weekly = series({
+      repeat: "weekly",
+      date: "2026-12-17",
+      repeat_interval: 1,
+      repeat_weekdays: [4],
+    });
+    expect(isMeetingOccurrenceDate(weekly, "2026-12-17")).toBe(true);
+    expect(isMeetingOccurrenceDate(weekly, "2026-12-24")).toBe(true);
+    expect(isMeetingOccurrenceDate(weekly, "2026-12-16")).toBe(false);
+    expect(isMeetingOccurrenceDate(weekly, "2026-12-10")).toBe(false);
+    expect(isMeetingOccurrenceDate(weekly, "bad")).toBe(false);
+
+    const ended = series({
+      repeat: "weekly",
+      date: "2026-12-17",
+      repeat_interval: 1,
+      repeat_weekdays: [4],
+      repeat_until: "2026-12-31",
+    });
+    expect(isMeetingOccurrenceDate(ended, "2026-12-31")).toBe(true);
+    expect(isMeetingOccurrenceDate(ended, "2027-01-07")).toBe(false);
+
+    const monthly = series({
+      repeat: "monthly",
+      date: "2026-01-31",
+      repeat_interval: 1,
+    });
+    expect(isMeetingOccurrenceDate(monthly, "2026-02-28")).toBe(true);
+    expect(isMeetingOccurrenceDate(monthly, "2026-02-27")).toBe(false);
+
+    const once = series({ repeat: "none", date: "2026-12-17" });
+    expect(isMeetingOccurrenceDate(once, "2026-12-17")).toBe(true);
+    expect(isMeetingOccurrenceDate(once, "2026-12-18")).toBe(false);
+  });
+
+  it("meetingOccurrenceLabel 为周期会议的日期加注日期", () => {
+    expect(meetingOccurrenceLabel(meeting({ repeat: "none" }), "2026-12-17")).toBe(
+      "项目周会",
+    );
+    expect(
+      meetingOccurrenceLabel(meeting({ repeat: "weekly" }), "2026-12-17"),
+    ).toBe("项目周会（2026-12-17）");
+  });
+
+  it("meetingOccurrenceOptions 合并最近已结束、即将开始与有内容的日期", () => {
+    const weekly = series({
+      id: "weekly",
+      title: "项目周会",
+      repeat: "weekly",
+      date: "2026-11-19",
+      repeat_interval: 1,
+      repeat_weekdays: [4],
+      start_time: "10:00",
+      duration_minutes: 60,
+      occurrences: {
+        "2026-11-26": occurrence("旧地", "", "旧总结"),
+        "2026-12-16": occurrence("孤儿", "", "不在周期"),
+        "2026-12-17": occurrence("", "", "今天总结"),
+        "2026-12-24": occurrence("", "", "下周总结"),
+      },
+    });
+    const options = meetingOccurrenceOptions(
+      [weekly],
+      new Date(2026, 11, 17, 9, 0),
+    );
+    expect(options.map((option) => option.date)).toEqual([
+      "2026-11-26",
+      "2026-12-03",
+      "2026-12-10",
+      "2026-12-17",
+      "2026-12-24",
+      "2026-12-31",
+    ]);
+    expect(options[0].data.summary).toBe("旧总结");
+    expect(options[0].data.location).toBe("旧地");
+    expect(options.find((option) => option.date === "2026-12-17")?.data.summary).toBe(
+      "今天总结",
+    );
+    // 不在周期内的孤儿记录不会出现在选择器里。
+    expect(options.some((option) => option.date === "2026-12-16")).toBe(false);
+  });
+
+  it("meetingOccurrenceOptions 在当天日程已结束时把它计入最近过去且不重复", () => {
+    const weekly = series({
+      id: "weekly",
+      repeat: "weekly",
+      date: "2026-12-03",
+      repeat_interval: 1,
+      repeat_weekdays: [4],
+      start_time: "10:00",
+      duration_minutes: 60,
+    });
+    const options = meetingOccurrenceOptions(
+      [weekly],
+      new Date(2026, 11, 17, 12, 0),
+    );
+    expect(options.map((option) => option.date)).toEqual([
+      "2026-12-10",
+      "2026-12-17",
+      "2026-12-24",
+      "2026-12-31",
+      "2027-01-07",
+    ]);
+  });
+
+  it("meetingOccurrenceOptions 对已结束系列从结束日期回看", () => {
+    const ended = series({
+      id: "ended",
+      repeat: "weekly",
+      date: "2026-01-05",
+      repeat_interval: 1,
+      repeat_weekdays: [1],
+      repeat_until: "2026-02-23",
+      start_time: "10:00",
+      duration_minutes: 60,
+    });
+    const options = meetingOccurrenceOptions(
+      [ended],
+      new Date(2026, 11, 17, 9, 0),
+    );
+    expect(options.map((option) => option.date)).toEqual([
+      "2026-02-16",
+      "2026-02-23",
+    ]);
+  });
+
+  it("meetingOccurrenceOptions 包含一次性会议并按日期与时间排序", () => {
+    const weekly = series({
+      id: "weekly",
+      title: "项目周会",
+      repeat: "weekly",
+      date: "2026-12-03",
+      repeat_interval: 1,
+      repeat_weekdays: [4],
+      start_time: "10:00",
+      duration_minutes: 60,
+    });
+    const once = series({
+      id: "once",
+      title: "需求评审",
+      repeat: "none",
+      date: "2026-12-17",
+      start_time: "14:00",
+      duration_minutes: 30,
+    });
+    const options = meetingOccurrenceOptions(
+      [once, weekly],
+      new Date(2026, 11, 17, 9, 0),
+      1,
+      1,
+    );
+    expect(options.map((option) => `${option.meeting.id}::${option.date}`)).toEqual([
+      "weekly::2026-12-10",
+      "weekly::2026-12-17",
+      "once::2026-12-17",
+    ]);
+  });
+
+  it("meetingOccurrenceOptions 最多补充 12 个离今天最近的有内容日期", () => {
+    const occurrences: Record<string, MeetingOccurrenceData> = {};
+    for (let day = 1; day <= 20; day += 1) {
+      const date = `2026-03-${String(day).padStart(2, "0")}`;
+      occurrences[date] = occurrence("", "", `总结 ${date}`);
+    }
+    const daily = series({
+      id: "daily",
+      repeat: "daily",
+      date: "2026-01-01",
+      repeat_interval: 1,
+      start_time: "10:00",
+      duration_minutes: 60,
+      occurrences,
+    });
+    const options = meetingOccurrenceOptions(
+      [daily],
+      new Date(2026, 11, 17, 9, 0),
+    );
+    const annotated = options
+      .map((option) => option.date)
+      .filter((date) => date.startsWith("2026-03"));
+    expect(annotated).toEqual([
+      "2026-03-09",
+      "2026-03-10",
+      "2026-03-11",
+      "2026-03-12",
+      "2026-03-13",
+      "2026-03-14",
+      "2026-03-15",
+      "2026-03-16",
+      "2026-03-17",
+      "2026-03-18",
+      "2026-03-19",
+      "2026-03-20",
+    ]);
+    expect(options.map((option) => option.date).slice(-5)).toEqual([
+      "2026-12-15",
+      "2026-12-16",
+      "2026-12-17",
+      "2026-12-18",
+      "2026-12-19",
+    ]);
+    expect(options).toHaveLength(17);
   });
 });

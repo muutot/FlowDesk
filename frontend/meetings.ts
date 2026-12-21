@@ -1,9 +1,15 @@
 import { dateKey, isValidDateKey, shiftDate } from "./lib";
-import type { MeetingInput, MeetingItem, MeetingRepeat } from "./types";
+import type {
+  MeetingInput,
+  MeetingItem,
+  MeetingOccurrenceData,
+  MeetingRepeat,
+} from "./types";
 
 export const MEETING_TITLE_MAX = 200;
 export const MEETING_LOCATION_MAX = 200;
 export const MEETING_NOTES_MAX = 2000;
+export const MEETING_SUMMARY_MAX = 10000;
 export const MEETING_DURATION_MIN = 1;
 export const MEETING_DURATION_MAX = 1440;
 export const MEETING_INTERVAL_MIN = 1;
@@ -43,6 +49,8 @@ const ERR_BAD_TIME = "开始时间格式应为 HH:MM";
 const ERR_BAD_DURATION = "会议时长必须是 1 到 1440 分钟的整数";
 const ERR_LOCATION_TOO_LONG = "地点最多 200 个字符";
 const ERR_NOTES_TOO_LONG = "备注最多 2000 个字符";
+const ERR_SUMMARY_TOO_LONG = "会议总结最多 10000 个字符";
+const ERR_BAD_OCCURRENCE_DATE = "会议周期日期格式应为 YYYY-MM-DD";
 const ERR_BAD_REPEAT = "重复规则只能是每天/每周/每月/不重复";
 const ERR_BAD_INTERVAL = "重复间隔必须是 1 到 99 的整数";
 const ERR_WEEKLY_EMPTY = "每周重复至少选择一天";
@@ -50,7 +58,7 @@ const ERR_BAD_WEEKDAY = "每周重复日期必须是周一到周日";
 const ERR_BAD_UNTIL = "结束日期格式应为 YYYY-MM-DD";
 const ERR_UNTIL_BEFORE_START = "结束日期不能早于会议日期";
 const ERR_EMPTY_SERIES = "结束日期前没有符合条件的会议日期";
-const ERR_TOO_MANY_TODO_LINKS = "单个会议最多关联 50 条待办";
+const ERR_TOO_MANY_TODO_LINKS = "单次会议最多关联 50 条待办";
 const ERR_BAD_TODO_ID = "待办 ID 不能为空且最多 128 个字符";
 
 const pad = (value: number) => String(value).padStart(2, "0");
@@ -61,10 +69,14 @@ const charCount = (value: string) => [...value].length;
 export type MeetingDraft = {
   title: string;
   date: string;
+  /** Explicit occurrence being edited; empty means "first occurrence" for a
+   *  new or recurring draft and "date" for a one-off draft. */
+  occurrence_date: string;
   start_time: string;
   duration_minutes: string;
   location: string;
   notes: string;
+  summary: string;
   repeat: MeetingRepeat;
   repeat_interval: string;
   repeat_weekdays: number[];
@@ -157,10 +169,12 @@ export function emptyMeetingDraft(now: Date = new Date()): MeetingDraft {
   return {
     title: "",
     date,
+    occurrence_date: "",
     start_time: "10:00",
     duration_minutes: "60",
     location: "",
     notes: "",
+    summary: "",
     repeat: "none",
     repeat_interval: "1",
     repeat_weekdays: [weekdayOfDate(date)],
@@ -169,19 +183,70 @@ export function emptyMeetingDraft(now: Date = new Date()): MeetingDraft {
   };
 }
 
-export function meetingToDraft(item: MeetingItem): MeetingDraft {
+/** Content stored for one occurrence date; missing records read as empty. */
+export function meetingOccurrenceData(
+  meeting: Pick<MeetingItem, "occurrences">,
+  date: string,
+): MeetingOccurrenceData {
+  const data = meeting.occurrences?.[date];
+  return {
+    location: data?.location ?? "",
+    notes: data?.notes ?? "",
+    summary: data?.summary ?? "",
+    todo_ids: [...(data?.todo_ids ?? [])],
+  };
+}
+
+/** Occurrence used when no explicit date is given: the meeting's own date for
+ *  a one-off, or the first scheduled occurrence for a recurring series (the
+ *  anchor date itself may not be an occurrence, e.g. a weekly rule without the
+ *  anchor weekday). */
+export function meetingDefaultOccurrenceDate(
+  item: Pick<
+    MeetingItem,
+    "date" | "repeat" | "repeat_interval" | "repeat_weekdays"
+  >,
+): string {
+  if (item.repeat === "none") return item.date;
+  return (
+    firstOccurrenceDate(
+      item.date,
+      item.repeat,
+      item.repeat_interval,
+      item.repeat_weekdays,
+    ) ?? item.date
+  );
+}
+
+/** Draft for editing one occurrence. Recurring meetings open the content of
+ *  `occurrenceDate` (never shared with other dates); a one-off always uses its
+ *  own date. */
+export function meetingToDraft(
+  item: MeetingItem,
+  occurrenceDate: string = meetingDefaultOccurrenceDate(item),
+): MeetingDraft {
+  const fallback = meetingDefaultOccurrenceDate(item);
+  const date =
+    item.repeat === "none"
+      ? item.date
+      : isValidDateKey(occurrenceDate)
+        ? occurrenceDate
+        : fallback;
+  const content = meetingOccurrenceData(item, date);
   return {
     title: item.title,
     date: item.date,
+    occurrence_date: item.repeat === "none" ? "" : date,
     start_time: item.start_time,
     duration_minutes: String(item.duration_minutes),
-    location: item.location,
-    notes: item.notes,
+    location: content.location,
+    notes: content.notes,
+    summary: content.summary,
     repeat: item.repeat,
     repeat_interval: String(item.repeat_interval),
     repeat_weekdays: [...item.repeat_weekdays],
     repeat_until: item.repeat_until ?? "",
-    todo_ids: [...(item.todo_ids ?? [])],
+    todo_ids: content.todo_ids,
   };
 }
 
@@ -229,6 +294,9 @@ export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
   const notes = draft.notes.trim();
   if (charCount(notes) > MEETING_NOTES_MAX)
     return { ok: false, error: ERR_NOTES_TOO_LONG };
+  const summary = draft.summary.trim();
+  if (charCount(summary) > MEETING_SUMMARY_MAX)
+    return { ok: false, error: ERR_SUMMARY_TOO_LONG };
 
   if (!MEETING_REPEAT_OPTIONS.some((option) => option.value === draft.repeat))
     return { ok: false, error: ERR_BAD_REPEAT };
@@ -290,6 +358,20 @@ export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
   if (todoIds.length > MEETING_TODO_LINKS_MAX)
     return { ok: false, error: ERR_TOO_MANY_TODO_LINKS };
 
+  const explicitOccurrence = draft.occurrence_date.trim();
+  if (explicitOccurrence && !isValidDateKey(explicitOccurrence))
+    return { ok: false, error: ERR_BAD_OCCURRENCE_DATE };
+  let occurrenceDate: string;
+  if (draft.repeat === "none") {
+    occurrenceDate = date;
+  } else if (explicitOccurrence) {
+    occurrenceDate = explicitOccurrence;
+  } else {
+    occurrenceDate =
+      firstOccurrenceDate(date, draft.repeat, repeatInterval, repeatWeekdays) ??
+      date;
+  }
+
   return {
     ok: true,
     input: {
@@ -297,32 +379,44 @@ export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
       date,
       start_time: startTime,
       duration_minutes: duration,
-      location,
-      notes,
       repeat: draft.repeat,
       repeat_interval: repeatInterval,
       repeat_weekdays: repeatWeekdays,
       repeat_until: repeatUntil,
-      todo_ids: todoIds,
+      occurrence_date: occurrenceDate,
+      occurrence: {
+        location,
+        notes,
+        summary,
+        todo_ids: todoIds,
+      },
     },
   };
 }
 
-/** Complete wire input for an existing meeting, used when another surface
- *  (the todo detail) changes only the linked todo ids. */
-export function meetingToInput(item: MeetingItem): MeetingInput {
+/** Complete wire input for an existing meeting occurrence, used when another
+ *  surface (the todo detail) changes only the linked todo ids. */
+export function meetingToInput(
+  item: MeetingItem,
+  occurrenceDate: string = meetingDefaultOccurrenceDate(item),
+): MeetingInput {
+  const date =
+    item.repeat === "none"
+      ? item.date
+      : isValidDateKey(occurrenceDate)
+        ? occurrenceDate
+        : meetingDefaultOccurrenceDate(item);
   return {
     title: item.title,
     date: item.date,
     start_time: item.start_time,
     duration_minutes: item.duration_minutes,
-    location: item.location,
-    notes: item.notes,
     repeat: item.repeat,
     repeat_interval: item.repeat_interval,
     repeat_weekdays: [...item.repeat_weekdays],
     repeat_until: item.repeat_until,
-    todo_ids: [...(item.todo_ids ?? [])],
+    occurrence_date: item.repeat === "none" ? null : date,
+    occurrence: meetingOccurrenceData(item, date),
   };
 }
 
@@ -336,25 +430,53 @@ export function setTodoLink(
   return linked ? [...without, todoId] : without;
 }
 
-/** Build the complete update payload that links or unlinks one todo on a
- *  meeting while preserving every other field. */
+/** Build the complete update payload that links or unlinks one todo on one
+ *  occurrence while preserving every other field. */
 export function setMeetingTodoLink(
   meeting: MeetingItem,
+  occurrenceDate: string,
   todoId: string,
   linked: boolean,
 ): MeetingInput {
+  const date =
+    meeting.repeat === "none"
+      ? meeting.date
+      : isValidDateKey(occurrenceDate)
+        ? occurrenceDate
+        : meetingDefaultOccurrenceDate(meeting);
+  const data = meetingOccurrenceData(meeting, date);
   return {
-    ...meetingToInput(meeting),
-    todo_ids: setTodoLink(meeting.todo_ids ?? [], todoId, linked),
+    ...meetingToInput(meeting, date),
+    occurrence: {
+      ...data,
+      todo_ids: setTodoLink(data.todo_ids, todoId, linked),
+    },
   };
 }
 
-/** Meetings currently linked to one todo, preserving the list order. */
+export type LinkedMeeting = {
+  meeting: MeetingItem;
+  occurrenceDate: string;
+};
+
+/** Meeting occurrences currently linked to one todo, preserving the meeting
+ *  list order and sorting each meeting's dates. */
 export function linkedMeetingsForTodo(
   meetings: MeetingItem[],
   todoId: string,
-): MeetingItem[] {
-  return meetings.filter((meeting) => (meeting.todo_ids ?? []).includes(todoId));
+): LinkedMeeting[] {
+  const linked: LinkedMeeting[] = [];
+  for (const meeting of meetings) {
+    const dates = Object.keys(meeting.occurrences ?? {})
+      .filter((date) =>
+        (meeting.occurrences[date]?.todo_ids ?? []).includes(todoId),
+      )
+      .sort();
+    for (const occurrenceDate of dates) {
+      linked.push({ meeting, occurrenceDate });
+    }
+  }
+  return linked;
 }
 
 /** Earliest date the configured series can produce, used to reject an end
@@ -494,6 +616,151 @@ export function meetingOccurrenceDates(
     if (out.length >= limit) break;
   }
   return out;
+}
+
+/** Whether `date` is produced by the series (used to warn before an edit
+ *  leaves the occurrence being edited outside the schedule). */
+export function isMeetingOccurrenceDate(
+  spec: MeetingRepeatSpec,
+  date: string,
+): boolean {
+  if (!isValidDateKey(date)) return false;
+  return meetingOccurrenceDates(spec, date, date, 1).length > 0;
+}
+
+/** Title of one occurrence: one-off meetings keep their plain title. */
+export function meetingOccurrenceLabel(
+  meeting: Pick<MeetingItem, "title" | "repeat">,
+  date: string,
+): string {
+  return meeting.repeat === "none"
+    ? meeting.title
+    : `${meeting.title}（${date}）`;
+}
+
+export type MeetingOccurrenceOption = {
+  meeting: MeetingItem;
+  date: string;
+  data: MeetingOccurrenceData;
+};
+
+const MEETING_OPTION_PAST = 2;
+const MEETING_OPTION_UPCOMING = 3;
+const MEETING_OPTION_ANNOTATED = 12;
+
+/** Previous occurrence dates on or before `beforeDate`, newest last. Scans
+ *  back by the largest gap the repeat rule allows so sparse series are found;
+ *  an ended series is scanned back from its end date. */
+function previousMeetingOccurrenceDates(
+  meeting: MeetingRepeatSpec,
+  beforeDate: string,
+  limit: number,
+): string[] {
+  if (limit <= 0 || meeting.repeat === "none" || !isValidDateKey(beforeDate))
+    return [];
+  const interval = Math.max(
+    MEETING_INTERVAL_MIN,
+    Math.min(MEETING_INTERVAL_MAX, Math.trunc(meeting.repeat_interval) || 1),
+  );
+  const maxGapDays =
+    meeting.repeat === "daily"
+      ? interval
+      : meeting.repeat === "weekly"
+        ? interval * 7
+        : interval * 31;
+  const until =
+    meeting.repeat_until && isValidDateKey(meeting.repeat_until)
+      ? meeting.repeat_until
+      : null;
+  const end = until && until < beforeDate ? until : beforeDate;
+  if (isValidDateKey(meeting.date) && end < meeting.date) return [];
+  const from = addDays(end, -(limit * maxGapDays + 1));
+  return meetingOccurrenceDates(meeting, from, end, 1000).slice(-limit);
+}
+
+/** Stored occurrence dates that hold content but fall outside the recent
+ *  past/upcoming window, nearest to today first. */
+function annotatedMeetingOccurrenceDates(
+  meeting: MeetingItem,
+  today: string,
+  exclude: Set<string>,
+  limit: number,
+): string[] {
+  if (limit <= 0) return [];
+  const candidates: { date: string; distance: number }[] = [];
+  for (const date of Object.keys(meeting.occurrences ?? {})) {
+    if (exclude.has(date) || !isValidDateKey(date)) continue;
+    const data = meetingOccurrenceData(meeting, date);
+    const hasContent =
+      data.location !== "" ||
+      data.notes !== "" ||
+      data.summary !== "" ||
+      data.todo_ids.length > 0;
+    if (!hasContent) continue;
+    if (!isMeetingOccurrenceDate(meeting, date)) continue;
+    candidates.push({ date, distance: Math.abs(daysBetween(today, date)) });
+  }
+  candidates.sort(
+    (a, b) => a.distance - b.distance || a.date.localeCompare(b.date),
+  );
+  return candidates.slice(0, limit).map((entry) => entry.date);
+}
+
+/** Occurrence candidates for the todo-side link picker: recent past and
+ *  upcoming occurrences of every meeting, plus annotated stored occurrences
+ *  outside that window, oldest first. One-off meetings contribute only their
+ *  single date. */
+export function meetingOccurrenceOptions(
+  meetings: MeetingItem[],
+  now: Date = new Date(),
+  pastLimit = MEETING_OPTION_PAST,
+  upcomingLimit = MEETING_OPTION_UPCOMING,
+): MeetingOccurrenceOption[] {
+  const today = dateKey(now);
+  const options: MeetingOccurrenceOption[] = [];
+  for (const meeting of meetings) {
+    let dates: string[];
+    if (meeting.repeat === "none") {
+      dates = isValidDateKey(meeting.date) ? [meeting.date] : [];
+    } else {
+      const upcoming = upcomingMeetingOccurrences(
+        meeting,
+        now,
+        upcomingLimit,
+      ).map((entry) => entry.date);
+      const upcomingSet = new Set(upcoming);
+      // Occurrences that already ended, including earlier today; today's
+      // still-running/upcoming occurrence belongs to `upcoming` only.
+      const past =
+        pastLimit > 0
+          ? previousMeetingOccurrenceDates(meeting, today, pastLimit + 1)
+              .filter((date) => !upcomingSet.has(date))
+              .slice(-pastLimit)
+          : [];
+      const recent = new Set([...past, ...upcoming]);
+      const annotated = annotatedMeetingOccurrenceDates(
+        meeting,
+        today,
+        recent,
+        MEETING_OPTION_ANNOTATED,
+      );
+      dates = Array.from(new Set([...past, ...upcoming, ...annotated])).sort();
+    }
+    for (const date of dates) {
+      options.push({
+        meeting,
+        date,
+        data: meetingOccurrenceData(meeting, date),
+      });
+    }
+  }
+  return options.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.meeting.start_time.localeCompare(b.meeting.start_time) ||
+      a.meeting.title.localeCompare(b.meeting.title, "zh-CN") ||
+      a.meeting.id.localeCompare(b.meeting.id),
+  );
 }
 
 function makeOccurrence(
