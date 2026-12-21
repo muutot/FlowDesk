@@ -1,3 +1,7 @@
+## [Unreleased]
+
+- (todos) 清单中任意层级的未完成子项现在与顶层条目一样可「加入今天」，加入/移出只写 localStorage，不改截止日期、todos.json、schema 或 IPC；已完成、空白条目不参与。 — ([`287fa00`](https://github.com/muutot/keymouse_monitor/commit/287fa00))
+
 ## [3.6.0]
 
 - (performance) 报表按持久化版本缓存历史聚合与归档日摘要，连续输入刷新只叠加内存实时增量，不再重复扫描整段数据库或解压历史归档；归档日摘要跨保存复用，前端实时计数仍随输入更新。 — ([`ba96a4c`](https://github.com/muutot/keymouse_monitor/commit/ba96a4c))
