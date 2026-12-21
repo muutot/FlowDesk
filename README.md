@@ -282,7 +282,7 @@ On non-Windows only `"rdev"` is available and selected automatically. Unknown va
 | `GET`  | `/api/export/progress?session=<id>`                                            | Polling endpoint: `{"current":N,"total":M,"done":bool}`                                                |
 | `GET`  | `/api/export/progress/stream?session=<id>`                                     | SSE stream of export progress for the given session                                                    |
 | `POST` | `/api/import?mode=overwrite\|merge`                                            | Import JSON data from export format                                                                    |
-| `GET`  | `/api/version`                                                                 | `{"version": "3.6.0", "name": "flowdesk"}`                                                             |
+| `GET`  | `/api/version`                                                                 | `{"version": "3.6.1", "name": "flowdesk"}`                                                             |
 
 The server binds to `127.0.0.1` by default and has **no authentication** — set
 `"host"` in `config.json` only if you intentionally want LAN access.
@@ -369,5 +369,5 @@ curl -X POST "http://localhost:5000/api/import?mode=merge" -d @backup.json -H "C
 ├── index.html                # Vite 入口（不再是旧单页应用）
 ├── start.bat                 # 优先启动 release 桌面程序，否则启动 Tauri dev
 ├── build-dist.bat            # 构建桌面程序与安装包
-└── version                   # 3.6.0
+└── version                   # 3.6.1
 ```
