@@ -1404,7 +1404,7 @@ checksum = "98de4bbd547a563b716d8dfa9aad1cb19bfab00f4fa09a6a4ed21dbcf44ce9c4"
 
 [[package]]
 name = "flowdesk"
-version = "3.5.3"
+version = "3.6.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "flowdesk-desktop"
-version = "3.5.3"
+version = "3.6.0"
 dependencies = [
  "base64 0.22.1",
  "flowdesk",
