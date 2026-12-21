@@ -138,6 +138,7 @@ describe("四项竞品能力接线", () => {
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
+  const todos = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
   const calendar = readFileSync(
     new URL("./TodoCalendar.tsx", import.meta.url),
     "utf8",
@@ -145,7 +146,8 @@ describe("四项竞品能力接线", () => {
 
   it("schema v3 字段与重复规则进入详情补丁", () => {
     expect(detail).toContain('repeat_rule: item.repeat_rule ?? ""');
-    expect(detail).toContain("next.repeat_rule = repeat");
+    expect(detail).toContain("buildTodoPatch(item, draft)");
+    expect(todos).toContain("next.repeat_rule = repeat");
     expect(detail).toContain(
       "validateTodoRepeat(\n      draft.repeat_rule,\n      draft.due_date,\n      item.parent_id !== null,\n    )",
     );
@@ -377,6 +379,7 @@ describe("竞品深挖五项接线", () => {
     "utf8",
   );
   const types = readFileSync(new URL("./types.ts", import.meta.url), "utf8");
+  const todos = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
   const quadrants = readFileSync(
     new URL("./TodoQuadrants.tsx", import.meta.url),
     "utf8",
@@ -385,10 +388,10 @@ describe("竞品深挖五项接线", () => {
   it("v4 字段：时长与任务级提醒贯穿类型与详情补丁", () => {
     expect(types).toContain("duration_minutes: number | null");
     expect(types).toContain("reminder_lead_seconds: number | null");
-    expect(detail).toContain("next.duration_minutes = duration");
+    expect(todos).toContain("next.duration_minutes = duration");
     expect(detail).toContain("leadDraftFor(item.reminder_lead_seconds)");
-    expect(detail).toContain("const lead = leadToSeconds(draft.lead, draft.lead_unit);");
-    expect(detail).toContain("next.reminder_lead_seconds = lead");
+    expect(todos).toContain("const lead = leadToSeconds(draft.lead, draft.lead_unit);");
+    expect(todos).toContain("next.reminder_lead_seconds = lead");
   });
 
   it("四象限视图存在且接到主导航", () => {

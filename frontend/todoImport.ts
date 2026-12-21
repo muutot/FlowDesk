@@ -30,7 +30,7 @@ export function previewTodoImportText(text: string): TodoImportPreview {
     typeof file.version !== "number" ||
     !Number.isInteger(file.version) ||
     file.version < 1 ||
-    file.version > 6
+    file.version > 8
   )
     throw new Error("待办文件版本不支持，请使用 FlowDesk 导出的待办 JSON");
   if (!Array.isArray(file.items))

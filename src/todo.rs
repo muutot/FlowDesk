@@ -9,7 +9,9 @@
 //! Parents and children share one flat table (`parent_id` links them, nested up
 //! to `MAX_DEPTH` levels deep counting the top-level row as level 1). Completion
 //! cascades across the whole subtree: finishing a node finishes everything under
-//! it, and finishing the last child finishes its parent all the way up.
+//! it, and finishing the last child finishes its parent all the way up — unless
+//! that parent has `manual_complete` set, in which case it stays open until the
+//! user completes it explicitly.
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -42,12 +44,13 @@ pub const MAX_PROGRESS_CHARS: usize = 500;
 /// Schema version this build writes, on disk and in exports. v1–v5 share the
 /// item layout; v6 adds `sort_order` to persist a user-chosen child order;
 /// v7 adds `recurrence_anchor_day` so monthly series keep their original day
-/// after passing through a short month.
+/// after passing through a short month; v8 adds `manual_complete` so a parent
+/// can require an explicit click instead of auto-completing with its last child.
 /// `reminder_lead_seconds` has always been seconds — an earlier build wrongly
 /// treated v4 as minutes and scaled it.
-pub const TODO_SCHEMA_VERSION: u32 = 7;
+pub const TODO_SCHEMA_VERSION: u32 = 8;
 /// Highest stamp any released build has written (the 3.4.0 export used 5).
-const MAX_KNOWN_TODO_VERSION: u32 = 7;
+const MAX_KNOWN_TODO_VERSION: u32 = 8;
 /// Largest per-task early reminder, in seconds (one day). Shared by input
 /// validation and by the repair of values an earlier build corrupted.
 const MAX_REMINDER_LEAD_SECONDS: u32 = 86_400;
@@ -124,6 +127,11 @@ pub struct TodoItem {
     /// only child rows use it, and the UI writes the full sibling order at once.
     #[serde(default)]
     pub sort_order: Option<usize>,
+    /// When true, finishing every child leaves this item open: the upward
+    /// auto-completion cascade stops here and only an explicit toggle finishes
+    /// it. Reopening any child still reopens this item.
+    #[serde(default)]
+    pub manual_complete: bool,
     #[serde(default)]
     pub progress: Vec<ProgressEntry>,
 }
@@ -156,6 +164,9 @@ pub struct TodoInput {
     pub tags: Vec<String>,
     #[serde(default)]
     pub parent_id: Option<String>,
+    /// Opt out of auto-completion by the last finished child (default off).
+    #[serde(default)]
+    pub manual_complete: bool,
 }
 
 fn default_priority() -> u8 {
@@ -187,6 +198,8 @@ pub struct TodoPatch {
     pub priority: Option<u8>,
     #[serde(default)]
     pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub manual_complete: Option<bool>,
 }
 
 fn double_option<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
@@ -449,6 +462,7 @@ impl TodoStore {
             tags,
             parent_id: input.parent_id,
             sort_order,
+            manual_complete: input.manual_complete,
             progress: Vec::new(),
         };
         let mut next = items.clone();
@@ -483,6 +497,9 @@ impl TodoStore {
         }
         if let Some(tags) = patch.tags {
             updated.tags = clean_tags(tags)?;
+        }
+        if let Some(manual_complete) = patch.manual_complete {
+            updated.manual_complete = manual_complete;
         }
         if let Some(due_date) = patch.due_date {
             updated.due_date = clean_due_date(due_date.as_deref())?;
@@ -556,7 +573,9 @@ impl TodoStore {
         }
 
         // Walk up the chain: finishing the last open child finishes its parent,
-        // and reopening something reopens every finished ancestor. A cycle in a
+        // and reopening something reopens every finished ancestor. A parent with
+        // `manual_complete` is never finished this way — it stays open (and so
+        // do its ancestors) until the user toggles it itself. A cycle in a
         // hand-edited file stops as soon as an id repeats.
         let mut ancestor = target.parent_id.clone();
         let mut seen: HashSet<String> = HashSet::new();
@@ -568,6 +587,9 @@ impl TodoStore {
             let parent = next.iter().find(|item| item.id == parent_id).cloned();
             let Some(parent) = parent else { break };
             if done {
+                if parent.manual_complete {
+                    break;
+                }
                 let all_children_done = next
                     .iter()
                     .filter(|item| item.parent_id.as_deref() == Some(parent_id.as_str()))
@@ -598,7 +620,8 @@ impl TodoStore {
             .ok_or_else(|| ERR_MISSING_ID.to_string())?;
         // Recurrence completes the current cycle and schedules the next one for
         // every top-level root that actually transitioned false -> true in
-        // this call, including a parent auto-completed by its last child.
+        // this call, including a parent auto-completed by its last child (a
+        // manual-complete parent starts the next cycle only when clicked).
         // Re-applying the same completion does not open a new cycle.
         let completed_roots: Vec<TodoItem> = if done {
             let was_done: HashMap<&str, bool> = items
@@ -1157,8 +1180,9 @@ fn check_limits(items: &[TodoItem]) -> Result<(), String> {
 
 /// Every version stamp a released build has written. v1–v5 are the on-disk
 /// layout (identical apart from fields that gained defaults); v5 was stamped
-/// only by the 3.4.0 export and has that same layout. v6 adds `sort_order`.
-/// Anything above is a file from a build that knows more than this one.
+/// only by the 3.4.0 export and has that same layout. v6 adds `sort_order`,
+/// v7 adds `recurrence_anchor_day`, v8 adds `manual_complete`. Anything above
+/// is a file from a build that knows more than this one.
 fn version_supported(version: u32) -> bool {
     (1..=MAX_KNOWN_TODO_VERSION).contains(&version)
 }
@@ -1390,7 +1414,7 @@ mod tests {
         text
     }
 
-    /// A row with only the fields required by the v6 schema, used for boundary
+    /// A minimal row with every current `TodoItem` field, used for boundary
     /// payloads that must be imported in one shot.
     fn row(id: &str, title: &str, parent_id: Option<&str>) -> TodoItem {
         TodoItem {
@@ -1410,6 +1434,7 @@ mod tests {
             tags: Vec::new(),
             parent_id: parent_id.map(str::to_string),
             sort_order: None,
+            manual_complete: false,
             progress: Vec::new(),
         }
     }
@@ -2053,6 +2078,176 @@ mod tests {
     }
 
     #[test]
+    fn manual_parent_waits_for_explicit_completion() {
+        let dir = TempDir::new("manual-parent");
+        let s = store(&dir);
+        let parent = s
+            .create(TodoInput {
+                title: "父".to_string(),
+                manual_complete: true,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(parent.manual_complete);
+        let a = child(&s, &parent, "子 A");
+        let b = child(&s, &parent, "子 B");
+
+        let first = s.set_done(&a.id, true).unwrap();
+        assert!(first.cascaded.is_empty());
+        let second = s.set_done(&b.id, true).unwrap();
+        assert!(
+            second.cascaded.is_empty(),
+            "开启手动完成后，最后子项完成也不应自动完成父项"
+        );
+        let after_children = s.list().into_iter().find(|i| i.id == parent.id).unwrap();
+        assert!(!after_children.done);
+        assert!(after_children.done_at.is_none());
+        assert!(s.list().iter().filter(|i| i.is_child()).all(|i| i.done));
+
+        let explicit = s.set_done(&parent.id, true).unwrap();
+        assert!(explicit.item.done);
+        assert!(explicit.cascaded.is_empty(), "子项都已完成，显式完成父项不再级联");
+        assert!(s.list().iter().find(|i| i.id == parent.id).unwrap().done);
+
+        // 重开任一子项仍会重开已手动完成的父项。
+        let reopened = s.set_done(&a.id, false).unwrap();
+        assert!(!reopened.item.done);
+        assert_eq!(reopened.cascaded.len(), 1);
+        assert_eq!(reopened.cascaded[0].id, parent.id);
+        assert!(!reopened.cascaded[0].done);
+    }
+
+    #[test]
+    fn manual_middle_node_blocks_upward_cascade_until_clicked() {
+        let dir = TempDir::new("manual-middle");
+        let s = store(&dir);
+        let root = s.create(input("根")).unwrap();
+        let a = child(&s, &root, "A");
+        let a1 = child(&s, &a, "A1");
+        let b = child(&s, &root, "B");
+        s.update(
+            &a.id,
+            TodoPatch {
+                manual_complete: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        // 孙项完成：A 需手动完成，根也不能被带上。
+        let done_a1 = s.set_done(&a1.id, true).unwrap();
+        assert!(done_a1.cascaded.is_empty());
+        let listed = s.list();
+        assert!(!listed.iter().find(|i| i.id == a.id).unwrap().done);
+        assert!(!listed.iter().find(|i| i.id == root.id).unwrap().done);
+
+        // 显式完成 A 后，根还差 B；完成 B 才会自动完成根。
+        let done_a = s.set_done(&a.id, true).unwrap();
+        assert!(done_a.item.done);
+        assert!(done_a.cascaded.is_empty());
+        let done_b = s.set_done(&b.id, true).unwrap();
+        assert_eq!(done_b.cascaded.len(), 1);
+        assert_eq!(done_b.cascaded[0].id, root.id);
+        assert!(done_b.cascaded[0].done);
+    }
+
+    #[test]
+    fn clearing_manual_flag_does_not_retroactively_complete_parent() {
+        let dir = TempDir::new("manual-toggle");
+        let s = store(&dir);
+        let parent = s
+            .create(TodoInput {
+                title: "父".to_string(),
+                manual_complete: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let a = child(&s, &parent, "子 A");
+        s.set_done(&a.id, true).unwrap();
+        assert!(!s.list().iter().find(|i| i.id == parent.id).unwrap().done);
+
+        // 关闭开关不会立刻补完成；下一次子项完成时才恢复自动完成。
+        let cleared = s
+            .update(
+                &parent.id,
+                TodoPatch {
+                    manual_complete: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!cleared.manual_complete);
+        assert!(!s.list().iter().find(|i| i.id == parent.id).unwrap().done);
+
+        let b = child(&s, &parent, "子 B");
+        let done_b = s.set_done(&b.id, true).unwrap();
+        assert!(done_b.cascaded.iter().any(|i| i.id == parent.id && i.done));
+    }
+
+    #[test]
+    fn manual_repeating_parent_only_schedules_next_when_clicked() {
+        let dir = TempDir::new("manual-repeat");
+        let s = store(&dir);
+        let parent = s
+            .create(TodoInput {
+                title: "每周清理".to_string(),
+                due_date: Some("2026-12-09".to_string()),
+                repeat_rule: Some("weekly".to_string()),
+                manual_complete: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let only = child(&s, &parent, "子项");
+        s.set_done(&only.id, true).unwrap();
+        assert_eq!(s.list().len(), 2, "父项未手动完成时不应生成下一实例");
+        assert!(s
+            .list()
+            .iter()
+            .find(|i| i.id == parent.id)
+            .is_some_and(|i| !i.done));
+
+        let done = s.set_done(&parent.id, true).unwrap();
+        assert!(done.item.done);
+        let items = s.list();
+        let next: Vec<_> = items
+            .iter()
+            .filter(|i| i.id != parent.id && i.title == "每周清理")
+            .collect();
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].due_date.as_deref(), Some("2026-12-16"));
+        assert!(next[0].manual_complete, "下一实例沿用父项的手动完成设置");
+        assert!(!next[0].done);
+    }
+
+    #[test]
+    fn manual_complete_roundtrips_through_disk_and_import() {
+        let dir = TempDir::new("manual-roundtrip");
+        let s = store(&dir);
+        let parent = s
+            .create(TodoInput {
+                title: "手动父项".to_string(),
+                manual_complete: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let exported = s.export_json().unwrap();
+        assert!(exported.contains("\"manual_complete\": true"));
+
+        let reloaded = store(&dir);
+        assert!(reloaded
+            .list()
+            .iter()
+            .find(|i| i.id == parent.id)
+            .unwrap()
+            .manual_complete);
+
+        let other_dir = TempDir::new("manual-import");
+        let other = store(&other_dir);
+        assert_eq!(other.import_json(&exported).unwrap(), 1);
+        assert!(other.list()[0].manual_complete);
+    }
+
+    #[test]
     fn repeated_toggle_is_idempotent() {
         let dir = TempDir::new("idempotent");
         let s = store(&dir);
@@ -2404,6 +2599,7 @@ mod tests {
         assert!(items[0].due_date.is_none());
         assert!(items[0].tags.is_empty());
         assert!(items[0].parent_id.is_none());
+        assert!(!items[0].manual_complete, "旧文件缺少新字段时默认不手动完成");
         assert!(items[0].progress.is_empty());
 
         s.create(input("新待办")).unwrap();

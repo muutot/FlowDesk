@@ -36,7 +36,7 @@
 - 新增 UI 保持无障碍：`aria-label`、`role`、`aria-pressed`/`role="switch"`、键盘可达操作；尊重系统「减少动态效果」偏好（`prefers-reduced-motion`）。窗口拖动使用专门的 `WindowDragRegion`，不要覆盖可交互控件。
 - 前端必须兼容浏览器预览与桌面两种运行方式：`service.ts` 中 `desktop = isTauri()`，非桌面时用 demo 数据或 fixture。桌面专属 `invoke` 要用 `if (service.desktop)` 或同样方式守卫，不要在浏览器路径直接调用 Tauri API。
 - IPC 命令名与 Rust `#[tauri::command]` 函数一一对应，参数用 camelCase 对象传入；事件用 Tauri `listen()`，effect 清理时必须取消监听（参见 `App.tsx` 对 listen promise 竞态的注释）。前端不假设报表立刻到达，使用版本号/基线防止慢报表回退。
-- 待办数据模型有版本化 JSON schema（当前 `TODO_SCHEMA_VERSION = 6`，见 `src/todo.rs`）；前端字段、导出/导入格式与 Rust 结构必须一起更新，并为旧文件迁移补测试。
+- 待办数据模型有版本化 JSON schema（当前 `TODO_SCHEMA_VERSION = 8`，见 `src/todo.rs`）；前端字段、导出/导入格式与 Rust 结构必须一起更新，并为旧文件迁移补测试。
 
 ## 5. 桌面层（Tauri + Rust）
 

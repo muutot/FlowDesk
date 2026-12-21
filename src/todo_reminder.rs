@@ -386,6 +386,7 @@ mod tests {
             tags: Vec::new(),
             parent_id: None,
             sort_order: None,
+            manual_complete: false,
             progress: Vec::new(),
         }
     }

@@ -448,13 +448,13 @@ export async function exportTodosMarkdown(
 }
 
 /** Export the whole todo list to a user-chosen JSON file (desktop) or a
- * browser download. The text is the same v4 file format used on disk. */
+ * browser download. The text uses the same v8 file format as todos.json. */
 export async function exportTodosFile(): Promise<boolean> {
   const name =
     "flowdesk-todos-" + new Date().toISOString().slice(0, 10) + ".json";
   const text = desktop
     ? await invoke<string>("export_todos")
-    : JSON.stringify({ version: 4, items: await listTodos() }, null, 2);
+    : JSON.stringify({ version: 8, items: await listTodos() }, null, 2);
   if (!desktop) {
     download(text, name, "application/json");
     return true;
@@ -615,6 +615,7 @@ function demoItem(
     priority: 0,
     tags: [],
     parent_id: null,
+    manual_complete: false,
     progress: [],
     ...extra,
   };
@@ -1079,7 +1080,9 @@ export async function setTodoDone(
     const item = items.find((i) => i.id === id);
     if (!item) throw new Error("待办不存在");
     // Mirror the backend cascade: the whole subtree follows the toggle, then
-    // ancestors complete/reopen so parent and children never disagree.
+    // ancestors complete/reopen so parent and children never disagree. A parent
+    // with manual_complete set is never completed by its children; it has to be
+    // toggled itself (reopening any child still reopens it).
     const now = new Date().toISOString();
     const apply = (target: TodoItem, value: boolean) => {
       if (target.done === value) return;
@@ -1098,6 +1101,7 @@ export async function setTodoDone(
       const parent = items.find((i) => i.id === parentId);
       if (!parent) break;
       if (done) {
+        if (parent.manual_complete) break;
         const allDone = items
           .filter((child) => child.parent_id === parentId)
           .every((child) => child.done);

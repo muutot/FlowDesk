@@ -51,6 +51,12 @@ describe("待办导入预览", () => {
       children: 0,
       total: 0,
     });
+    expect(previewTodoImportText('{"version":8,"items":[]}')).toEqual({
+      version: 8,
+      top_level: 0,
+      children: 0,
+      total: 0,
+    });
   });
 
   it("非 JSON 与错误结构给出中文原因", () => {
@@ -71,7 +77,7 @@ describe("待办导入预览", () => {
     expect(() => previewTodoImportText('{"version":1.5,"items":[]}')).toThrow(
       "版本不支持",
     );
-    expect(() => previewTodoImportText('{"version":7,"items":[]}')).toThrow(
+    expect(() => previewTodoImportText('{"version":9,"items":[]}')).toThrow(
       "版本不支持",
     );
   });

@@ -4872,6 +4872,11 @@ textarea { font-size: inherit; }
 .priority-low:has(input:checked) { border-color: var(--accent-blue); background: rgba(56,189,248,.16); }
 .priority-mid:has(input:checked) { border-color: var(--accent-peach); background: rgba(251,146,60,.16); }
 .priority-high:has(input:checked) { border-color: var(--accent-rose); background: rgba(251,113,133,.16); }
+.todo-manual-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 2px 0 4px; padding: 11px 0 0; border-top: 1px solid rgba(255,255,255,.07); }
+.todo-manual-row > div:first-child { min-width: 0; }
+.todo-manual-row b { display: block; color: var(--text); font-size: var(--font-small); font-weight: 500; }
+.todo-manual-row p { margin: 3px 0 0; color: var(--faint); font-size: var(--font-caption); line-height: 1.45; }
+.todo-manual-row .switch { flex-shrink: 0; }
 .todo-detail-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin: 14px 0 4px; }
 .todo-detail-actions .primary-button, .todo-detail-actions .secondary-button, .todo-detail-actions .danger-button {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;

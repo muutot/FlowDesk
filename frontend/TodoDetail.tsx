@@ -47,11 +47,12 @@ import {
   leadDraftFor,
   leadToSeconds,
   type LeadUnit,
+  type TodoDetailDraft,
   type TodoNode,
   todayKeyOf,
   todoSubtree,
   reorderByTargetIndex,
-  parseTags,
+  buildTodoPatch,
   validateDueDate,
   validateDueTime,
   validateTags,
@@ -112,7 +113,7 @@ export default function TodoDetail({
   initialTab?: "detail" | "subs" | "progress" | "meetings";
   onChanged: () => Promise<void>;
 }) {
-  const [draft, setDraft] = useState(() => {
+  const [draft, setDraft] = useState<TodoDetailDraft>(() => {
     const leadDraft = leadDraftFor(item.reminder_lead_seconds);
     return {
       title: item.title,
@@ -125,6 +126,7 @@ export default function TodoDetail({
       lead_unit: leadDraft.lead_unit,
       priority: item.priority,
       tags: item.tags.join(", "),
+      manual_complete: item.manual_complete === true,
     };
   });
   const [progressDraft, setProgressDraft] = useState("");
@@ -210,6 +212,12 @@ export default function TodoDetail({
     for (const child of children) if (child.done) done++;
     return { total: children.length, done };
   }, [subtree, children]);
+  // The manual-completion switch belongs to a parent item; keep it visible
+  // while the stored setting is on even if the parent currently has no
+  // children left (for example after clearing finished sub-items), so turning
+  // it off does not make the row vanish before the edit is saved.
+  const canSetManualComplete =
+    stats.total > 0 || item.manual_complete === true || draft.manual_complete;
   const linkedMeetings = useMemo(
     () => linkedMeetingsForTodo(meetings, item.id),
     [meetings, item.id],
@@ -334,25 +342,10 @@ export default function TodoDetail({
 
   // A patch carries only what actually changed: sending every field would also
   // rewrite down_at / created_at semantics on the Rust side for no reason.
-  const patch = useMemo<TodoPatch>(() => {
-    const next: TodoPatch = {};
-    if (draft.title !== item.title) next.title = draft.title;
-    if (draft.notes !== item.notes) next.notes = draft.notes;
-    const due = draft.due_date || null;
-    if (due !== item.due_date) next.due_date = due;
-    const time = due ? draft.due_time || null : null;
-    if (time !== item.due_time) next.due_time = time;
-    const repeat = draft.repeat_rule || null;
-    if (repeat !== item.repeat_rule) next.repeat_rule = repeat;
-    const duration = draft.duration_minutes ? Number(draft.duration_minutes) : null;
-    if (duration !== item.duration_minutes) next.duration_minutes = duration;
-    const lead = leadToSeconds(draft.lead, draft.lead_unit);
-    if (lead !== item.reminder_lead_seconds) next.reminder_lead_seconds = lead;
-    if (draft.priority !== item.priority) next.priority = draft.priority;
-    const tags = parseTags(draft.tags);
-    if (tags.join("\u0000") !== item.tags.join("\u0000")) next.tags = tags;
-    return next;
-  }, [draft, item]);
+  const patch = useMemo<TodoPatch>(
+    () => buildTodoPatch(item, draft),
+    [draft, item],
+  );
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -1073,6 +1066,30 @@ export default function TodoDetail({
             onChange={(e) => setDraft({ ...draft, notes: e.target.value })}
           />
         </label>
+
+        {canSetManualComplete && (
+          <div className="todo-manual-row">
+            <div>
+              <b>手动完成</b>
+              <p id="todo-manual-complete-hint">
+                开启后，子项全部完成时不会自动完成本项，需要手动勾选完成本项。
+              </p>
+            </div>
+            <button
+              type="button"
+              className={"switch " + (draft.manual_complete ? "on" : "")}
+              role="switch"
+              aria-label="手动完成"
+              aria-describedby="todo-manual-complete-hint"
+              aria-checked={draft.manual_complete}
+              onClick={() =>
+                setDraft({ ...draft, manual_complete: !draft.manual_complete })
+              }
+            >
+              <i />
+            </button>
+          </div>
+        )}
 
         <div className="todo-detail-actions">
           <button

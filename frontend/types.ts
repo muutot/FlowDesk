@@ -115,7 +115,7 @@ export type Page =
   | "settings";
 /** One appended progress note on a todo. */
 export type TodoProgress = { at: string; text: string };
-/** One local todo. Mirrors the Rust `todo::TodoItem` wire shape (v4). */
+/** One local todo. Mirrors the Rust `todo::TodoItem` wire shape (v8). */
 export type TodoItem = {
   id: string;
   title: string;
@@ -130,7 +130,7 @@ export type TodoItem = {
   recurrence_anchor_day?: number | null;
   /** Planned duration in minutes; null means a single point in time. */
   duration_minutes: number | null;
-  /** Per-task early reminder in minutes; null uses the global setting. */
+  /** Per-task early reminder in seconds; null uses the global setting. */
   reminder_lead_seconds: number | null;
   /** 0 = none, 1 = low, 2 = medium, 3 = high. */
   priority: number;
@@ -138,6 +138,8 @@ export type TodoItem = {
   parent_id: string | null;
   /** Explicit sibling position; older files fall back to their array order. */
   sort_order?: number | null;
+  /** When true, finishing every child leaves this item open until clicked. */
+  manual_complete?: boolean;
   progress: TodoProgress[];
 };
 /** Fields accepted when creating a todo; every field but `title` is optional. */
@@ -152,6 +154,7 @@ export type TodoInput = {
   priority?: number;
   tags?: string[];
   parent_id?: string | null;
+  manual_complete?: boolean;
 };
 /** Sparse update. An omitted key leaves the field alone, `null` clears it. */
 export type TodoPatch = {
@@ -164,6 +167,7 @@ export type TodoPatch = {
   reminder_lead_seconds?: number | null;
   priority?: number;
   tags?: string[];
+  manual_complete?: boolean;
 };
 /** `cascaded` holds every other todo the backend changed as a side effect. */
 export type TodoDoneResult = { item: TodoItem; cascaded: TodoItem[] };

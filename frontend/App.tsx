@@ -455,6 +455,37 @@ export default function App() {
         const grandchildAfterCascade = (await service.listTodos()).find(
           (item) => item.id === grandchild.id,
         );
+        // A parent with manual completion stays open after its last child
+        // finishes and only closes when clicked itself; the switch also
+        // round-trips through create_todo and update_todo.
+        const manualParent = await service.createTodo({
+          title: "手动父项",
+          manual_complete: true,
+        });
+        const manualChild = await service.createTodo({
+          title: "手动子项",
+          parent_id: manualParent.id,
+        });
+        const manualChildDone = await service.setTodoDone(
+          manualChild.id,
+          true,
+        );
+        const manualParentAfterChild = (await service.listTodos()).find(
+          (item) => item.id === manualParent.id,
+        );
+        const manualParentDone = await service.setTodoDone(
+          manualParent.id,
+          true,
+        );
+        const manualParentAfterClick = (await service.listTodos()).find(
+          (item) => item.id === manualParent.id,
+        );
+        const removedManual = await service.deleteTodo(manualParent.id);
+        const switchItem = await service.createTodo({ title: "开关待办" });
+        const switchUpdated = await service.updateTodo(switchItem.id, {
+          manual_complete: true,
+        });
+        const removedSwitch = await service.deleteTodo(switchItem.id);
         const removedWithParent = await service.deleteTodo(cascadedParent.id);
         const afterDelete = await service.listTodos();
         const cleared = await service.clearDoneTodos();
@@ -483,6 +514,14 @@ export default function App() {
             ) &&
             parentAfterCascade?.done === true &&
             grandchildAfterCascade?.done === true &&
+            manualParent.manual_complete === true &&
+            manualChildDone.cascaded.length === 0 &&
+            manualParentAfterChild?.done === false &&
+            manualParentDone.item.done &&
+            manualParentAfterClick?.done === true &&
+            removedManual === 2 &&
+            switchUpdated.manual_complete === true &&
+            removedSwitch === 1 &&
             removedWithParent === 4 &&
             afterDelete.every((item) => item.id !== grandchild.id) &&
             afterDelete.length === 2 &&
@@ -495,6 +534,11 @@ export default function App() {
           cascadedOnFinal: finalStep.cascaded.length,
           parentDoneAfterCascade: parentAfterCascade?.done ?? null,
           grandchildDoneAfterCascade: grandchildAfterCascade?.done ?? null,
+          manualParentOnChildDone: manualParentAfterChild?.done ?? null,
+          manualParentAfterClick: manualParentAfterClick?.done ?? null,
+          removedManual,
+          switchUpdated: switchUpdated.manual_complete ?? null,
+          removedSwitch,
           removedWithParent,
           afterDelete: afterDelete.length,
           cleared,
