@@ -5326,7 +5326,13 @@ textarea { font-size: inherit; }
 }
 .meeting-day-time b { color: var(--text); font-size: var(--font-small); font-weight: 600; }
 .meeting-day-time small { color: var(--meeting-text); font-size: var(--font-caption); line-height: 1.35; }
-.meeting-day-body { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+/* The card stretches its items to the taller column. A todo's left column is
+   two lines (time + state) while its body often holds only the title row, so
+   center the body to keep the title on the card's vertical midline. */
+.meeting-day-body {
+  display: flex; flex-direction: column; justify-content: center;
+  gap: 4px; flex: 1; min-width: 0;
+}
 .meeting-day-title-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .meeting-day-title-row strong { font-size: var(--font-small); font-weight: 600; overflow-wrap: anywhere; }
 .meeting-kind-badge, .meeting-kind-pill {

@@ -132,3 +132,16 @@ describe("月历事件 chip 宽度预算", () => {
     );
   });
 });
+
+describe("日视图卡片布局", () => {
+  it("正文在时间列撑开的高度内垂直居中", () => {
+    const card = css.match(/\.meeting-day-card\s*\{([^}]*)\}/)?.[1] ?? "";
+    const body = css.match(/\.meeting-day-body\s*\{([^}]*)\}/)?.[1] ?? "";
+    // 卡片按 align-items: stretch 把正文拉到左侧两行时间列的高度；
+    // 正文只有一行标题时默认 flex-start 会贴顶，居中后才与时间列对齐。
+    expect(card).toContain("align-items: stretch");
+    expect(body).toContain("display: flex");
+    expect(body).toContain("flex-direction: column");
+    expect(body).toContain("justify-content: center");
+  });
+});
