@@ -23,6 +23,7 @@ import {
   monthGrid,
   parseChildView,
   parseTags,
+  quadrantRowsForRoot,
   shiftAnchor,
   splitTodos,
   selectWeeklyTodos,
@@ -524,6 +525,72 @@ describe("多层子项树", () => {
     expect(lines).toContain("            (12-09 11:30) 孙项进展");
     expect(lines).toContain("        (12-09 10:00) 子项进展");
     expect(lines).toContain("    (12-09 09:05) 主项今日进展");
+  });
+});
+
+describe("四象限子项路径", () => {
+  // a -> b -> d, a -> c
+  const base = (): TodoItem[] => [
+    item({ id: "a", title: "a" }),
+    item({ id: "b", title: "b", parent_id: "a", sort_order: 0 }),
+    item({ id: "c", title: "c", parent_id: "a", sort_order: 1 }),
+    item({ id: "d", title: "d", parent_id: "b", sort_order: 0 }),
+  ];
+  const rowsFor = (items: TodoItem[], id: string) => {
+    const node = findTodoNode(buildTodoTreeNested(items), id);
+    return node ? quadrantRowsForRoot(node) : [];
+  };
+  const labels = (rows: ReturnType<typeof quadrantRowsForRoot>) =>
+    rows.map((row) => row.path.join("-"));
+
+  it("最深层子项显示完整路径 a-b-d 与 a-c", () => {
+    const rows = rowsFor(base(), "a");
+    expect(labels(rows)).toEqual(["a-b-d", "a-c"]);
+    expect(rows.map((row) => row.item.id)).toEqual(["d", "c"]);
+    expect(rows.every((row) => row.root.id === "a")).toBe(true);
+  });
+
+  it("完成子项省略；某节点子项全部完成时只显示该父项", () => {
+    const dDone = base().map((row) =>
+      row.id === "d" ? { ...row, done: true } : row,
+    );
+    const partial = rowsFor(dDone, "a");
+    expect(labels(partial)).toEqual(["a-b", "a-c"]);
+    expect(partial.map((row) => row.item.id)).toEqual(["b", "c"]);
+
+    const allDone = base().map((row) =>
+      row.id === "b" || row.id === "c" || row.id === "d"
+        ? { ...row, done: true }
+        : row,
+    );
+    const collapsed = rowsFor(allDone, "a");
+    expect(labels(collapsed)).toEqual(["a"]);
+    expect(collapsed[0].item.id).toBe("a");
+  });
+
+  it("已完成分支整棵跳过，顶层自身完成时不显示", () => {
+    const bDone = base().map((row) =>
+      row.id === "b" ? { ...row, done: true } : row,
+    );
+    // d 仍为未完成的手改数据也跟随已完成的父项隐藏。
+    expect(labels(rowsFor(bDone, "a"))).toEqual(["a-c"]);
+
+    const rootDone = base().map((row) =>
+      row.id === "a" ? { ...row, done: true } : row,
+    );
+    expect(rowsFor(rootDone, "a")).toEqual([]);
+  });
+
+  it("无子项顶层与多层中间父项按层级和排序展开", () => {
+    const items = [
+      item({ id: "leaf", title: "单条" }),
+      item({ id: "r", title: "r" }),
+      item({ id: "x", title: "x", parent_id: "r", sort_order: 1 }),
+      item({ id: "y", title: "y", parent_id: "r", sort_order: 0 }),
+      item({ id: "z", title: "z", parent_id: "x", sort_order: 0 }),
+    ];
+    expect(labels(rowsFor(items, "leaf"))).toEqual(["单条"]);
+    expect(labels(rowsFor(items, "r"))).toEqual(["r-y", "r-x-z"]);
   });
 });
 

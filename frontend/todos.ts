@@ -478,14 +478,59 @@ export function descendantStats(node: TodoNode): {
 
 /**
  * Top-level rows with their direct children (one grouping level). Recursive
- * views use `buildTodoTreeNested`; this keeps the shape used by the workbench,
- * quadrants, calendar and archive summary.
+ * views use `buildTodoTreeNested`; this keeps the shape used by the workbench
+ * and the list/archive grouping.
  */
 export function buildTodoTree(items: TodoItem[]): TodoTree[] {
   return buildTodoTreeNested(items).map(({ item, children }) => ({
     parent: item,
     children: children.map((child) => child.item),
   }));
+}
+
+/** One row of the four-quadrant view: a top-level task is still placed in its
+ *  quadrant by its own due date and priority, but the row names the deepest
+ *  open item underneath it. */
+export type TodoQuadrantRow = {
+  /** Top-level item that chose the quadrant. */
+  root: TodoItem;
+  /** Deepest open item this row stands for; opening the row opens it. */
+  item: TodoItem;
+  /** Titles from `root` down to `item`, joined with "-" for display. */
+  path: string[];
+};
+
+/**
+ * Flatten one top-level tree into quadrant rows. A leaf row shows its full
+ * path (`a-b-d`); a branch with open children is replaced by the rows of its
+ * open children, and completed children are left out. When every child of a
+ * node is completed the branch collapses to that parent alone (`a-b`), which
+ * is the "子项全部完成只显示父项" rule at any depth. A completed node hides its
+ * whole subtree, matching the backend's completion cascade: normally the last
+ * child also completes the parent, so the branch disappears; a parent left
+ * open (for example after deleting its last open child) collapses to itself.
+ */
+export function quadrantRowsForRoot(root: TodoNode): TodoQuadrantRow[] {
+  const rows: TodoQuadrantRow[] = [];
+  // Iterative descent: a hand-edited file may be far deeper than the UI limit.
+  const stack: { node: TodoNode; path: string[] }[] = [
+    { node: root, path: [] },
+  ];
+  while (stack.length > 0) {
+    const { node, path } = stack.pop()!;
+    if (node.item.done) continue;
+    const next = [...path, node.item.title];
+    const open = node.children.filter((child) => !child.item.done);
+    if (open.length === 0) {
+      rows.push({ root: root.item, item: node.item, path: next });
+      continue;
+    }
+    // Push in reverse so the first saved sibling is visited first.
+    for (let i = open.length - 1; i >= 0; i--) {
+      stack.push({ node: open[i], path: next });
+    }
+  }
+  return rows;
 }
 
 export function splitTodos(items: TodoItem[]): {

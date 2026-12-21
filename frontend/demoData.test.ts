@@ -7,6 +7,9 @@ import {
   todoStats,
   todayKeyOf,
   buildTodoTree,
+  buildTodoTreeNested,
+  findTodoNode,
+  quadrantRowsForRoot,
   validateDueDate,
   validateDueTime,
   validateTags,
@@ -144,6 +147,31 @@ describe("演示模式：待办与会议演示数据", () => {
     expect(review.load.taskCount).toBeGreaterThan(0);
     expect(review.load.totalMinutes).toBeGreaterThan(0);
     expect(activeRoots.some((item) => isImportantTodo(item))).toBe(true);
+  }, 30000);
+
+  it("四象限演示数据展开到最深子项并省略已完成子项", async () => {
+    const service = await loadService("?demo=1");
+    const items = await service.listTodos();
+    const forest = buildTodoTreeNested(items);
+    const labels = (id: string) => {
+      const node = findTodoNode(forest, id);
+      return node
+        ? quadrantRowsForRoot(node).map((row) => row.path.join("-"))
+        : [];
+    };
+
+    expect(labels("demo-paper")).toEqual([
+      "论文阅读-Pangu-整理三条结论-制作对比表格-核对表格数据",
+      "论文阅读-Attention",
+      "论文阅读-MegaMoe",
+      "论文阅读-KVU",
+    ]);
+    expect(labels("demo-torch")).toEqual([
+      "Torchtitan-deepseek v4.1 HiF8",
+      "Torchtitan-deepseek v4.1 W4a8",
+    ]);
+    expect(labels("demo-profile")).toEqual(["Profile 分析-Deepseek 4P"]);
+    expect(labels("demo-review")).toEqual(["CodeReview-custom_gemm"]);
   }, 30000);
 
   it("我的今天与保存筛选带有可直接查看/匹配的演示内容", async () => {
