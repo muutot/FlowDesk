@@ -115,4 +115,20 @@ describe("月历事件 chip 宽度预算", () => {
       ".meeting-month-cell .meeting-chip-icon { display: none; }",
     );
   });
+
+  it("月历 chip 的圆点垂直居中：图标盒取一行高，不再贴住上边框", () => {
+    const chip =
+      css.match(/\.meeting-month-cell \.meeting-event-chip\s*\{([^}]*)\}/)?.[1] ??
+      "";
+    const icon =
+      css.match(/\.meeting-month-cell \.meeting-chip-icon\s*\{([^}]*)\}/)?.[1] ??
+      "";
+    // flex-start 让两行标题的圆点留在首行；图标盒取一个行高并在盒内居中，
+    // 单行标题下圆点就与文字行中心对齐（宽格子里即 chip 的垂直中线）。
+    expect(chip).toContain("align-items: flex-start");
+    expect(icon).toMatch(/height:\s*1lh/);
+    expect(css).toMatch(
+      /\.meeting-chip-icon \{[^}]*display: inline-flex; align-items: center;/,
+    );
+  });
 });

@@ -5274,6 +5274,13 @@ textarea { font-size: inherit; }
 .meeting-month-cell .meeting-event-chip {
   padding: 1px 4px; gap: 3px; align-items: flex-start;
 }
+/* flex-start pins items to the first title line so a two-line title keeps its
+   dot beside line one. The icon box needs one line of height for its dot to
+   sit at that line's vertical center instead of hugging the top border; on
+   the single-line chips of wide cells that is the chip's center too. */
+.meeting-month-cell .meeting-chip-icon {
+  height: 1lh;
+}
 .meeting-month-cell .meeting-chip-title {
   /* Title is the primary flex item; never squeeze it below three glyphs. */
   flex: 1 1 3em; min-width: 3em;
