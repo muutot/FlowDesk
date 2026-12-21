@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- (todos) 四象限改为显示最深层未完成子项：行标题为从顶层到该子项的“父项-子项”路径（如 `a-b-d`、`a-c`），已完成子项省略，子项全部完成时只显示父项（父项也已完成则整条隐藏）；顶层条目仍按自身截止日期与优先级落位并显示其截止与标签，点击行打开最深子项；schema 与 IPC 不变。 — ([`5b2ad42`](https://github.com/muutot/keymouse_monitor/commit/5b2ad42))
 - (todos) 清单中任意层级的未完成子项现在与顶层条目一样可「加入今天」，加入/移出只写 localStorage，不改截止日期、todos.json、schema 或 IPC；已完成、空白条目不参与。 — ([`287fa00`](https://github.com/muutot/keymouse_monitor/commit/287fa00))
 
 ## [3.6.0]
