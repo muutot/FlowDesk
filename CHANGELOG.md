@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- (meetings) 周期会议新增「会议总结」页签（多行文本域，最多 10000 字符），并将地点、备注、会议总结与关联待办改为按每次日程（`YYYY-MM-DD`）分别保存在会议记录的 `occurrences` 中，各次日程互不共享；主题、开始时间、时长与周期规则仍作用于整个系列。编辑弹窗顶部显示当前编辑的日程，并在周期变化时提示将成为孤立记录的日期与改为一次性会议时会被删除的其他日程；点击日历条目与待办详情里的关联会议都会定位到对应日期并打开该次日程，待办详情按日程列出关联并标记「不在当前周期」的记录。`meetings.json` schema 升至 v3：读取 v1/v2 时把旧系列级内容挂到下一次（含今天）或已结束系列的最后一次日程，原文件不改动、下次写入自动升级；演示模式与测试同步 v3 行为。 — ([`79edb7d`](https://github.com/muutot/keymouse_monitor/commit/79edb7d))
 - (todos) 四象限改为显示最深层未完成子项：行标题为从顶层到该子项的“父项-子项”路径（如 `a-b-d`、`a-c`），已完成子项省略，子项全部完成时只显示父项（父项也已完成则整条隐藏）；顶层条目仍按自身截止日期与优先级落位并显示其截止与标签，点击行打开最深子项；schema 与 IPC 不变。 — ([`5b2ad42`](https://github.com/muutot/keymouse_monitor/commit/5b2ad42))
 - (todos) 清单中任意层级的未完成子项现在与顶层条目一样可「加入今天」，加入/移出只写 localStorage，不改截止日期、todos.json、schema 或 IPC；已完成、空白条目不参与。 — ([`287fa00`](https://github.com/muutot/keymouse_monitor/commit/287fa00))
 
