@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TodoItem } from "./types";
 import todoPageSource from "./TodoPage.tsx?raw";
+import { canJoinMyDay } from "./todos";
 import {
   MY_DAY_FOCUS_MAX,
   MY_DAY_IDS_MAX,
@@ -84,7 +85,7 @@ describe("我的今天本地选择状态", () => {
     expect(parsed?.leftoverIds).toEqual(["x"]);
   });
 
-  it("同日剔除已删除/已完成/子项，保持保存顺序", () => {
+  it("同日剔除已删除/已完成，保留子项与孤儿，保持保存顺序", () => {
     const today = new Date(2026, 11, 31, 9, 0);
     const saved = state({
       selectedIds: ["a", "gone", "done", "child", "orphan"],
@@ -99,11 +100,34 @@ describe("我的今天本地选择状态", () => {
       item("b"),
     ];
     const result = reconcileMyDay(saved, items, today);
-    expect(result.state.selectedIds).toEqual(["a"]);
+    expect(result.state.selectedIds).toEqual(["a", "child", "orphan"]);
     expect(result.state.focusIds).toEqual(["a"]);
     expect(result.state.leftoverIds).toEqual(["b"]);
     expect(result.changed).toBe(true);
     expect(result.rolled).toBe(false);
+  });
+
+  it("任意层级的未完成子项都可加入今天，已完成或空白条目不加入", () => {
+    expect(canJoinMyDay(item("root"))).toBe(true);
+    expect(canJoinMyDay(item("child", { parent_id: "root" }))).toBe(true);
+    expect(canJoinMyDay(item("grand", { parent_id: "child" }))).toBe(true);
+    expect(
+      canJoinMyDay(item("done-child", { parent_id: "root", done: true })),
+    ).toBe(false);
+    expect(canJoinMyDay(item("blank", { title: "   " }))).toBe(false);
+
+    const saved = state({ selectedIds: ["child", "grand"] });
+    const result = reconcileMyDay(
+      saved,
+      [
+        item("root"),
+        item("child", { parent_id: "root" }),
+        item("grand", { parent_id: "child" }),
+      ],
+      now,
+    );
+    expect(result.state.selectedIds).toEqual(["child", "grand"]);
+    expect(result.changed).toBe(false);
   });
 
   it("跨天只把未完成选择放入昨日待整理，不自动选入今天", () => {

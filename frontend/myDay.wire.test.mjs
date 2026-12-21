@@ -99,6 +99,15 @@ describe("我的今天接线", () => {
     expect(css).toContain(".todo-workbench-actions button:disabled {");
   });
 
+  it("清单子项行与父项共用行操作，可直接加入今天", () => {
+    expect(page).toContain("{canJoinMyDay(item) && (");
+    expect(page).toContain("{rowActions(item)}");
+    expect(page).toContain(
+      "listRow(node.item, children, expandedParents.includes(node.item.id))",
+    );
+    expect(page).not.toContain("item.parent_id === null");
+  });
+
   it("新功能不引入计时器、订阅或动画", () => {
     expect(workbench).not.toContain("setInterval");
     expect(workbench).not.toContain("addEventListener");
