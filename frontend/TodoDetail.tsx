@@ -41,7 +41,6 @@ import {
   TODO_TAGS_MAX,
   TODO_TITLE_MAX,
   compareTodoBySavedOrder,
-  descendantStats,
   findTodoNode,
   formatTodoTime,
   leadDraftFor,
@@ -89,7 +88,7 @@ export default function TodoDetail({
   onOpenChild,
 }: {
   item: TodoItem;
-  /** The whole list, so the subs tab can rebuild every nested level. */
+  /** The whole list, so the detail can resolve this item's depth, direct children and any nested add target. */
   items: TodoItem[];
   /** Meetings that this todo can link to; links are stored on the meeting. */
   meetings: MeetingItem[];
@@ -166,9 +165,10 @@ export default function TodoDetail({
   const subInputRef = useRef<HTMLInputElement | null>(null);
   const notesRef = useRef<HTMLTextAreaElement>(null);
 
-  // Nested subtree view of this item. `subtree` is the authoritative source
-  // when the whole list is passed; `children` remains a fallback for callers
-  // that only supply direct children.
+  // Subtree view of this item. `subtree` is the authoritative source when the
+  // whole list is passed; `children` remains a fallback for callers that only
+  // supply direct children. The subs tab lists only `rootChildren`; deeper
+  // levels open through each child's own detail.
   const subtree = useMemo(() => todoSubtree(items, item.id), [items, item.id]);
   const itemDepth = subtree?.depth ?? 1;
   const rootChildren = useMemo<TodoNode[]>(() => {
@@ -207,11 +207,10 @@ export default function TodoDetail({
     return map;
   }, [rootChildren, item.id]);
   const stats = useMemo(() => {
-    if (subtree) return descendantStats(subtree);
     let done = 0;
-    for (const child of children) if (child.done) done++;
-    return { total: children.length, done };
-  }, [subtree, children]);
+    for (const node of rootChildren) if (node.item.done) done += 1;
+    return { total: rootChildren.length, done };
+  }, [rootChildren]);
   // The manual-completion switch belongs to a parent item; keep it visible
   // while the stored setting is on even if the parent currently has no
   // children left (for example after clearing finished sub-items), so turning
@@ -690,16 +689,16 @@ export default function TodoDetail({
     };
   }, [items, item.id]);
 
-  // One row of the nested subs tree plus, when it has children, their own
-  // nested list. Each level keeps its own sibling drag group via data-todo-parent.
+  // One row of the direct-children list. A child that has sub-items of its own
+  // shows their count and opens into its own detail instead of expanding here.
   const renderChildBranch = (
     childNode: TodoNode,
     parentId: string,
     siblingCount: number,
   ) => {
     const child = childNode.item;
-    const nested = orderedNodes(childNode.children, child.id);
-    const childDone = nested.filter((entry) => entry.item.done).length;
+    const childChildren = childNode.children;
+    const childDone = childChildren.filter((entry) => entry.item.done).length;
     const canAddBelow = childNode.depth < TODO_MAX_DEPTH;
     return (
       <div key={child.id} className="todo-detail-branch">
@@ -778,10 +777,10 @@ export default function TodoDetail({
               }}
             >
               <b>{child.title}</b>
-              {childNode.children.length > 0 && (
+              {childChildren.length > 0 && (
                 <small>
                   <span className="todo-child-count">
-                    {childDone}/{nested.length} 子项
+                    {childDone}/{childChildren.length} 子项
                   </span>
                 </small>
               )}
@@ -824,13 +823,6 @@ export default function TodoDetail({
             </button>
           </div>
         </li>
-        {nested.length > 0 && (
-          <ul className="todo-list todo-children">
-            {nested.map((grandchild) =>
-              renderChildBranch(grandchild, child.id, nested.length),
-            )}
-          </ul>
-        )}
       </div>
     );
   };

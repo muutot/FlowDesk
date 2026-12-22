@@ -38,10 +38,12 @@ describe("多层子项：清单页与详情页", () => {
     expect(page).toContain("items={items}");
   });
 
-  it("详情页用整份列表重建子树，并在任意层级添加/排序/删除", () => {
+  it("详情页只列出直接子项，并在任意层级添加/排序/删除", () => {
     expect(detail).toContain("items: TodoItem[];");
     expect(detail).toContain("todoSubtree(items, item.id)");
-    expect(detail).toContain("descendantStats(subtree)");
+    expect(detail).toContain("for (const node of rootChildren)");
+    expect(detail).not.toContain("descendantStats");
+    expect(detail).not.toContain("todo-children");
     expect(detail).toContain("TODO_MAX_DEPTH");
     expect(detail).toContain("TODO_DEPTH_ERROR");
     expect(detail).toContain("const renderChildBranch = (");
@@ -58,7 +60,7 @@ describe("多层子项：清单页与详情页", () => {
     expect(detail).toContain("onClick={() => onDelete(child)}");
   });
 
-  it("嵌套分支与目标提示有独立样式", () => {
+  it("子项行容器与目标提示有独立样式", () => {
     expect(styles).toContain(".todo-detail-branch { display: block; }");
     expect(styles).toContain(".todo-sub-target {");
   });

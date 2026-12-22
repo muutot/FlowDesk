@@ -1,0 +1,94 @@
+import { describe, expect, it } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import TodoDetail from "./TodoDetail";
+import type { TodoItem } from "./types";
+
+const todo = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
+  id,
+  title: id,
+  notes: "",
+  done: false,
+  created_at: "2026-12-10T09:00:00+08:00",
+  done_at: null,
+  due_date: null,
+  due_time: null,
+  repeat_rule: null,
+  duration_minutes: null,
+  reminder_lead_seconds: null,
+  priority: 0,
+  tags: [],
+  parent_id: null,
+  progress: [],
+  ...extra,
+});
+
+function renderSubsTab(item: TodoItem, items: TodoItem[]) {
+  return renderToStaticMarkup(
+    <TodoDetail
+      item={item}
+      items={items}
+      meetings={[]}
+      parent={null}
+      children={items.filter((entry) => entry.parent_id === item.id)}
+      onClose={() => {}}
+      onChanged={async () => {}}
+      onOpenMeeting={() => {}}
+      onOpenParent={() => {}}
+      onOpenChild={() => {}}
+      onDelete={() => {}}
+      onNavigate={() => {}}
+      canNavigatePrev={false}
+      canNavigateNext={false}
+      initialTab="subs"
+    />,
+  );
+}
+
+describe("待办详情「子项」页签只列出直接子项", () => {
+  const root = todo("root", { title: "根任务" });
+  const first = todo("first", {
+    title: "第一层子项甲",
+    parent_id: "root",
+  });
+  const second = todo("second", {
+    title: "第一层子项乙",
+    parent_id: "root",
+    done: true,
+  });
+  const grandchild = todo("grandchild", {
+    title: "第二层子项丙",
+    parent_id: "first",
+  });
+  const greatGrandchild = todo("great-grandchild", {
+    title: "第三层子项丁",
+    parent_id: "grandchild",
+    done: true,
+  });
+  const items = [root, first, second, grandchild, greatGrandchild];
+  const html = renderSubsTab(root, items);
+
+  it("只渲染当前待办的直接子项，不展开更深层级", () => {
+    expect(html).toContain("第一层子项甲");
+    expect(html).toContain("第一层子项乙");
+    expect(html).not.toContain("第二层子项丙");
+    expect(html).not.toContain("第三层子项丁");
+    expect(html).not.toContain("todo-children");
+  });
+
+  it("页签计数与完成进度只统计直接子项", () => {
+    expect(html).toContain('子项<span class="todo-tab-count">2</span>');
+    expect(html).toContain("1/2 完成 · 50%");
+  });
+
+  it("直接子项行仍显示其下一层子项的数量", () => {
+    expect(html).toContain("0/1 子项");
+  });
+
+  it("打开直接子项的详情后只显示它的直接子项", () => {
+    const childHtml = renderSubsTab(first, items);
+    expect(childHtml).toContain("第二层子项丙");
+    expect(childHtml).not.toContain("第三层子项丁");
+    expect(childHtml).toContain('子项<span class="todo-tab-count">1</span>');
+    expect(childHtml).toContain("0/1 完成 · 0%");
+  });
+});
