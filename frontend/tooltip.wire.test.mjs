@@ -151,7 +151,7 @@ describe("统一的自绘悬浮提示", () => {
     expect(tip).toContain('addEventListener("pointerdown", hide, true)');
     expect(tip).toContain('addEventListener("keydown", onKeyDown, true)');
     expect(tip).toContain('event.key === "Escape"');
-    expect(tip).toContain('addEventListener("scroll", hide, true)');
+    expect(tip).toContain('addEventListener("scroll", onScroll, true)');
     // 弹出时把气泡登记为触发元素的读屏描述，隐藏时清理，且不覆盖已有描述。
     expect(tip).toContain('setAttribute("aria-describedby", TIP_ID)');
     expect(tip).toContain('removeAttribute("aria-describedby")');
@@ -174,6 +174,26 @@ describe("统一的自绘悬浮提示", () => {
     expect(tip).toContain("describe(null)");
     expect(tip).toContain('window.addEventListener("blur", hide)');
     expect(tip).toContain('window.addEventListener("resize", hide)');
+  });
+
+  it("悬停、聚焦与禁用控件下的提示状态互不误伤", () => {
+    // 禁用的表单控件不派发鼠标事件（事件落到祖先上），改为按坐标命中它们的盒子。
+    expect(tip).toContain("DISABLED_TIP_SELECTOR");
+    expect(tip).toContain(":disabled");
+    expect(tip).toContain("disabledTipAt(event.clientX, event.clientY)");
+    expect(tip).toContain(
+      'document.addEventListener("mousemove", onMove, true)',
+    );
+    // 只有同来源的提示会被对应的离开事件关闭：移开鼠标不关聚焦/点击提示，
+    // Tab 移走焦点也不关仍悬停着的提示。
+    expect(tip).toContain('if (source === "hover") hide()');
+    expect(tip).toContain('if (source === "focus") hide()');
+    // 聚焦到屏外控件触发的滚动只重新贴靠触发器，不隐藏聚焦提示。
+    expect(tip).toContain("activeAnchor?.isConnected");
+    expect(tip).toContain("activeAnchor.contains(active)");
+    // 回车/空格会激活聚焦控件（可能移除它或打开遮罩），此时收起聚焦提示。
+    expect(tip).toContain('event.key === "Enter"');
+    expect(tip).toContain('event.key === " "');
   });
 
   it("Recharts 趋势图提示卡片与 .fg-tip 共用同一套表面语言", () => {
@@ -209,6 +229,12 @@ describe("统一的自绘悬浮提示", () => {
     // 卡片以 translateX(-50%) 居中：夹取半径 = 半宽 + 12px 视口边距。
     expect(components).toContain(`const tipEdge = ${maxWidth / 2 + 12};`);
     expect(components).toContain("window.innerWidth - tipEdge");
+  });
+
+  it("柱图提示的上下翻转按 .fg-tip 实际高度与顶部视口边距估算", () => {
+    // 8px/10px 内边距 + 1px 边框 + 12px×1.5 文本 + 5px 标题/合计间距。
+    expect(components).toContain("const tipH = 70 + rowCount * 21;");
+    expect(components).toContain("const up = box.top - tipH - 14 >= 0;");
   });
 
   it("待办视图不再用原生 title 属性做悬浮提示", () => {

@@ -1373,8 +1373,11 @@ function FgBarPlot({
     }
     const box = e.currentTarget.getBoundingClientRect();
     const rowCount = col.categories.filter((c) => c.seconds > 0).length;
-    const tipH = 58 + rowCount * 22;
-    const up = box.top - tipH - 8 > 0;
+    // Matches the .fg-tip box: 8px/10px padding + 1px border, 12px text at
+    // line-height 1.5, and the 5px head/total gaps around the rows.
+    const tipH = 70 + rowCount * 21;
+    // 6px gap plus an 8px viewport gutter so the card never clips at the top.
+    const up = box.top - tipH - 14 >= 0;
     // Half of .fg-tip's 300px max-width plus a 12px viewport gutter, so the
     // translateX(-50%) card never pokes out of the viewport.
     const tipEdge = 162;

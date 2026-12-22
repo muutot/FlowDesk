@@ -1,5 +1,5 @@
 // Singleton themed tooltip replacing the browser's native `title` bubble.
-// One delegated listener pair handles every [data-tip] element on the page
+// One delegated listener set handles every [data-tip] element on the page
 // (keyboard heatmap renders 100+ keys, the year heatmap 366 cells), so hover
 // never touches React state. The bubble reuses the .fg-tip surface (same
 // visual language as the dropdown menus); the React-rendered bar-chart tip
@@ -11,12 +11,25 @@
 // intentionally untested in the SSR vitest environment.
 
 const TIP_ID = "fg-tip";
+// Disabled form controls swallow mouse events (the event targets an ancestor
+// instead), so hover on them is resolved by hit-testing these boxes.
+const DISABLED_TIP_SELECTOR =
+  "button[data-tip]:disabled, input[data-tip]:disabled, select[data-tip]:disabled, textarea[data-tip]:disabled, fieldset[data-tip]:disabled";
+
+type TipSource = "hover" | "focus" | "click";
 
 let host: HTMLDivElement | null = null;
 let installed = false;
 // The trigger that currently points aria-describedby at the bubble. Cleared on
 // hide so a stale description never lingers on a blurred control.
 let described: Element | null = null;
+// What opened the visible bubble; hover, focus and click have different hide
+// rules so an unrelated pointer or focus change never dismisses the others.
+let source: TipSource | null = null;
+// The [data-tip] element whose box the visible bubble is attached to.
+let activeAnchor: HTMLElement | null = null;
+// The [data-tip] element currently under the pointer, if any.
+let hovered: HTMLElement | null = null;
 
 const GAP = 8;
 const VIEWPORT_MARGIN = 8;
@@ -38,20 +51,22 @@ function tipTarget(target: EventTarget | null): HTMLElement | null {
 }
 
 /** Link the visible bubble as the trigger's accessible description. */
-function describe(anchor: Element | null): void {
-  if (described === anchor) return;
+function describe(el: Element | null): void {
+  if (described === el) return;
   described?.removeAttribute("aria-describedby");
   described = null;
-  if (anchor && !anchor.hasAttribute("aria-describedby")) {
-    anchor.setAttribute("aria-describedby", TIP_ID);
-    described = anchor;
+  if (el && !el.hasAttribute("aria-describedby")) {
+    el.setAttribute("aria-describedby", TIP_ID);
+    described = el;
   }
 }
 
 function show(
   text: string,
   rect: DOMRect,
-  anchor: Element | null = null,
+  describedAnchor: Element | null = null,
+  nextSource: TipSource = "hover",
+  nextAnchor: HTMLElement | null = null,
 ): void {
   const el = ensureHost();
   // Measure at the origin so a previous right-edge placement never squeezes
@@ -79,11 +94,15 @@ function show(
   el.style.left = `${x}px`;
   el.style.top = `${top}px`;
   el.dataset.visible = "1";
-  describe(anchor);
+  source = nextSource;
+  activeAnchor = nextAnchor;
+  describe(describedAnchor);
 }
 
 function hide(): void {
   if (host) host.dataset.visible = "0";
+  source = null;
+  activeAnchor = null;
   describe(null);
 }
 
@@ -93,27 +112,64 @@ export function showTipFor(target: Element | null): void {
   const text = el?.dataset.tip;
   // Describe the clicked control itself: a help button may only inherit
   // data-tip from its wrapper (the Panel title row).
-  if (el && text && target) show(text, el.getBoundingClientRect(), target);
+  if (el && text && target)
+    show(text, el.getBoundingClientRect(), target, "click", el);
+}
+
+function disabledTipAt(x: number, y: number): HTMLElement | null {
+  for (const el of document.querySelectorAll<HTMLElement>(
+    DISABLED_TIP_SELECTOR,
+  )) {
+    const r = el.getBoundingClientRect();
+    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el;
+  }
+  return null;
+}
+
+function syncHover(el: HTMLElement | null): void {
+  const text = el?.dataset.tip;
+  if (el && text) {
+    hovered = el;
+    show(text, el.getBoundingClientRect(), el, "hover", el);
+    return;
+  }
+  hovered = null;
+  // A focus- or click-opened hint stays while its trigger keeps focus.
+  if (source === "hover") hide();
 }
 
 function onOver(event: MouseEvent): void {
   const el = tipTarget(event.target);
-  const text = el?.dataset.tip;
-  if (text) show(text, el!.getBoundingClientRect(), el);
-  else hide();
+  if (el) {
+    syncHover(el);
+    return;
+  }
+  // The event may have been retargeted off a disabled control; resolve it.
+  syncHover(disabledTipAt(event.clientX, event.clientY));
+}
+
+function onMove(event: MouseEvent): void {
+  // Normal [data-tip] elements are handled by mouseover/mouseout; moving
+  // inside one keeps its event target, so there is nothing to resync here.
+  if (tipTarget(event.target)) return;
+  const el = disabledTipAt(event.clientX, event.clientY);
+  if (el === hovered) return;
+  syncHover(el);
 }
 
 function onOut(event: MouseEvent): void {
-  const el = tipTarget(event.target);
+  const el = hovered ?? tipTarget(event.target);
   if (!el) return;
   const next = event.relatedTarget;
   if (next instanceof Node && el.contains(next)) return;
-  hide();
+  hovered = null;
+  if (source === "hover") hide();
 }
 
 function onFocusIn(event: FocusEvent): void {
   const target = event.target as Element | null;
-  if (!target?.closest?.("[data-tip]")) return;
+  const el = target?.closest?.("[data-tip]") as HTMLElement | null;
+  if (!el || !target) return;
   // Text fields match :focus-visible on pointer focus too; a shortcut hint
   // should not sit over the search box while typing.
   if (target.matches("input, textarea, select, [contenteditable]")) return;
@@ -122,25 +178,58 @@ function onFocusIn(event: FocusEvent): void {
   } catch {
     return;
   }
-  const el = target.closest("[data-tip]") as HTMLElement;
   const text = el.dataset.tip;
-  if (text) show(text, el.getBoundingClientRect(), target);
+  if (text) show(text, el.getBoundingClientRect(), target, "focus", el);
+}
+
+function onFocusOut(): void {
+  // Tab while hovering a trigger must not dismiss the hover bubble.
+  if (source === "focus") hide();
 }
 
 function onKeyDown(event: KeyboardEvent): void {
-  if (event.key === "Escape") hide();
+  if (event.key === "Escape") {
+    hide();
+    return;
+  }
+  // Enter/Space activates the focused control, which may replace or cover it;
+  // a focused node removed from the DOM never fires focusout.
+  if ((event.key === "Enter" || event.key === " ") && source === "focus") {
+    hide();
+  }
+}
+
+function onScroll(): void {
+  // Tabbing to an off-screen control scrolls it into view right after
+  // focusin; keep the focus bubble attached to its trigger instead of hiding.
+  if (source === "focus" && activeAnchor?.isConnected) {
+    const active = document.activeElement;
+    const text = activeAnchor.dataset.tip;
+    if (active && activeAnchor.contains(active) && text) {
+      show(
+        text,
+        activeAnchor.getBoundingClientRect(),
+        active,
+        "focus",
+        activeAnchor,
+      );
+      return;
+    }
+  }
+  hide();
 }
 
 export function installTip(): void {
   if (typeof document === "undefined" || installed) return;
   installed = true;
   document.addEventListener("mouseover", onOver, true);
+  document.addEventListener("mousemove", onMove, true);
   document.addEventListener("mouseout", onOut, true);
   document.addEventListener("focusin", onFocusIn, true);
-  document.addEventListener("focusout", hide, true);
+  document.addEventListener("focusout", onFocusOut, true);
   document.addEventListener("pointerdown", hide, true);
   document.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("blur", hide);
   window.addEventListener("resize", hide);
-  window.addEventListener("scroll", hide, true);
+  window.addEventListener("scroll", onScroll, true);
 }
