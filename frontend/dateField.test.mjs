@@ -220,7 +220,7 @@ describe("清单列表无嵌套 li", () => {
     // 控件上的双击仍归控件；忙碌/编辑中不能切换展开态。
     expect(page).toContain("if (busy) return;");
     expect(page).toContain("editingId !== item.id");
-    expect(page).toContain("title={expandLabel}"); // 提示只放在箭头上，不污染行内按钮
+    expect(page).toContain("data-tip={expandLabel}"); // 提示只放在箭头上，不污染行内按钮
   });
 });
 
@@ -468,8 +468,8 @@ describe("清单页键盘快捷键", () => {
   });
 
   it("A 新增、/ 搜索、J/K 切换、0 清除筛选", () => {
-    expect(page).toContain('title="快捷键：A"');
-    expect(page).toContain('title="快捷键：/"');
+    expect(page).toContain('data-tip="快捷键：A"');
+    expect(page).toContain('data-tip="快捷键：/"');
     expect(page).toContain('e.key === "a" || e.key === "A"');
     expect(page).toContain('e.key === "/"');
     expect(page).toContain('e.key === "j" || e.key === "J"');
@@ -566,7 +566,7 @@ describe("进展支持修改", () => {
 
   it("点击文本内联编辑，回车保存、Esc 取消", () => {
     expect(detail).toContain("editingProgressIndex");
-    expect(detail).toContain('title="点击修改进展"');
+    expect(detail).toContain('data-tip="点击修改进展"');
     expect(detail).toContain('aria-label="保存进展修改"');
     expect(service).toContain("update_todo_progress");
   });

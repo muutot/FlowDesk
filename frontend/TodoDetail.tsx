@@ -724,7 +724,7 @@ export default function TodoDetail({
             type="button"
             className="todo-drag-handle"
             aria-label="拖动子项排序"
-            title="按住拖动排序"
+            data-tip="按住拖动排序"
             data-window-drag-block
             draggable={false}
             disabled={busy || siblingCount < 2}
@@ -775,7 +775,7 @@ export default function TodoDetail({
               className="todo-body"
               role="button"
               tabIndex={0}
-              title="打开子项详情"
+              data-tip="打开子项详情"
               onClick={() => onOpenChild(child)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
@@ -798,7 +798,9 @@ export default function TodoDetail({
             <button
               type="button"
               aria-label="添加子项"
-              title={canAddBelow ? "在这个子项下添加下级子项" : TODO_DEPTH_ERROR}
+              data-tip={
+                canAddBelow ? "在这个子项下添加下级子项" : TODO_DEPTH_ERROR
+              }
               disabled={busy || !canAddBelow}
               onClick={() => {
                 setSubTargetId(child.id);
@@ -811,7 +813,7 @@ export default function TodoDetail({
             <button
               type="button"
               aria-label="编辑子项"
-              title="编辑子项"
+              data-tip="编辑子项"
               disabled={busy}
               onClick={() => {
                 setEditingChildId(child.id);
@@ -848,7 +850,7 @@ export default function TodoDetail({
               type="button"
               className="todo-parent-link"
               onClick={() => onOpenParent(parent)}
-              title={`打开父待办：${parent.title}`}
+              data-tip={`打开父待办：${parent.title}`}
             >
               属于
               <b>{parent.title}</b>
@@ -861,7 +863,7 @@ export default function TodoDetail({
             type="button"
             className="icon-button"
             aria-label="上一个待办"
-            title="上一个待办"
+            data-tip="上一个待办"
             disabled={!canNavigatePrev}
             onClick={() => onNavigate(-1)}
           >
@@ -871,7 +873,7 @@ export default function TodoDetail({
             type="button"
             className="icon-button"
             aria-label="下一个待办"
-            title="下一个待办"
+            data-tip="下一个待办"
             disabled={!canNavigateNext}
             onClick={() => onNavigate(1)}
           >
@@ -964,7 +966,7 @@ export default function TodoDetail({
                 <button
                   type="button"
                   aria-label="填充今日"
-                  title="填充今日"
+                  data-tip="填充今日"
                   onClick={() => setDraft((d) => ({ ...d, due_date: todayKeyOf(new Date()), due_time: d.due_time || "23:59" }))}
                 >
                   <CalendarCheck size={14} />
@@ -972,7 +974,7 @@ export default function TodoDetail({
                 <button
                   type="button"
                   aria-label="清空截止日期"
-                  title="清空截止日期"
+                  data-tip="清空截止日期"
                   onClick={() => setDraft((d) => ({ ...d, due_date: "", due_time: "" }))}
                 >
                   <CalendarX2 size={14} />
@@ -1243,7 +1245,7 @@ export default function TodoDetail({
                       <b
                         role="button"
                         tabIndex={0}
-                        title="点击修改进展"
+                        data-tip="点击修改进展"
                         onClick={() => {
                           setEditingProgressIndex(index);
                           setProgressEditDraft(entry.text);
@@ -1355,7 +1357,7 @@ export default function TodoDetail({
                       type="button"
                       className="meeting-linked-main meeting-linked-jump"
                       disabled={busy}
-                      title={`打开会议：${label}`}
+                      data-tip={`打开会议：${label}`}
                       aria-label={`打开会议：${label}`}
                       onClick={() => onOpenMeeting(meeting, occurrenceDate)}
                     >

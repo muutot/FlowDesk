@@ -106,7 +106,7 @@ describe("会议页签与日历视图接线", () => {
     expect(calendar).not.toContain("meeting-day-meta");
     expect(calendar).not.toContain("未设截止日期");
     expect(calendar).toContain(
-      'title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}',
+      'data-tip={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}',
     );
   });
 

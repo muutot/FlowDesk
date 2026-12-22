@@ -619,7 +619,7 @@ export function MeetingEditor({
                     aria-controls={
                       occurrenceHintOpen ? occurrenceHintId : undefined
                     }
-                    title="修改范围说明"
+                    data-tip="修改范围说明"
                     onClick={() => setOccurrenceHintOpen((open) => !open)}
                   >
                     <Info size={13} aria-hidden="true" />
@@ -871,7 +871,7 @@ export function MeetingEditor({
                           type="button"
                           className="meeting-linked-main meeting-linked-jump"
                           disabled={busy}
-                          title={`打开待办：${todo.title}`}
+                          data-tip={`打开待办：${todo.title}`}
                           aria-label={`打开待办：${todo.title}`}
                           onClick={() => onOpenTodo(todo)}
                         >
@@ -1570,7 +1570,7 @@ export default function TodoMeetings({
         data-meeting-id={entry.meeting.id}
         data-meeting-date={entry.occurrence.date}
         data-meeting-kind={kind}
-        title={`${entry.meeting.title} · ${meetingTimeRange(entry.meeting)} · ${meetingKindLabel(kind)}`}
+        data-tip={`${entry.meeting.title} · ${meetingTimeRange(entry.meeting)} · ${meetingKindLabel(kind)}`}
         aria-label={entryAriaLabel(entry, now)}
         onClick={() => openEdit(entry.meeting, entry.occurrence.date)}
       >
@@ -1601,7 +1601,7 @@ export default function TodoMeetings({
         data-meeting-id={entry.meeting.id}
         data-meeting-date={entry.occurrence.date}
         data-meeting-kind={kind}
-        title={`编辑：${entry.meeting.title}`}
+        data-tip={`编辑：${entry.meeting.title}`}
         aria-label={entryAriaLabel(entry, now)}
         onClick={() => openEdit(entry.meeting, entry.occurrence.date)}
       >
@@ -1672,7 +1672,7 @@ export default function TodoMeetings({
           type="button"
           className="primary-button meeting-add-button"
           disabled={!editable}
-          title={!editable ? "仅桌面端可保存会议" : "增加会议"}
+          data-tip={!editable ? "仅桌面端可保存会议" : "增加会议"}
           onClick={openCreate}
         >
           <Plus size={14} aria-hidden="true" />
@@ -1702,7 +1702,7 @@ export default function TodoMeetings({
             type="button"
             className="icon-button"
             aria-label="上一段"
-            title="上一段"
+            data-tip="上一段"
             onClick={() => {
               setNow(new Date());
               setAnchor(shiftMeetingAnchor(scale, anchor, -1));
@@ -1717,7 +1717,7 @@ export default function TodoMeetings({
             type="button"
             className="icon-button"
             aria-label="下一段"
-            title="下一段"
+            data-tip="下一段"
             onClick={() => {
               setNow(new Date());
               setAnchor(shiftMeetingAnchor(scale, anchor, 1));
@@ -1790,7 +1790,7 @@ export default function TodoMeetings({
                       type="button"
                       className="meeting-week-head"
                       aria-label={`查看 ${day} 的日视图`}
-                      title={`查看 ${day} 的日视图`}
+                      data-tip={`查看 ${day} 的日视图`}
                       onClick={() => jumpToDay(day)}
                     >
                       <span>{meetingWeekdayLabel(day)}</span>

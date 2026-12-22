@@ -11,6 +11,10 @@ import {
   todayKeyOf,
 } from "./todos";
 
+const MY_DAY_HINT =
+  "这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。用「上移/下移」调整执行顺序。";
+const DUE_HINT = "截止日期算到当天结束；填了截止时间的条目过了那一刻即算逾期。";
+
 type WorkbenchProps = {
   items: TodoItem[];
   /** Finished-today count from the backend summary; archived rows are not
@@ -139,7 +143,7 @@ export default function TodoWorkbench({
               type="button"
               aria-pressed={selectedIds.includes(parent.id)}
               aria-label={`${selectedIds.includes(parent.id) ? "移出今天" : "加入今天"}：${parent.title}`}
-              title="只改本地今天选择，不改截止日期"
+              data-tip="只改本地今天选择，不改截止日期"
               disabled={busy || !canJoinMyDay(parent)}
               onClick={() => onToggleJoin?.(parent.id)}
             >
@@ -148,7 +152,7 @@ export default function TodoWorkbench({
             <button
               type="button"
               aria-label={`标记为已完成：${parent.title}`}
-              title="完成会保留截止记录；重复任务按现有规则生成下一实例"
+              data-tip="完成会保留截止记录；重复任务按现有规则生成下一实例"
               disabled={busy}
               onClick={() => onComplete?.(parent.id)}
             >
@@ -196,7 +200,7 @@ export default function TodoWorkbench({
             <button
               type="button"
               aria-label={`上移：${item.title}`}
-              title="在今天的清单中上移"
+              data-tip="在今天的清单中上移"
               disabled={index === 0}
               onClick={() => onReorder?.(item.id, index - 1)}
             >
@@ -205,7 +209,7 @@ export default function TodoWorkbench({
             <button
               type="button"
               aria-label={`下移：${item.title}`}
-              title="在今天的清单中下移"
+              data-tip="在今天的清单中下移"
               disabled={index >= total - 1}
               onClick={() => onReorder?.(item.id, index + 1)}
             >
@@ -215,7 +219,7 @@ export default function TodoWorkbench({
               type="button"
               aria-pressed={focusIds.includes(item.id)}
               aria-label={`${focusIds.includes(item.id) ? "取消今日重点" : "设为今日重点"}：${item.title}`}
-              title="最多选三项重点"
+              data-tip="最多选三项重点"
               onClick={() => onToggleFocus?.(item.id)}
             >
               重点
@@ -223,7 +227,7 @@ export default function TodoWorkbench({
             <button
               type="button"
               aria-label={`移出今天：${item.title}`}
-              title="只移除当天选择，不改截止日期"
+              data-tip="只移除当天选择，不改截止日期"
               onClick={() => onToggleSelect?.(item.id)}
             >
               移出
@@ -234,7 +238,7 @@ export default function TodoWorkbench({
             <button
               type="button"
               aria-label={`加入今天：${item.title}`}
-              title="加入今天，不改截止日期"
+              data-tip="加入今天，不改截止日期"
               onClick={() => onPromote?.(item.id)}
             >
               加入今天
@@ -289,6 +293,7 @@ export default function TodoWorkbench({
         <Panel
           title="我的今天"
           eyebrow="MY TODAY"
+          hint={MY_DAY_HINT}
           action={
             <span className="panel-tag" aria-label={selectedLabel}>
               {selectedItems.length} 条 · 预估 {selectedMinutes} 分钟
@@ -309,10 +314,6 @@ export default function TodoWorkbench({
               系统日期早于上次选择日期，已保留原选择；请检查日期设置。
             </Note>
           )}
-          <Note>
-            这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。用「上移
-            / 下移」调整执行顺序。
-          </Note>
         </Panel>
         {leftoverItems.length > 0 && (
           <Panel
@@ -336,6 +337,7 @@ export default function TodoWorkbench({
         <Panel
           title="今天与逾期"
           eyebrow="DUE & OVERDUE"
+          hint={DUE_HINT}
           action={<span className="panel-tag">{dueToday.length} 条</span>}
         >
           {dueToday.length === 0 ? (
@@ -345,9 +347,6 @@ export default function TodoWorkbench({
               {dueToday.map((entry) => row(entry, true))}
             </ul>
           )}
-          <Note>
-            截止日期算到当天结束；填了截止时间的条目过了那一刻即算逾期。
-          </Note>
         </Panel>
       </div>
 

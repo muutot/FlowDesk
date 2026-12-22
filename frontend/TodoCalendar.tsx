@@ -71,7 +71,7 @@ export function TodoCalendarChip({
         data-todo-id={item.id}
         data-todo-my-day={myDay ? "true" : undefined}
         data-todo-focus={focus ? "true" : undefined}
-        title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
+        data-tip={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
         aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${focus ? "，今日重点" : ""}`}
         draggable={!item.parent_id}
         onDragStart={(e) => {
@@ -157,7 +157,7 @@ export function TodoCalendarDayCard({
         data-todo-id={item.id}
         data-todo-my-day={myDay ? "true" : undefined}
         data-todo-focus={focus ? "true" : undefined}
-        title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
+        data-tip={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
         aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${focus ? "，今日重点" : ""}`}
         onClick={() => onOpen(item)}
       >
@@ -470,7 +470,7 @@ export default function TodoCalendar({
                       type="button"
                       className="meeting-week-head"
                       aria-label={`查看 ${day} 的待办`}
-                      title={`查看 ${day} 的待办`}
+                      data-tip={`查看 ${day} 的待办`}
                       onClick={() => {
                         setAnchor(day);
                         setScale("day");

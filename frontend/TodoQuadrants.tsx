@@ -76,7 +76,7 @@ export default function TodoQuadrants({
                   className="todo-body"
                   role="button"
                   tabIndex={0}
-                  title={label}
+                  data-tip={label}
                   onClick={() => onOpen(item)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {

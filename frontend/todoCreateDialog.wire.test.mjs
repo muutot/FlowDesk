@@ -28,7 +28,7 @@ describe("清单页新增弹窗", () => {
     const start = page.lastIndexOf("<button", open);
     const button = page.slice(start, page.indexOf("</button>", open));
     expect(button).toContain('aria-label="新增待办"');
-    expect(button).toContain('title="快捷键：A"');
+    expect(button).toContain('data-tip="快捷键：A"');
     expect(button).toContain("onClick={openCreate}");
     expect(button).not.toContain("disabled");
     // Match the visible label node, not the aria-label containing 新增待办.

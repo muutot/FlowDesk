@@ -37,7 +37,7 @@ const item = (
 type RowProps = {
   children?: ReactNode;
   role?: string;
-  title?: string;
+  "data-tip"?: string;
   onClick?: () => void;
   onKeyDown?: (e: { key: string; preventDefault: () => void }) => void;
 };
@@ -110,7 +110,7 @@ describe("四象限视图", () => {
     expect(doFirst).toContain(">项目-杂项</b>");
     expect(doFirst).not.toContain(">项目-阶段</b>");
     expect(doFirst).not.toContain(">收尾</b>");
-    expect(doFirst).toContain('title="项目-阶段-收尾"');
+    expect(doFirst).toContain('data-tip="项目-阶段-收尾"');
     expect(doFirst).not.toContain("已完成子项");
     expect(doFirst).toContain('panel-tag">2 条');
   });
@@ -141,7 +141,7 @@ describe("四象限视图", () => {
     const rows = rowButtons(
       TodoQuadrants({ items, onOpen: (item) => opened.push(item.id) }),
     );
-    expect(rows.map((row) => row.props.title)).toEqual([
+    expect(rows.map((row) => row.props["data-tip"])).toEqual([
       "项目-阶段-收尾",
       "项目-杂项",
       "计划",

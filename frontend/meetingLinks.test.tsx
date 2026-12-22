@@ -71,7 +71,7 @@ describe("待办详情「关联会议」跳转入口", () => {
     const label = "冲刺复盘（2026-12-10）";
 
     expect(html).toContain('class="meeting-linked-main meeting-linked-jump"');
-    expect(html).toContain(`title="打开会议：${label}"`);
+    expect(html).toContain(`data-tip="打开会议：${label}"`);
     expect(html).toContain(`aria-label="打开会议：${label}"`);
     expect(html).toContain("meeting-link-jump-icon");
     expect(html).toContain(`aria-label="取消关联会议：${label}"`);

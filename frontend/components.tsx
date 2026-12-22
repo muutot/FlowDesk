@@ -63,6 +63,7 @@ import {
 import type { AppInsight, SessionBucket } from "./lib";
 import { AppIcon } from "./AppIcon";
 import { useEscapeDismiss } from "./escapeLayer";
+import { showTipFor } from "./tip";
 /**
  * Theme-native dropdown. The native <select> popup is drawn by the OS and
  * ignores the app theme entirely; this keeps every visual layer in-app.
@@ -277,12 +278,15 @@ export function DropdownSelect<T extends string | number>({
 export function Panel({
   title,
   eyebrow,
+  hint,
   action,
   children,
   className = "",
 }: {
   title: string;
   eyebrow?: string;
+  /** Optional explanation shown in the shared .fg-tip hover popup. */
+  hint?: string;
   action?: ReactNode;
   children: ReactNode;
   className?: string;
@@ -292,7 +296,19 @@ export function Panel({
       <div className="panel-heading">
         <div>
           {eyebrow && <span className="eyebrow">{eyebrow}</span>}
-          <h2>{title}</h2>
+          <div className="panel-title-row" data-tip={hint || undefined}>
+            <h2>{title}</h2>
+            {hint && (
+              <button
+                type="button"
+                className="panel-hint"
+                aria-label={`${title}说明`}
+                onClick={(event) => showTipFor(event.currentTarget)}
+              >
+                <Info size={13} aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
         {action}
       </div>
@@ -390,11 +406,10 @@ export function Metrics({ report }: { report: Report }) {
                 type="button"
                 className="metric-help"
                 aria-label={`${m.label}说明`}
+                data-tip={m.foot}
+                onClick={(event) => showTipFor(event.currentTarget)}
               >
-                <Info size={12} />
-                <span className="metric-help-tip" role="tooltip">
-                  {m.foot}
-                </span>
+                <Info size={12} aria-hidden="true" />
               </button>
             </span>
             <span className="metric-icon">
@@ -411,6 +426,28 @@ export function Metrics({ report }: { report: Report }) {
     </div>
   );
 }
+// Recharts' default tooltip card is styled inline, so it mirrors the shared
+// .fg-tip surface (see styles.css): the wrapperClassName adds the class-only
+// properties (radius, shadow, typography, wrapping) and these inline values
+// replace Recharts' own theme defaults for everything else.
+const chartTooltipContentStyle: CSSProperties = {
+  background: "var(--tooltip)",
+  border: "1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha))",
+  padding: "8px 10px",
+  margin: 0,
+  whiteSpace: "normal",
+  maxWidth: 300,
+};
+const chartTooltipLabelStyle: CSSProperties = {
+  margin: 0,
+  marginBottom: 5,
+  color: "var(--text)",
+  fontWeight: 500,
+};
+const chartTooltipItemStyle: CSSProperties = {
+  paddingTop: 2,
+  paddingBottom: 2,
+};
 function TrendChartImpl({
   report,
   daily = false,
@@ -468,12 +505,10 @@ function TrendChartImpl({
                 tickFormatter={(n) => (n >= 1000 ? n / 1000 + "k" : n)}
               />
               <Tooltip
-                contentStyle={{
-                  background: "var(--tooltip)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 14,
-                  color: "var(--text)",
-                }}
+                wrapperClassName="fg-tip-card"
+                contentStyle={chartTooltipContentStyle}
+                labelStyle={chartTooltipLabelStyle}
+                itemStyle={chartTooltipItemStyle}
               />
               <Line
                 name="本时段"
@@ -526,12 +561,10 @@ function TrendChartImpl({
                 tickFormatter={(n) => (n >= 1000 ? n / 1000 + "k" : n)}
               />
               <Tooltip
-                contentStyle={{
-                  background: "var(--tooltip)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 14,
-                  color: "var(--text)",
-                }}
+                wrapperClassName="fg-tip-card"
+                contentStyle={chartTooltipContentStyle}
+                labelStyle={chartTooltipLabelStyle}
+                itemStyle={chartTooltipItemStyle}
               />
               <Area
                 name="键盘输入"
@@ -1342,9 +1375,15 @@ function FgBarPlot({
     const rowCount = col.categories.filter((c) => c.seconds > 0).length;
     const tipH = 58 + rowCount * 22;
     const up = box.top - tipH - 8 > 0;
+    // Half of .fg-tip's 300px max-width plus a 12px viewport gutter, so the
+    // translateX(-50%) card never pokes out of the viewport.
+    const tipEdge = 162;
     setHover({
       key,
-      x: Math.min(Math.max(box.left + box.width / 2, 132), window.innerWidth - 132),
+      x: Math.min(
+        Math.max(box.left + box.width / 2, tipEdge),
+        window.innerWidth - tipEdge,
+      ),
       y: up ? box.top - tipH - 6 : box.bottom + 6,
     });
   };

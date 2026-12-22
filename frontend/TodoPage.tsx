@@ -714,7 +714,7 @@ export default function TodoPage({
           aria-label={
             inMyDay ? `移出今天：${item.title}` : `加入今天：${item.title}`
           }
-          title={
+          data-tip={
             inMyDay
               ? "已加入今天，点击移出；不改截止日期"
               : "只加入今天，不改截止日期"
@@ -804,7 +804,7 @@ export default function TodoPage({
             type="button"
             className="todo-expand"
             aria-label={expandLabel}
-            title={expandLabel}
+            data-tip={expandLabel}
             aria-expanded={expanded}
             disabled={busy}
             onClick={() => toggleParent(item.id)}
@@ -1299,7 +1299,7 @@ export default function TodoPage({
                 type="button"
                 className="secondary-button todo-review-open"
                 aria-label="开始周回顾"
-                title="快捷键：R"
+                data-tip="快捷键：R"
                 onClick={() => setDialog({ kind: "review" })}
               >
                 <ClipboardCheck size={13} aria-hidden="true" />
@@ -1343,7 +1343,7 @@ export default function TodoPage({
                 <input
                   ref={searchRef}
                   aria-label="搜索待办"
-                  title="快捷键：/"
+                  data-tip="快捷键：/"
                   placeholder="搜索标题 / 备注 / 标签"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
@@ -1362,7 +1362,7 @@ export default function TodoPage({
                 type="button"
                 className="icon-button"
                 aria-label="编辑当前筛选"
-                title="编辑当前筛选"
+                data-tip="编辑当前筛选"
                 onClick={() => openFilterEditor(activeFilter)}
               >
                 <Pencil size={13} />
@@ -1371,7 +1371,7 @@ export default function TodoPage({
                 type="button"
                 className="icon-button"
                 aria-label="清除当前筛选"
-                title="清除当前筛选"
+                data-tip="清除当前筛选"
                 onClick={() => selectFilterView({ type: "all" })}
               >
                 <X size={13} />
@@ -1422,7 +1422,7 @@ export default function TodoPage({
                 type="button"
                 className="primary-button todo-create-open"
                 aria-label="新增待办"
-                title="快捷键：A"
+                data-tip="快捷键：A"
                 onClick={openCreate}
               >
                 <Plus size={14} aria-hidden="true" />
@@ -1522,7 +1522,8 @@ export default function TodoPage({
                   {reviewData.load.byDay.map((day) => (
                     <span
                       key={day.date}
-                      title={`${day.date} · ${day.minutes} 分钟`}
+                      aria-label={`${day.date} · ${day.minutes} 分钟`}
+                      data-tip={`${day.date} · ${day.minutes} 分钟`}
                     >
                       <i>{day.date.slice(5)}</i>
                       <b

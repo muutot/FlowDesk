@@ -208,29 +208,16 @@ main { max-width:1560px; margin:auto; padding: 25px 32px 28px; }
 .metric::before, .panel::before { content:none; }
 .metric { border-radius: var(--radius-lg); padding:17px 18px 15px; }
 .metric-top { position:relative; display:flex; align-items:center; justify-content:space-between; color:var(--muted); font-size: var(--font-caption); }
-/* Metric card: label + hover help tooltip (restores the WIP lost in the prettier rollback). */
-.metric { overflow: visible; }
+/* Metric card: label + info button; its explanation opens in the shared
+   .fg-tip hover popup (hover the button or focus it with the keyboard). */
 .metric-label { display:inline-flex; align-items:center; gap:5px; min-width:0; }
 .metric-help {
-  position: relative;
   display: inline-grid; place-items: center; flex: 0 0 auto;
   width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%;
   color: var(--faint); background: transparent; cursor: help;
   transition: color .18s ease, background .18s ease;
 }
-.metric-help:hover, .metric-help:focus-visible { color: var(--text); background: rgb(var(--glass-rgb) / var(--glass-fill-icon)); outline: none; }
-.metric-help-tip {
-  position: absolute; left: 50%; bottom: calc(100% + 8px); z-index: 30;
-  width: max-content; max-width: 220px; padding: 6px 9px;
-  border: 1px solid var(--border); border-radius: var(--radius-xs);
-  color: var(--text); background: var(--tooltip); box-shadow: var(--glass-shadow);
-  font-size: var(--font-caption); font-weight: 400; line-height: 1.45; letter-spacing: 0;
-  white-space: normal; text-align: left;
-  opacity: 0; visibility: hidden; transform: translate(-50%, 4px);
-  transition: opacity .16s ease, transform .16s ease, visibility .16s;
-  pointer-events: none;
-}
-.metric-help:hover .metric-help-tip, .metric-help:focus-visible .metric-help-tip { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+.metric-help:hover, .metric-help:focus-visible { color: var(--text); background: rgb(var(--glass-rgb) / var(--glass-fill-icon)); }
 .metric-icon { display:grid; place-items:center; width:29px; height:29px; border-radius: var(--radius-sm); color:var(--gold-text); background:rgba(255,255,255,.09); box-shadow: none; }
 .metric.blue .metric-icon { color:var(--blue-text); } .metric.mint .metric-icon { color:var(--mint-text); } .metric.silver .metric-icon { color:#c9d8d8; }
 .metric-number { position:relative; margin-top:15px; font-size:34px; font-weight:500; letter-spacing:-.075em; line-height:1; }
@@ -1259,19 +1246,31 @@ main > .page-heading { margin-bottom: 14px; }
 }
 .fg-bar-col:hover .fg-bar { filter: brightness(1.08) saturate(1.05); }
 .fg-bar.blank { background: rgb(var(--glass-rgb) / .10); }
-/* 柱图悬浮提示卡片：portal 到 body，与下拉菜单同一套表面语言 */
+/* 悬浮提示卡片：所有 data-tip 元素、指标说明、面板标题说明和柱图共用这一份
+   表面语言；单例提示由 tip.ts 挂到 body 上并按内容测量定位。 */
 .fg-tip[data-visible="0"] { opacity: 0; visibility: hidden; }
 .fg-tip {
   position: fixed; z-index: 1000; transform: translateX(-50%);
-  min-width: 132px; max-width: 240px; padding: 8px 10px;
+  min-width: 132px; max-width: 300px; padding: 8px 10px;
   border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
   border-radius: var(--radius-md);
   background: var(--tooltip);
   box-shadow: 0 14px 34px rgba(0, 0, 0, .28);
   pointer-events: none;
   color: var(--muted); font-size: var(--font-caption);
+  line-height: 1.5; white-space: normal; overflow-wrap: anywhere;
 }
 :root[data-theme="light"] .fg-tip {
+  box-shadow: 0 14px 34px rgba(35, 72, 66, .16);
+}
+/* Recharts 的默认提示卡片由行内样式驱动，组件里只补表面专属的类属性。 */
+.fg-tip-card {
+  border-radius: var(--radius-md);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .28);
+  color: var(--muted); font-size: var(--font-caption);
+  line-height: 1.5; overflow-wrap: anywhere;
+}
+:root[data-theme="light"] .fg-tip-card {
   box-shadow: 0 14px 34px rgba(35, 72, 66, .16);
 }
 .fg-tip-head { margin-bottom: 5px; color: var(--text); font-weight: 500; }
@@ -1281,7 +1280,7 @@ main > .page-heading { margin-bottom: 14px; }
 .fg-tip-row b, .fg-tip-total b { font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; }
 .fg-tip-total {
   display: flex; justify-content: space-between; gap: 12px; margin-top: 5px; padding-top: 5px;
-  border-top: 1px solid rgb(var(--glass-rgb) / .18); color: var(--faint);
+  border-top: 1px solid rgb(var(--glass-rgb) / .18); color: var(--muted);
 }
 .fg-bar > i { display: block; width: 100%; flex-shrink: 0; }
 .fg-bar > i:not(:last-child) { box-shadow: inset 0 1px 0 rgb(var(--glass-rgb) / .35); }
@@ -6053,3 +6052,17 @@ main:has(> .calendar-fill) {
 .todo-legend-done { --meeting-color: var(--muted); --meeting-text: var(--muted); }
 .todo-legend-myday { --meeting-color: var(--accent-lavender); --meeting-text: var(--accent-lavender-text); }
 .todo-legend-focus { --meeting-color: var(--gold); --meeting-text: var(--gold-text); }
+
+/* Panel title hint: an always-on note collapses into a small info button next
+   to the title; the explanation opens in the shared .fg-tip hover popup when
+   the title row is hovered or the button is focused. */
+.panel-title-row { display: flex; align-items: center; gap: 5px; margin-top: 6px; min-width: 0; }
+.panel-title-row h2 { margin-top: 0; }
+.panel-hint {
+  display: inline-grid; place-items: center; flex: 0 0 auto;
+  width: 20px; height: 20px; min-height: 20px; padding: 0;
+  border: 0; border-radius: 50%;
+  color: var(--faint); background: transparent; cursor: help;
+  transition: color .16s ease, background .16s ease;
+}
+.panel-hint:hover, .panel-hint:focus-visible { color: var(--text); background: rgb(var(--glass-rgb) / var(--glass-fill-icon)); }

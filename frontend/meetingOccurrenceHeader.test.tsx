@@ -53,7 +53,7 @@ describe("周期会议编辑弹窗的日程上下文", () => {
     expect(html).toContain("09:30–09:45");
     expect(html).toContain('class="meeting-occurrence-help"');
     expect(html).toContain('aria-label="修改范围说明"');
-    expect(html).toContain('title="修改范围说明"');
+    expect(html).toContain('data-tip="修改范围说明"');
     expect(html).toContain('aria-expanded="false"');
     // 日程标签位于标题栏、类型标签之前，而不是表单上方单独占一行。
     const headAt = html.indexOf("todo-detail-head");
