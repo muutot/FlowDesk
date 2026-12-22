@@ -13,7 +13,9 @@ describe("周回顾接线", () => {
     expect(page).toContain("weeklyReview(items, new Date())");
     expect(page).toContain('aria-label="周回顾"');
     expect(page).toContain("recordReviewDecision");
-    expect(page).toContain("开始五步周回顾");
+    expect(page).not.toContain("开始五步周回顾");
+    expect(page).not.toContain("todo-workbench-review");
+    expect(page).toContain("todo-review-open");
     expect(css).toContain(".todo-review-dialog {");
     expect(css).toContain(".todo-review-load {");
   });

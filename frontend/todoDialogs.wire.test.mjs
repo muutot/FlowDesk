@@ -29,7 +29,7 @@ describe("待办全局弹窗不依赖当前分组", () => {
     expect(page.match(/<TodoModal/g) ?? []).toHaveLength(3);
   });
 
-  it("工作台和清单都通过同一动作打开周回顾", () => {
+  it("清单通过同一动作打开周回顾", () => {
     expect(page).toContain("type TodoDialog =");
     expect(page).toContain('| { kind: "create" }');
     expect(page).toContain('| { kind: "review" }');
@@ -39,7 +39,8 @@ describe("待办全局弹窗不依赖当前分组", () => {
     expect(
       page.match(/onClick=\{\(\) => setDialog\(\{ kind: "review" \}\)\}/g) ??
         [],
-    ).toHaveLength(2);
+    ).toHaveLength(1);
+    expect(page).not.toContain("todo-workbench-review");
   });
 
   it("有子项删除先请求确认，确认后再删除整棵子树", () => {

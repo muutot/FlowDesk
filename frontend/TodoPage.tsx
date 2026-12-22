@@ -1087,53 +1087,41 @@ export default function TodoPage() {
           <p>正在读取待办与会议…</p>
         </div>
       ) : tab === "workbench" ? (
-        <>
-          <TodoWorkbench
-            items={items}
-            onOpen={(item) => openDetail(item.id)}
-            busy={busy}
-            selectedIds={myDayView.state.selectedIds}
-            onToggleJoin={(id) =>
-              storeMyDay(toggleMyDaySelection(myDayView.state, id))
-            }
-            onComplete={(id) => {
-              const item = byId.get(id);
-              if (item) toggle(item);
-            }}
-            selectedItems={myDayItems.selected}
-            leftoverItems={myDayItems.leftovers}
-            focusIds={myDayView.state.focusIds}
-            leftoverFrom={myDayView.state.leftoverFrom}
-            clockBack={myDayView.clockBack}
-            onToggleSelect={(id) =>
-              storeMyDay(toggleMyDaySelection(myDayView.state, id))
-            }
-            onToggleFocus={(id) =>
-              storeMyDay(toggleMyDayFocus(myDayView.state, id))
-            }
-            onReorder={(id, targetIndex) =>
-              storeMyDay(
-                reorderMyDaySelection(myDayView.state, targetIndex, id),
-              )
-            }
-            onPromote={(id) =>
-              storeMyDay(promoteMyDayLeftover(myDayView.state, id))
-            }
-            onDismiss={(id) =>
-              storeMyDay(dismissMyDayLeftover(myDayView.state, id))
-            }
-          />
-          <button
-            type="button"
-            className="primary-button todo-workbench-review"
-            aria-label="开始周回顾"
-            title="快捷键：R"
-            onClick={() => setDialog({ kind: "review" })}
-          >
-            <ClipboardCheck size={14} aria-hidden="true" />
-            开始五步周回顾
-          </button>
-        </>
+        <TodoWorkbench
+          items={items}
+          onOpen={(item) => openDetail(item.id)}
+          busy={busy}
+          selectedIds={myDayView.state.selectedIds}
+          onToggleJoin={(id) =>
+            storeMyDay(toggleMyDaySelection(myDayView.state, id))
+          }
+          onComplete={(id) => {
+            const item = byId.get(id);
+            if (item) toggle(item);
+          }}
+          selectedItems={myDayItems.selected}
+          leftoverItems={myDayItems.leftovers}
+          focusIds={myDayView.state.focusIds}
+          leftoverFrom={myDayView.state.leftoverFrom}
+          clockBack={myDayView.clockBack}
+          onToggleSelect={(id) =>
+            storeMyDay(toggleMyDaySelection(myDayView.state, id))
+          }
+          onToggleFocus={(id) =>
+            storeMyDay(toggleMyDayFocus(myDayView.state, id))
+          }
+          onReorder={(id, targetIndex) =>
+            storeMyDay(
+              reorderMyDaySelection(myDayView.state, targetIndex, id),
+            )
+          }
+          onPromote={(id) =>
+            storeMyDay(promoteMyDayLeftover(myDayView.state, id))
+          }
+          onDismiss={(id) =>
+            storeMyDay(dismissMyDayLeftover(myDayView.state, id))
+          }
+        />
       ) : tab === "calendar" ? (
         <TodoCalendar
           items={items}

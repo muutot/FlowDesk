@@ -4420,7 +4420,6 @@ textarea { font-size: inherit; }
 .todo-create-dialog .todo-create-buttons button { min-height: 34px; padding: 0 13px; font-size: var(--font-caption); }
 .todo-filter-edit { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
 .todo-review-open { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
-.todo-workbench-review { margin: 4px 0 12px; }
 .todo-review-dialog {
   width: min(720px, 100%);
   max-height: calc(100vh - 48px);

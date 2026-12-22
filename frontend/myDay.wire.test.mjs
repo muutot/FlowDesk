@@ -57,8 +57,8 @@ describe("我的今天接线", () => {
     expect(page).toContain(
       "reorderMyDaySelection(myDayView.state, targetIndex, id)",
     );
-    expect(page).toContain(
-      "storeMyDay(\n                reorderMyDaySelection(myDayView.state, targetIndex, id),\n              )",
+    expect(page).toMatch(
+      /storeMyDay\(\s*reorderMyDaySelection\(myDayView\.state, targetIndex, id\),\s*\)/,
     );
     expect(css).toContain(".todo-my-day-actions button:disabled {");
     expect(workbench).not.toContain("sort_order");
