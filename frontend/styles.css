@@ -5081,6 +5081,12 @@ textarea { font-size: inherit; }
 .todo-list-tab .todo-list { gap: 3px; }
 .todo-list-tab .todo-row { min-height: 34px; padding: 3px 9px; }
 .todo-list-tab .todo-section-head { margin: 8px 0 4px; padding-top: 7px; }
+.todo-smart-views-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.todo-list-tab .todo-archive-completed {
+  display: inline-flex; align-items: center; gap: 4px;
+  min-height: 26px; height: 26px; padding: 0 9px;
+  font-size: var(--font-caption);
+}
 
 /* Archive tab: finished rows, newest finish first; compact like the list tab. */
 .todo-archive-tab .todo-list-toolbar { margin-bottom: 10px; }

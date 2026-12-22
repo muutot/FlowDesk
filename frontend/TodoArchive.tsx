@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import {
+  ArchiveRestore,
   Check,
   LoaderCircle,
   PanelRightOpen,
@@ -11,24 +12,26 @@ import { Empty, Panel } from "./components";
 import { buildTodoTree, formatTodoTime } from "./todos";
 
 type TodoArchiveProps = {
-  /** Finished items, loaded only when this view is opened. */
+  /** Explicitly archived items, loaded only when this view is opened. */
   items: TodoItem[];
   loading: boolean;
   busy: boolean;
-  /** Open items, used to name the parent of a finished child. */
+  /** Open items, used to name the parent of an archived child. */
   activeItems: TodoItem[];
-  /** Total finished rows from the summary; may be known before items arrive. */
+  /** Total archived rows from the summary; may be known before items arrive. */
   totalCount: number;
   onOpen: (item: TodoItem) => void;
   onRestore: (item: TodoItem) => void;
+  onUnarchive: (item: TodoItem) => void;
   onDelete: (item: TodoItem) => void;
   onClear: () => void;
 };
 
 /**
- * Dedicated archive entry for finished todos. Normal views never load or show
- * these rows; opening this tab fetches them on demand so they can be searched,
- * restored, deleted or cleared (with the same snapshot as import).
+ * Dedicated archive entry for explicitly archived todos. Normal views never
+ * load or show these rows; opening this tab fetches them on demand so they can
+ * be searched, restored, moved back to completed, deleted or cleared (with the
+ * same snapshot as import).
  */
 export default function TodoArchive({
   items,
@@ -38,6 +41,7 @@ export default function TodoArchive({
   totalCount,
   onOpen,
   onRestore,
+  onUnarchive,
   onDelete,
   onClear,
 }: TodoArchiveProps) {
@@ -77,10 +81,10 @@ export default function TodoArchive({
       className="todo-archive-tab"
       title="归档"
       eyebrow="ARCHIVE"
-      hint="已完成待办只在打开归档时读取，不会进入日常清单；恢复会把它移回清单，清空会先在本机保存快照。"
+      hint="归档待办只在打开归档时读取，不会进入日常清单；移回已完成会放回「已完成」，恢复会重新回到待办清单，清空会先在本机保存快照。"
       action={
         <div className="ranking-tools">
-          <span className="panel-tag">{totalCount} 项已完成</span>
+          <span className="panel-tag">{totalCount} 项已归档</span>
           <button
             type="button"
             className="secondary-button todo-archive-clear"
@@ -88,7 +92,7 @@ export default function TodoArchive({
             onClick={onClear}
           >
             <Trash2 size={13} aria-hidden="true" />
-            清空已完成
+            清空归档
           </button>
         </div>
       }
@@ -113,7 +117,7 @@ export default function TodoArchive({
       ) : items.length === 0 ? (
         <Empty
           text="归档是空的"
-          detail="完成待办后，它们会收进这里；日常清单不显示，也不会在平时加载。"
+          detail="在「已完成」里点击「归档」后，待办会收进这里；日常清单不显示，也不会在平时加载。"
         />
       ) : ordered.length === 0 ? (
         <Empty
@@ -184,6 +188,15 @@ export default function TodoArchive({
                 <div className="todo-actions">
                   <button
                     type="button"
+                    aria-label="移回已完成"
+                    data-tip="取消归档，移回已完成"
+                    disabled={busy}
+                    onClick={() => onUnarchive(parent)}
+                  >
+                    <ArchiveRestore size={13} />
+                  </button>
+                  <button
+                    type="button"
                     aria-label="打开详情"
                     disabled={busy}
                     onClick={() => onOpen(parent)}
@@ -204,7 +217,6 @@ export default function TodoArchive({
           })}
         </ul>
       )}
-
     </Panel>
   );
 }

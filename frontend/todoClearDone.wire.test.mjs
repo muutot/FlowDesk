@@ -9,13 +9,19 @@ const app = read("App.tsx");
 const main = read("../src-tauri/src/main.rs");
 
 describe("清空已完成前确认并保存快照", () => {
-  it("桌面命令保持原清空动作不变，另注册快照版本", () => {
+  it("桌面命令保持原清空动作不变，另注册快照版本与归档清空命令", () => {
     expect(main).toContain("fn clear_done_todos(");
     expect(main).toContain("state.clear_done()");
     expect(main).toContain("fn clear_done_todos_with_snapshot(");
     expect(main).toContain("state.clear_done_with_snapshot()");
     expect(main).toContain("clear_done_todos,");
     expect(main).toContain("clear_done_todos_with_snapshot,");
+    expect(main).toContain("fn clear_archived_todos(");
+    expect(main).toContain("state.clear_archived()");
+    expect(main).toContain("fn clear_archived_todos_with_snapshot(");
+    expect(main).toContain("state.clear_archived_with_snapshot()");
+    expect(main).toContain("clear_archived_todos,");
+    expect(main).toContain("clear_archived_todos_with_snapshot,");
   });
 
   it("service 保留原动作并新增桌面专用快照包装", () => {
@@ -27,17 +33,26 @@ describe("清空已完成前确认并保存快照", () => {
     expect(service).toContain(
       'invoke<number>("clear_done_todos_with_snapshot")',
     );
+    expect(service).toContain("export async function clearArchivedTodos()");
+    expect(service).toContain('invoke<number>("clear_archived_todos")');
+    expect(service).toContain(
+      "export async function clearArchivedTodosWithSnapshot()",
+    );
+    expect(service).toContain(
+      'invoke<number>("clear_archived_todos_with_snapshot")',
+    );
     expect(service).toContain("if (!desktop) return 0;");
   });
 
   it("确认弹窗显示完整已完成行数与快照说明后调用快照动作", () => {
     expect(page).toContain('setDialog({ kind: "clear-done" })');
     expect(page).toContain(
-      "将删除 ${doneRowCount} 条已完成的待办（含已完成父项和子项）",
+      "将删除 ${completedCount} 条已完成的待办（含已完成父项和子项），不会影响已归档的待办。",
     );
-    expect(page).toContain("summary?.archived ??");
-    expect(page).toContain("archivedItems?.filter((item) => item.done).length");
-    expect(read("TodoArchive.tsx")).toContain("清空已完成");
+    expect(page).toContain("summary?.completed ??");
+    expect(page).toContain(
+      "completedItems?.filter((item) => item.done && !item.archived).length",
+    );
     expect(page).toContain("清空已完成？");
     expect(page).toContain("删除前会在本机保存一份快照");
     expect(page).toContain("确认清空");
@@ -45,6 +60,11 @@ describe("清空已完成前确认并保存快照", () => {
     expect(page).not.toContain(
       "onClick={() => void run(() => service.clearDoneTodos())}",
     );
+    // Archive clearing is a separate action with its own snapshot.
+    expect(page).toContain('setDialog({ kind: "clear-archived" })');
+    expect(page).toContain("清空归档？");
+    expect(page).toContain("service.clearArchivedTodosWithSnapshot()");
+    expect(read("TodoArchive.tsx")).toContain("清空归档");
   });
 
   it("设置页说明同一份快照覆盖导入与清空，恢复入口不变", () => {

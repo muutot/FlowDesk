@@ -8,6 +8,7 @@ const TODO: TodoItem = {
   title: "发布 3.6.0 检查清单",
   notes: "",
   done: false,
+  archived: false,
   created_at: "2026-12-10T09:00:00+08:00",
   done_at: null,
   due_date: null,

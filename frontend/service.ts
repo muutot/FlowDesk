@@ -450,13 +450,13 @@ export async function exportTodosMarkdown(
 }
 
 /** Export the whole todo list to a user-chosen JSON file (desktop) or a
- * browser download. The text uses the same v8 file format as todos.json. */
+ * browser download. The text uses the same v9 file format as todos.json. */
 export async function exportTodosFile(): Promise<boolean> {
   const name =
     "flowdesk-todos-" + new Date().toISOString().slice(0, 10) + ".json";
   const text = desktop
     ? await invoke<string>("export_todos")
-    : JSON.stringify({ version: 8, items: await listAllTodos() }, null, 2);
+    : JSON.stringify({ version: 9, items: await listAllTodos() }, null, 2);
   if (!desktop) {
     download(text, name, "application/json");
     return true;
@@ -607,6 +607,7 @@ function demoItem(
     title,
     notes: "",
     done: false,
+    archived: false,
     created_at: new Date().toISOString(),
     done_at: null,
     due_date: null,
@@ -784,6 +785,7 @@ function demoFixtures(): TodoItem[] {
       created_at: stamp(-8, 9, 0),
       due_date: day(-2),
       done: true,
+      archived: true,
       done_at: stamp(-2, 16, 0),
       duration_minutes: 60,
       priority: 2,
@@ -1024,42 +1026,59 @@ function demoDescendantIds(items: TodoItem[], id: string): string[] {
   return out;
 }
 
-/** Open todos only. Normal views never load finished rows; the archive entry
- *  fetches them through `listArchivedTodos` when it is opened. */
+/** Open todos only. Normal views never load finished rows; the completed view
+ *  and archive fetch their rows on demand through `listCompletedTodos` and
+ *  `listArchivedTodos`. */
 export async function listTodos(): Promise<TodoItem[]> {
   if (!desktop)
     return todosDemoNow()
       ? (window.__TODO_FIXTURE__ ?? demoFixtures()).filter(
-          (item) => !item.done,
+          (item) => !item.done && !item.archived,
         )
       : [];
   return invoke<TodoItem[]>("list_todos");
 }
-/** Finished todos only, loaded on demand by the archive view. */
+/** Completed but not yet archived todos, loaded on demand by the completed
+ *  view. */
+export async function listCompletedTodos(): Promise<TodoItem[]> {
+  if (!desktop)
+    return todosDemoNow()
+      ? (window.__TODO_FIXTURE__ ?? demoFixtures()).filter(
+          (item) => item.done && !item.archived,
+        )
+      : [];
+  return invoke<TodoItem[]>("list_completed_todos");
+}
+/** Explicitly archived todos only, loaded on demand by the archive view. */
 export async function listArchivedTodos(): Promise<TodoItem[]> {
   if (!desktop)
     return todosDemoNow()
-      ? (window.__TODO_FIXTURE__ ?? demoFixtures()).filter((item) => item.done)
+      ? (window.__TODO_FIXTURE__ ?? demoFixtures()).filter((item) => item.archived)
       : [];
   return invoke<TodoItem[]>("list_archived_todos");
 }
-/** Active + archived rows for whole-list exports and backups. Not used by
- *  normal views: loading the archive stays an explicit archive action. */
+/** Active + completed + archived rows for whole-list exports and backups. Not
+ *  used by normal views: loading finished rows stays an explicit action. */
 export async function listAllTodos(): Promise<TodoItem[]> {
   if (!desktop)
     return todosDemoNow()
       ? [...(window.__TODO_FIXTURE__ ?? demoFixtures())]
       : [];
-  const [active, archived] = await Promise.all([
+  const [active, completed, archived] = await Promise.all([
     listTodos(),
+    listCompletedTodos(),
     listArchivedTodos(),
   ]);
-  return [...active, ...archived];
+  return [...active, ...completed, ...archived];
 }
 function demoTodoSummary(items: TodoItem[]): TodoSummary {
   const stats = todoStats(items);
+  let completed = 0;
+  let archived = 0;
   const children: TodoSummary["children"] = {};
   for (const item of items) {
+    if (item.archived) archived += 1;
+    else if (item.done) completed += 1;
     if (!item.parent_id) continue;
     const stat = (children[item.parent_id] ??= { total: 0, done: 0 });
     stat.total += 1;
@@ -1067,17 +1086,18 @@ function demoTodoSummary(items: TodoItem[]): TodoSummary {
   }
   return {
     active: stats.active,
-    archived: stats.done,
+    completed,
+    archived,
     done_today: stats.doneToday,
     children,
   };
 }
-/** Counts for normal views without loading archived rows. */
+/** Counts for normal views without loading completed or archived rows. */
 export async function getTodoSummary(): Promise<TodoSummary> {
   if (!desktop)
     return todosDemoNow()
       ? demoTodoSummary(window.__TODO_FIXTURE__ ?? demoFixtures())
-      : { active: 0, archived: 0, done_today: 0, children: {} };
+      : { active: 0, completed: 0, archived: 0, done_today: 0, children: {} };
   return invoke<TodoSummary>("get_todo_summary");
 }
 function demoSubtrees(ids: string[]): TodoItem[] {
@@ -1175,6 +1195,7 @@ export async function setTodoDone(
       if (target.done === value) return;
       target.done = value;
       target.done_at = value ? now : null;
+      if (!value) target.archived = false;
     };
     apply(item, done);
     for (const childId of demoDescendantIds(items, id)) {
@@ -1204,6 +1225,43 @@ export async function setTodoDone(
   }
   return invoke<TodoDoneResult>("set_todo_done", { id, done });
 }
+/** Move every completed, not-yet-archived row into the archive. Returns how
+ *  many rows moved; active and already archived rows are untouched. */
+export async function archiveCompletedTodos(): Promise<number> {
+  if (todosDemoNow()) {
+    const base = demoFixtures();
+    const items =
+      base === window.__TODO_FIXTURE__
+        ? base.map((item) => ({ ...item }))
+        : base;
+    let count = 0;
+    for (const item of items) {
+      if (item.done && !item.archived) {
+        item.archived = true;
+        count += 1;
+      }
+    }
+    if (count > 0 && items !== base) demoItems = items;
+    return count;
+  }
+  if (!desktop) return 0;
+  return invoke<number>("archive_completed_todos");
+}
+/** Archive or unarchive one completed row. */
+export async function setTodoArchived(
+  id: string,
+  archived: boolean,
+): Promise<TodoItem> {
+  if (todosDemoNow()) {
+    const items = demoFixtures();
+    const item = items.find((entry) => entry.id === id);
+    if (!item) throw new Error("待办不存在");
+    if (archived && !item.done) throw new Error("只有已完成的待办才能归档");
+    item.archived = archived;
+    return item;
+  }
+  return invoke<TodoItem>("set_todo_archived", { id, archived });
+}
 /** Returns how many rows went away with it (an item takes its whole subtree). */
 export async function deleteTodo(id: string): Promise<number> {
   if (todosDemoNow()) {
@@ -1217,11 +1275,11 @@ export async function deleteTodo(id: string): Promise<number> {
   }
   return invoke<number>("delete_todo", { id });
 }
-/** Browser demo clears finished rows from the in-memory fixture only. */
+/** Browser demo clears completed, unarchived rows from the in-memory fixture. */
 function clearDemoDoneTodos(): number {
   const items = demoFixtures();
   const before = items.length;
-  const next = items.filter((item) => !item.done);
+  const next = items.filter((item) => !(item.done && !item.archived));
   if (items === window.__TODO_FIXTURE__) demoItems = next;
   else items.splice(0, items.length, ...next);
   return before - next.length;
@@ -1231,13 +1289,34 @@ export async function clearDoneTodos(): Promise<number> {
   if (!desktop) return 0;
   return invoke<number>("clear_done_todos");
 }
-/** Clear finished todos after saving the recovery snapshot used by imports.
- *  Returns how many rows were removed, including finished children. Browser
- *  demo removes them from memory only; there is no snapshot file to recover. */
+/** Clear completed (not archived) todos after saving the recovery snapshot
+ *  used by imports. Returns how many rows were removed, including finished
+ *  children. Browser demo removes them from memory only. */
 export async function clearDoneTodosWithSnapshot(): Promise<number> {
   if (todosDemoNow()) return clearDemoDoneTodos();
   if (!desktop) return 0;
   return invoke<number>("clear_done_todos_with_snapshot");
+}
+/** Browser demo clears archived rows from the in-memory fixture. */
+function clearDemoArchivedTodos(): number {
+  const items = demoFixtures();
+  const before = items.length;
+  const next = items.filter((item) => !item.archived);
+  if (items === window.__TODO_FIXTURE__) demoItems = next;
+  else items.splice(0, items.length, ...next);
+  return before - next.length;
+}
+export async function clearArchivedTodos(): Promise<number> {
+  if (todosDemoNow()) return clearDemoArchivedTodos();
+  if (!desktop) return 0;
+  return invoke<number>("clear_archived_todos");
+}
+/** Clear archived todos after saving the same recovery snapshot used before
+ *  imports and clear-completed. */
+export async function clearArchivedTodosWithSnapshot(): Promise<number> {
+  if (todosDemoNow()) return clearDemoArchivedTodos();
+  if (!desktop) return 0;
+  return invoke<number>("clear_archived_todos_with_snapshot");
 }
 /** Persist the complete child order for one parent. */
 export async function reorderTodoChildren(

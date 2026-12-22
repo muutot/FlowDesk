@@ -60,18 +60,25 @@ describe("演示模式：待办与会议演示数据", () => {
   it("待办演示数据覆盖全部字段、状态、层级与视图", async () => {
     const service = await loadService("?demo=1");
     const active = await service.listTodos();
+    const completed = await service.listCompletedTodos();
     const archived = await service.listArchivedTodos();
-    const items = [...active, ...archived];
+    const items = [...active, ...completed, ...archived];
     const now = new Date();
     const today = todayKeyOf(now);
 
-    // Normal views only load open rows; finished rows come from the archive.
+    // Normal views only load open rows; completed and archived rows load on
+    // demand through their own views.
     expect(active.length).toBeGreaterThan(0);
+    expect(completed.length).toBeGreaterThan(0);
     expect(archived.length).toBeGreaterThan(0);
-    expect(active.every((item) => !item.done)).toBe(true);
-    expect(archived.every((item) => item.done && item.done_at)).toBe(true);
+    expect(active.every((item) => !item.done && !item.archived)).toBe(true);
+    expect(completed.every((item) => item.done && !item.archived)).toBe(true);
+    expect(archived.every((item) => item.done && item.archived && item.done_at)).toBe(
+      true,
+    );
     const summary = await service.getTodoSummary();
     expect(summary.active).toBe(active.length);
+    expect(summary.completed).toBe(completed.length);
     expect(summary.archived).toBe(archived.length);
     expect(summary.done_today).toBe(todoStats(items, now).doneToday);
     expect(summary.children["demo-torch"]).toEqual({ total: 3, done: 1 });
@@ -383,16 +390,38 @@ describe("演示模式：待办与会议演示数据", () => {
     await service.setTodoDone(parent.id, true);
     items = await service.listTodos();
     expect(items.some((item) => item.id === parent.id)).toBe(false);
-    const archivedAfterDone = await service.listArchivedTodos();
+    const completedAfterDone = await service.listCompletedTodos();
     expect(
-      archivedAfterDone.find((item) => item.id === child.id)?.done,
+      completedAfterDone.find((item) => item.id === child.id)?.done,
+    ).toBe(true);
+    expect(
+      completedAfterDone.find((item) => item.id === child.id)?.archived,
+    ).toBe(false);
+    expect(
+      (await service.listArchivedTodos()).some((item) => item.id === child.id),
+    ).toBe(false);
+
+    // Only an explicit archive action moves completed rows into the archive.
+    expect(await service.archiveCompletedTodos()).toBeGreaterThan(0);
+    expect(
+      (await service.listCompletedTodos()).some((item) => item.id === child.id),
+    ).toBe(false);
+    expect(
+      (await service.listArchivedTodos()).some(
+        (item) => item.id === child.id && item.archived,
+      ),
     ).toBe(true);
     expect(await service.deleteTodo(parent.id)).toBe(2);
 
+    const extra = await service.createTodo({ title: "稍后清空" });
+    await service.setTodoDone(extra.id, true);
     const removedDone = await service.clearDoneTodosWithSnapshot();
-    expect(removedDone).toBeGreaterThan(0);
+    expect(removedDone).toBe(1);
     items = await service.listTodos();
     expect(items.some((item) => item.done)).toBe(false);
+    expect(await service.listCompletedTodos()).toEqual([]);
+    expect((await service.listArchivedTodos()).length).toBeGreaterThan(0);
+    expect(await service.clearArchivedTodosWithSnapshot()).toBeGreaterThan(0);
     expect(await service.listArchivedTodos()).toEqual([]);
 
     const todayKey = todayKeyOf(new Date());
@@ -479,9 +508,11 @@ describe("演示模式：待办与会议演示数据", () => {
     expect(service.syncTodosDemoMode()).toBe(false);
     expect(service.todosDemo).toBe(false);
     expect(await service.listTodos()).toEqual([]);
+    expect(await service.listCompletedTodos()).toEqual([]);
     expect(await service.listArchivedTodos()).toEqual([]);
     expect(await service.getTodoSummary()).toEqual({
       active: 0,
+      completed: 0,
       archived: 0,
       done_today: 0,
       children: {},
@@ -500,6 +531,7 @@ describe("演示模式：待办与会议演示数据", () => {
     expect(plain.initialDemo).toBe(false);
     expect(plain.todosDemo).toBe(false);
     expect(await plain.listTodos()).toEqual([]);
+    expect(await plain.listCompletedTodos()).toEqual([]);
     expect(await plain.listArchivedTodos()).toEqual([]);
     expect(await plain.listMeetings()).toEqual([]);
   }, 30000);

@@ -167,13 +167,16 @@ describe("四项竞品能力接线", () => {
     );
   });
 
-  it("智能视图包含今天/重要/计划，已完成不再混入清单", () => {
+  it("智能视图包含今天/重要/计划/已完成，归档按钮排在已完成之后", () => {
     expect(page).toContain('className="todo-smart-views"');
     expect(page).toContain('case "today"');
     expect(page).toContain('case "important"');
     expect(page).toContain('case "planned"');
-    expect(page).not.toContain('case "completed"');
-    expect(page).not.toContain('completed: "已完成"');
+    expect(page).toContain('completed: "已完成"');
+    expect(page).toContain('className="secondary-button todo-archive-completed"');
+    expect(page.indexOf('completed: "已完成"')).toBeLessThan(
+      page.indexOf('className="secondary-button todo-archive-completed"'),
+    );
     expect(page).toContain("base.filter(isImportantTodo)");
     expect(page).toContain("new Set(myDayView.state.selectedIds)");
     expect(page).toContain("matchesTodaySmartView(i, today, myDaySelectedIds)");
@@ -364,7 +367,7 @@ describe("智能视图与排序同行", () => {
 
   it("筛选在左、排序与新增在右，共用 todo-list-toolbar 一行", () => {
     const start = page.indexOf('className="todo-list-toolbar"');
-    const end = page.indexOf("{items.length === 0 ?", start);
+    const end = page.indexOf("{completedView && completedCount > 0 && (", start);
     expect(end).toBeGreaterThan(start);
     const block = page.slice(start, end);
     expect(block).toContain('className="todo-smart-views"');

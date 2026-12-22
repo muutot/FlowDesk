@@ -16,7 +16,7 @@ const dialog = page.slice(
 describe("清单页新增弹窗", () => {
   it("上一行工具栏里的新增按钮默认可点击并标明 A 快捷键", () => {
     const toolbar = page.indexOf('className="todo-list-toolbar"');
-    const end = page.indexOf("{items.length === 0 ?", toolbar);
+    const end = page.indexOf("{completedView && completedCount > 0 && (", toolbar);
     const open = page.indexOf(
       'className="primary-button todo-create-open"',
       toolbar,

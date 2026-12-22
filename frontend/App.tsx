@@ -449,17 +449,20 @@ export default function App() {
           (item) => item.id === cascadedParent.id,
         );
         const finalStep = await service.setTodoDone(childA.id, true);
-        // Normal views only load open rows; finished rows come from the
-        // archive list, so both sides are checked over the real IPC surface.
-        const parentAfterCascade = (await service.listArchivedTodos()).find(
+        // Completing is not archiving: finished rows wait in the completed
+        // list until the explicit archive action moves them.
+        const parentAfterCascade = (await service.listCompletedTodos()).find(
           (item) => item.id === cascadedParent.id,
         );
         const grandchildAfterCascade = (
-          await service.listArchivedTodos()
+          await service.listCompletedTodos()
         ).find((item) => item.id === grandchild.id);
-        // Summary and family-closure lookups back the archive tab, progress
-        // counters and meeting links without loading every archived row.
+        // Summary and family-closure lookups back the completed/archive views,
+        // progress counters and meeting links without loading every row.
         const summaryAfterCascade = await service.getTodoSummary();
+        const archivedByAction = await service.archiveCompletedTodos();
+        const archivedAfterAction = await service.listArchivedTodos();
+        const completedAfterAction = await service.listCompletedTodos();
         const resolvedAfterCascade = await service.getTodoSubtrees([
           grandchild.id,
         ]);
@@ -485,9 +488,9 @@ export default function App() {
           manualParent.id,
           true,
         );
-        const manualParentAfterClick = (await service.listArchivedTodos()).find(
-          (item) => item.id === manualParent.id,
-        );
+        const manualParentAfterClick = (
+          await service.listCompletedTodos()
+        ).find((item) => item.id === manualParent.id);
         const removedManual = await service.deleteTodo(manualParent.id);
         const switchItem = await service.createTodo({ title: "开关待办" });
         const switchUpdated = await service.updateTodo(switchItem.id, {
@@ -497,9 +500,26 @@ export default function App() {
         const removedWithParent = await service.deleteTodo(cascadedParent.id);
         const afterDelete = await service.listTodos();
         const archivedAfterDelete = await service.listArchivedTodos();
+        const completedAfterDelete = await service.listCompletedTodos();
+        const clearCandidate = await service.createTodo({
+          title: "清空已完成候选",
+        });
+        await service.setTodoDone(clearCandidate.id, true);
         const cleared = await service.clearDoneTodos();
         const afterClear = await service.listTodos();
+        const completedAfterClear = await service.listCompletedTodos();
         const archivedAfterClear = await service.listArchivedTodos();
+        // Archive management round-trips unarchive, re-archive and clear.
+        const unarchived = await service.setTodoArchived(
+          createdSecond.id,
+          false,
+        );
+        const archivedAfterUnarchive = await service.listArchivedTodos();
+        const completedAfterUnarchive = await service.listCompletedTodos();
+        const archivedAgain = await service.archiveCompletedTodos();
+        const clearedArchived = await service.clearArchivedTodos();
+        const archivedAfterClearArchived =
+          await service.listArchivedTodos();
         const todos = {
           ok:
             createdFirst.title === "写周报" &&
@@ -523,24 +543,35 @@ export default function App() {
               (item) => item.id === grandchild.id && item.done,
             ) &&
             parentAfterCascade?.done === true &&
+            parentAfterCascade?.archived === false &&
             grandchildAfterCascade?.done === true &&
+            grandchildAfterCascade?.archived === false &&
             summaryAfterCascade.active === 1 &&
-            summaryAfterCascade.archived === 5 &&
+            summaryAfterCascade.completed === 5 &&
+            summaryAfterCascade.archived === 0 &&
             summaryAfterCascade.done_today >= 1 &&
             summaryAfterCascade.children[cascadedParent.id]?.total === 2 &&
             summaryAfterCascade.children[cascadedParent.id]?.done === 2 &&
+            archivedByAction === 5 &&
+            archivedAfterAction.length === 5 &&
+            archivedAfterAction.every((item) => item.done && item.archived) &&
+            completedAfterAction.length === 0 &&
             resolvedAfterCascade.length === 4 &&
             resolvedAfterCascade.some(
-              (item) => item.id === grandchild.id && item.done,
+              (item) =>
+                item.id === grandchild.id && item.done && item.archived,
             ) &&
             resolvedAfterCascade.some(
-              (item) => item.id === cascadedParent.id && item.done,
+              (item) =>
+                item.id === cascadedParent.id && item.done && item.archived,
             ) &&
             manualParent.manual_complete === true &&
             manualChildDone.cascaded.length === 0 &&
             manualParentAfterChild?.done === false &&
             manualParentDone.item.done &&
+            manualParentDone.item.archived === false &&
             manualParentAfterClick?.done === true &&
+            manualParentAfterClick?.archived === false &&
             removedManual === 2 &&
             switchUpdated.manual_complete === true &&
             removedSwitch === 1 &&
@@ -549,9 +580,18 @@ export default function App() {
             afterDelete.every((item) => !item.done) &&
             afterDelete.length === 1 &&
             archivedAfterDelete.length === 1 &&
+            completedAfterDelete.length === 0 &&
             cleared === 1 &&
             afterClear.length === 1 &&
-            archivedAfterClear.length === 0,
+            completedAfterClear.length === 0 &&
+            archivedAfterClear.length === 1 &&
+            unarchived.done &&
+            unarchived.archived === false &&
+            archivedAfterUnarchive.length === 0 &&
+            completedAfterUnarchive.length === 1 &&
+            archivedAgain === 1 &&
+            clearedArchived === 1 &&
+            archivedAfterClearArchived.length === 0,
           created: [createdFirst, createdSecond],
           patched,
           progress: withProgress.progress.length,
@@ -560,6 +600,9 @@ export default function App() {
           parentDoneAfterCascade: parentAfterCascade?.done ?? null,
           grandchildDoneAfterCascade: grandchildAfterCascade?.done ?? null,
           summaryAfterCascade,
+          archivedByAction,
+          archivedAfterAction: archivedAfterAction.length,
+          completedAfterAction: completedAfterAction.length,
           resolvedAfterCascade: resolvedAfterCascade.length,
           manualParentOnChildDone: manualParentAfterChild?.done ?? null,
           manualParentAfterClick: manualParentAfterClick?.done ?? null,
@@ -569,9 +612,16 @@ export default function App() {
           removedWithParent,
           afterDelete: afterDelete.length,
           archivedAfterDelete: archivedAfterDelete.length,
+          completedAfterDelete: completedAfterDelete.length,
           cleared,
           afterClear: afterClear.length,
+          completedAfterClear: completedAfterClear.length,
           archivedAfterClear: archivedAfterClear.length,
+          archivedAfterUnarchive: archivedAfterUnarchive.length,
+          completedAfterUnarchive: completedAfterUnarchive.length,
+          archivedAgain,
+          clearedArchived,
+          archivedAfterClearArchived: archivedAfterClearArchived.length,
         };
         await invoke("smoke_complete", {
           result: {

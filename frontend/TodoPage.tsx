@@ -255,6 +255,7 @@ type TodoDialog =
   | { kind: "review" }
   | { kind: "filter-editor" }
   | { kind: "clear-done" }
+  | { kind: "clear-archived" }
   | { kind: "delete"; id: string };
 
 const TABS: { key: TodoTab; label: string; icon: typeof LayoutDashboard }[] = [
@@ -282,11 +283,13 @@ export default function TodoPage({
   const [tab, setTab] = useState<TodoTab>("workbench");
   const [items, setItems] = useState<TodoItem[]>([]);
   const [itemsLoaded, setItemsLoaded] = useState(false);
-  // Archived rows stay null until the archive tab is opened; normal views
-  // never fetch them. `summary` carries the counts those views still need.
+  // Completed and archived rows stay null until their view is opened; normal
+  // views never fetch them. `summary` carries the counts those views need.
+  const [completedItems, setCompletedItems] = useState<TodoItem[] | null>(null);
+  const [completedLoading, setCompletedLoading] = useState(false);
   const [archivedItems, setArchivedItems] = useState<TodoItem[] | null>(null);
   const [archiveLoading, setArchiveLoading] = useState(false);
-  const [archivedExtras, setArchivedExtras] = useState<TodoItem[]>([]);
+  const [detailExtras, setDetailExtras] = useState<TodoItem[]>([]);
   const [summary, setSummary] = useState<TodoSummary | null>(null);
   const [meetings, setMeetings] = useState<MeetingItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -310,7 +313,7 @@ export default function TodoPage({
   } | null>(null);
   const [dialog, setDialog] = useState<TodoDialog | null>(null);
   const [smartView, setSmartView] = useState<
-    "all" | "today" | "important" | "planned"
+    "all" | "today" | "important" | "planned" | "completed"
   >("all");
   const [sortBy, setSortBy] = useState<"smart" | "date" | "priority" | "title">(
     "smart",
@@ -471,18 +474,18 @@ export default function TodoPage({
   ) => {
     setDetailTab(tab);
     setDetailId(id);
-    // A linked archived todo (e.g. from a meeting) is not part of the active
-    // list and the archive may never have been opened: resolve just its family
-    // on demand so the detail panel can render it.
+    // A linked completed/archived todo (e.g. from a meeting) is not part of
+    // the active list and its view may never have been opened: resolve just its
+    // family on demand so the detail panel can render it.
     if (
       !byId.has(id) &&
-      !archivedExtras.some((item) => item.id === id)
+      !detailExtras.some((item) => item.id === id)
     ) {
       void service
         .getTodoSubtrees([id])
         .then((rows) => {
           if (rows.length === 0) return;
-          setArchivedExtras((prev) => {
+          setDetailExtras((prev) => {
             const seen = new Set(prev.map((item) => item.id));
             const next = [...prev];
             for (const row of rows) if (!seen.has(row.id)) next.push(row);
@@ -509,7 +512,8 @@ export default function TodoPage({
     // under ?demo=1, ?todos-demo=1 (or the todos-demo localStorage flag),
     // otherwise [] — so the same render path is exercised for visual
     // verification without touching desktop data. Only open rows are fetched;
-    // the summary carries the counts archived rows would otherwise provide.
+    // the summary carries the counts completed/archived rows would otherwise
+    // provide.
     try {
       const [todoResult, summaryResult, meetingResult] =
         await Promise.allSettled([
@@ -545,6 +549,17 @@ export default function TodoPage({
     void reload();
   }, [reload]);
 
+  const loadCompleted = useCallback(async () => {
+    setCompletedLoading(true);
+    try {
+      setCompletedItems(await service.listCompletedTodos());
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setCompletedLoading(false);
+    }
+  }, []);
+
   const loadArchive = useCallback(async () => {
     setArchiveLoading(true);
     try {
@@ -556,18 +571,22 @@ export default function TodoPage({
     }
   }, []);
 
-  // Archived rows are fetched only while the archive tab is active, never as
-  // part of the normal page load.
+  // Completed and archived rows are fetched only while their view is active,
+  // never as part of the normal page load.
+  useEffect(() => {
+    if (tab === "list" && smartView === "completed") void loadCompleted();
+  }, [tab, smartView, loadCompleted]);
   useEffect(() => {
     if (tab === "archive") void loadArchive();
   }, [tab, loadArchive]);
 
   // Child components (detail, meeting editor) call this after a write; keep the
-  // archive cache fresh too when it is the visible tab.
+  // visible on-demand list cache fresh too.
   const refreshCurrent = useCallback(async () => {
     await reload();
     if (tab === "archive") await loadArchive();
-  }, [reload, loadArchive, tab]);
+    else if (tab === "list" && smartView === "completed") await loadCompleted();
+  }, [reload, loadArchive, loadCompleted, tab, smartView]);
 
   const run = async (fn: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true);
@@ -639,32 +658,29 @@ export default function TodoPage({
   };
 
   const stats = todoStats(items);
-  // Active rows plus any archived rows already on hand (archive tab loaded or
-  // resolved for a linked meeting) so detail/delete lookups can find them.
+  // Active rows plus any completed/archived rows already on hand (their view
+  // loaded, or resolved for a linked meeting) so detail/delete can find them.
   const byId = useMemo(() => {
     const map = new Map(items.map((i) => [i.id, i]));
-    for (const item of archivedItems ?? [])
-      if (!map.has(item.id)) map.set(item.id, item);
-    for (const item of archivedExtras)
-      if (!map.has(item.id)) map.set(item.id, item);
+    for (const list of [completedItems ?? [], archivedItems ?? [], detailExtras])
+      for (const item of list) if (!map.has(item.id)) map.set(item.id, item);
     return map;
-  }, [items, archivedItems, archivedExtras]);
+  }, [items, completedItems, archivedItems, detailExtras]);
   const detail = detailId ? (byId.get(detailId) ?? null) : null;
-  // An archived detail needs its whole family (archived parent/children); an
+  // A finished detail needs its whole family (finished parent/children); an
   // open detail keeps receiving only open rows so finished children stay out
   // of the normal views.
   const detailItems = useMemo(() => {
     if (!detail || !detail.done) return items;
     const map = new Map<string, TodoItem>();
-    for (const item of archivedItems ?? []) map.set(item.id, item);
-    for (const item of archivedExtras)
-      if (!map.has(item.id)) map.set(item.id, item);
-    // Active rows win over any stale archived/extras copy, and the detail row
-    // itself is always current.
+    for (const list of [completedItems ?? [], archivedItems ?? [], detailExtras])
+      for (const item of list) map.set(item.id, item);
+    // Active rows win over any stale completed/archived copy, and the detail
+    // row itself is always current.
     for (const item of items) map.set(item.id, item);
     map.set(detail.id, detail);
     return [...map.values()];
-  }, [detail, items, archivedItems, archivedExtras]);
+  }, [detail, items, completedItems, archivedItems, detailExtras]);
   const pendingDelete =
     dialog?.kind === "delete" ? (byId.get(dialog.id) ?? null) : null;
   useEffect(() => {
@@ -676,6 +692,9 @@ export default function TodoPage({
   const deleteItem = (item: TodoItem) => {
     const hasChildren =
       items.some((candidate) => candidate.parent_id === item.id) ||
+      (completedItems ?? []).some(
+        (candidate) => candidate.parent_id === item.id,
+      ) ||
       (archivedItems ?? []).some(
         (candidate) => candidate.parent_id === item.id,
       ) ||
@@ -761,8 +780,8 @@ export default function TodoPage({
     children: TodoItem[],
     groupExpanded = false,
   ) => {
-    // Finished children live in the archive and are not loaded here; the
-    // summary still gives the true done/total ratio for open parents.
+    // Finished children live in the completed view or archive and are not
+    // loaded here; the summary still gives the true done/total ratio.
     const childStat = summary?.children[item.id];
     const childTotal = childStat ? childStat.total : children.length;
     const childDone = childStat
@@ -946,7 +965,11 @@ export default function TodoPage({
     );
   };
 
-  const searched = filterTodos(items, query);
+  const completedView = smartView === "completed";
+  // Normal views render active rows; the completed view swaps in its on-demand
+  // rows without touching the active list state.
+  const listSource = completedView ? (completedItems ?? []) : items;
+  const searched = filterTodos(listSource, query);
   const activeFilter =
     filterView.type === "saved"
       ? (savedFilters.find((entry) => entry.id === filterView.id) ?? null)
@@ -985,12 +1008,22 @@ export default function TodoPage({
     }
     return copy;
   }, [visible, sortBy]);
-  // Normal views only ever receive open rows; finished items are handled by
-  // the archive tab. Finished children of an open parent stay out of this
-  // tree and are reflected through `summary` counts instead.
+  // Normal views only ever receive open rows; completed rows come from the
+  // completed view and archived rows from the archive tab. Finished children of
+  // an open parent stay out of this tree and are reflected through `summary`
+  // counts instead.
   const tree = buildTodoTree(ordered);
   const nestedRoots = new Map(
     buildTodoTreeNested(ordered).map((node) => [node.item.id, node]),
+  );
+  const completedRoots = useMemo(
+    () =>
+      buildTodoTree(
+        [...(completedItems ?? [])].sort((a, b) =>
+          (b.done_at ?? "").localeCompare(a.done_at ?? ""),
+        ),
+      ).map(({ parent }) => parent),
+    [completedItems],
   );
   const archiveRoots = useMemo(
     () =>
@@ -1001,9 +1034,11 @@ export default function TodoPage({
       ).map(({ parent }) => parent),
     [archivedItems],
   );
-  const detailNavIds = detail?.done
+  const detailNavIds = detail?.archived
     ? archiveRoots.map((item) => item.id)
-    : ordered.filter((i) => !i.parent_id).map((i) => i.id);
+    : detail?.done
+      ? completedRoots.map((item) => item.id)
+      : ordered.filter((i) => !i.parent_id).map((i) => i.id);
 
   const reviewData = weeklyReview(items, new Date());
   const reviewSteps: { key: WeeklyReviewStep; label: string }[] = [
@@ -1139,14 +1174,38 @@ export default function TodoPage({
     return () => window.removeEventListener("keydown", onKey);
   }, [detail, dialog, listTabShortcut]);
 
-  const doneRowCount =
-    summary?.archived ??
-    archivedItems?.filter((item) => item.done).length ??
+  const completedCount =
+    summary?.completed ??
+    completedItems?.filter((item) => item.done && !item.archived).length ??
     0;
+  const archivedCount = summary?.archived ?? archivedItems?.length ?? 0;
+  const hiddenSummary = [
+    completedCount > 0 ? `已完成的 ${completedCount} 条待办在「已完成」里` : "",
+    archivedCount > 0 ? `已归档的 ${archivedCount} 条待办在「归档」里` : "",
+  ]
+    .filter(Boolean)
+    .join("，");
+  const archiveCompleted = async () => {
+    if (busy || completedCount === 0) return;
+    setBusy(true);
+    setError("");
+    try {
+      const count = await service.archiveCompletedTodos();
+      await reload();
+      setCompletedItems(null);
+      setArchivedItems(null);
+      setTab("archive");
+      if (count > 0) onToast?.(`已归档 ${count} 条已完成待办`);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   const clearDoneDialog = dialog?.kind === "clear-done" && (
     <TodoDeleteDialog
       title="清空已完成？"
-      message={`将删除 ${doneRowCount} 条已完成的待办（含已完成父项和子项）。`}
+      message={`将删除 ${completedCount} 条已完成的待办（含已完成父项和子项），不会影响已归档的待办。`}
       note={
         service.desktop
           ? "删除前会在本机保存一份快照；之后可在设置 → 备份 → 恢复清单快照中恢复。"
@@ -1157,6 +1216,23 @@ export default function TodoPage({
       onConfirm={() => {
         setDialog(null);
         void run(() => service.clearDoneTodosWithSnapshot());
+      }}
+    />
+  );
+  const clearArchivedDialog = dialog?.kind === "clear-archived" && (
+    <TodoDeleteDialog
+      title="清空归档？"
+      message={`将删除 ${archivedCount} 条已归档的待办（含已归档父项和子项）。`}
+      note={
+        service.desktop
+          ? "删除前会在本机保存一份快照；之后可在设置 → 备份 → 恢复清单快照中恢复。"
+          : "浏览器演示没有本地快照文件，也不会写入本地数据。"
+      }
+      confirmLabel="确认清空"
+      onCancel={() => setDialog(null)}
+      onConfirm={() => {
+        setDialog(null);
+        void run(() => service.clearArchivedTodosWithSnapshot());
       }}
     />
   );
@@ -1270,13 +1346,16 @@ export default function TodoPage({
           loading={archiveLoading && archivedItems === null}
           busy={busy}
           activeItems={items}
-          totalCount={summary?.archived ?? archivedItems?.length ?? 0}
+          totalCount={archivedCount}
           onOpen={(item) => openDetail(item.id)}
           onRestore={(item) =>
             void run(() => service.setTodoDone(item.id, false))
           }
+          onUnarchive={(item) =>
+            void run(() => service.setTodoArchived(item.id, false))
+          }
           onDelete={deleteItem}
-          onClear={() => setDialog({ kind: "clear-done" })}
+          onClear={() => setDialog({ kind: "clear-archived" })}
         />
       ) : tab === "meetings" ? (
         <TodoMeetings
@@ -1290,12 +1369,16 @@ export default function TodoPage({
       ) : (
         <Panel
           className="todo-list-tab"
-          title="全部待办"
-          eyebrow="ALL TASKS"
+          title={completedView ? "已完成" : "全部待办"}
+          eyebrow={completedView ? "COMPLETED" : "ALL TASKS"}
           hint="待办只存本机 todos.json，不进入键鼠统计与备份文件；只记录你写的文字，绝不读取输入内容。"
           action={
             <div className="ranking-tools">
-              <span className="panel-tag">{stats.active} 项待办</span>
+              <span className="panel-tag">
+                {completedView
+                  ? `${completedCount} 项已完成`
+                  : `${stats.active} 项待办`}
+              </span>
               <button
                 type="button"
                 className="secondary-button todo-review-open"
@@ -1381,13 +1464,15 @@ export default function TodoPage({
           )}
 
           <div className="todo-list-toolbar">
-            <div
-              className="todo-smart-views"
-              role="group"
-              aria-label="智能视图"
-            >
-              {(["all", "today", "important", "planned"] as const).map(
-                (view) => (
+            <div className="todo-smart-views-row">
+              <div
+                className="todo-smart-views"
+                role="group"
+                aria-label="智能视图"
+              >
+                {(
+                  ["all", "today", "important", "planned", "completed"] as const
+                ).map((view) => (
                   <button
                     key={view}
                     type="button"
@@ -1401,11 +1486,27 @@ export default function TodoPage({
                         today: "今天",
                         important: "重要",
                         planned: "计划",
+                        completed: "已完成",
                       }[view]
                     }
                   </button>
-                ),
-              )}
+                ))}
+              </div>
+              <button
+                type="button"
+                className="secondary-button todo-archive-completed"
+                aria-label="归档已完成待办"
+                data-tip={
+                  completedCount > 0
+                    ? "把已完成的待办移入归档"
+                    : "没有已完成的待办"
+                }
+                disabled={busy || completedCount === 0}
+                onClick={() => void archiveCompleted()}
+              >
+                <Archive size={13} aria-hidden="true" />
+                归档
+              </button>
             </div>
             <div className="todo-list-toolbar-actions">
               <DropdownSelect
@@ -1432,18 +1533,40 @@ export default function TodoPage({
             </div>
           </div>
 
-          {items.length === 0 ? (
+          {completedView && completedCount > 0 && (
+            <div className="todo-section-head">
+              <span>已完成 {completedCount}</span>
+              <button
+                type="button"
+                className="text-button"
+                disabled={busy}
+                onClick={() => setDialog({ kind: "clear-done" })}
+              >
+                <Trash2 size={13} aria-hidden="true" />
+                清空已完成
+              </button>
+            </div>
+          )}
+
+          {completedView && completedLoading && completedItems === null ? (
+            <div className="loading-state">
+              <LoaderCircle size={20} className="spinning" />
+              <p>正在读取已完成…</p>
+            </div>
+          ) : listSource.length === 0 ? (
             <Empty
-              text="还没有待办"
+              text={completedView ? "还没有已完成待办" : "还没有待办"}
               detail={
-                (summary?.archived ?? 0) > 0
-                  ? `已完成的 ${summary?.archived} 条待办收在「归档」里；这里只显示进行中的待办。`
-                  : "点击上方「新增」写下第一件事，它会保存在本机 todos.json，不联网、不上传。"
+                completedView
+                  ? "在清单里勾选完成后会出现在这里；点击上方「归档」可把已完成的待办移入归档。"
+                  : hiddenSummary
+                    ? `${hiddenSummary}；这里只显示进行中的待办。`
+                    : "点击上方「新增」写下第一件事，它会保存在本机 todos.json，不联网、不上传。"
               }
             />
           ) : visible.length === 0 ? (
             <Empty
-              text="没有匹配的待办"
+              text={completedView ? "没有匹配的已完成待办" : "没有匹配的待办"}
               detail={`没有内容包含「${query.trim()}」`}
             />
           ) : (
@@ -1969,6 +2092,7 @@ export default function TodoPage({
       )}
 
       {clearDoneDialog}
+      {clearArchivedDialog}
       {pendingDelete && (
         <TodoDeleteDialog
           title="删除待办？"

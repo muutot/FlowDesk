@@ -15,6 +15,7 @@ const item = (patch: Partial<TodoItem> & { id: string }): TodoItem => ({
   title: patch.title ?? patch.id,
   notes: patch.notes ?? "",
   done: patch.done ?? false,
+  archived: patch.archived ?? false,
   created_at: patch.created_at ?? "2026-12-01T09:00:00+08:00",
   done_at: patch.done_at ?? null,
   due_date: patch.due_date ?? null,

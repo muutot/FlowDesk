@@ -115,12 +115,14 @@ export type Page =
   | "settings";
 /** One appended progress note on a todo. */
 export type TodoProgress = { at: string; text: string };
-/** One local todo. Mirrors the Rust `todo::TodoItem` wire shape (v8). */
+/** One local todo. Mirrors the Rust `todo::TodoItem` wire shape (v9). */
 export type TodoItem = {
   id: string;
   title: string;
   notes: string;
   done: boolean;
+  /** Completed rows become archived only after an explicit archive action. */
+  archived: boolean;
   created_at: string;
   done_at: string | null;
   due_date: string | null;
@@ -144,9 +146,10 @@ export type TodoItem = {
 };
 /** Direct-child completion counts for one parent. */
 export type TodoChildStat = { total: number; done: number };
-/** Lightweight counts for normal views that never load archived items. */
+/** Lightweight counts for normal views that never load completed or archived items. */
 export type TodoSummary = {
   active: number;
+  completed: number;
   archived: number;
   done_today: number;
   children: Record<string, TodoChildStat>;

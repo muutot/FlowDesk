@@ -233,6 +233,7 @@ describe("本地自然语言快速添加", () => {
           title: "p",
           notes: "",
           done: false,
+          archived: false,
           created_at: "2026-12-09T10:00:00+08:00",
           done_at: null,
           due_date: "2026-12-20",

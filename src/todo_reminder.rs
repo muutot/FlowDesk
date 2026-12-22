@@ -374,6 +374,7 @@ mod tests {
             title: format!("任务 {id}"),
             notes: String::new(),
             done: false,
+            archived: false,
             created_at: "2026-12-09T09:00:00+08:00".to_string(),
             done_at: None,
             due_date: date.map(str::to_string),

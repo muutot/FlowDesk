@@ -332,15 +332,31 @@ async fn list_unclassified_apps(state: tauri::State<'_, DesktopState>) -> Result
 // ---- To-do list ------------------------------------------------------------
 // The store is self-contained (its own mutex, one small JSON file), so these
 // commands run inline instead of bouncing through spawn_blocking.
-/// Normal views only ever receive open rows; finished items are loaded on
-/// demand through `list_archived_todos` when the archive is opened.
+/// Normal views only ever receive open rows; completed and archived rows are
+/// loaded on demand through `list_completed_todos` / `list_archived_todos`.
 #[tauri::command]
 fn list_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
     state.list_active()
 }
 #[tauri::command]
+fn list_completed_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
+    state.list_completed()
+}
+#[tauri::command]
 fn list_archived_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
     state.list_archived()
+}
+#[tauri::command]
+fn archive_completed_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, String> {
+    state.archive_completed()
+}
+#[tauri::command]
+fn set_todo_archived(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    id: String,
+    archived: bool,
+) -> Result<TodoItem, String> {
+    state.set_archived(&id, archived)
 }
 #[tauri::command]
 fn get_todo_summary(state: tauri::State<'_, Arc<TodoStore>>) -> TodoSummary {
@@ -384,13 +400,23 @@ fn delete_todo(state: tauri::State<'_, Arc<TodoStore>>, id: String) -> Result<u3
 fn clear_done_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, String> {
     state.clear_done()
 }
-/// Clear finished todos after writing the same recovery snapshot used before
-/// imports. A snapshot failure aborts the clear in the core layer.
+/// Clear completed (not archived) todos after writing the same recovery
+/// snapshot used before imports. A snapshot failure aborts the clear in core.
 #[tauri::command]
 fn clear_done_todos_with_snapshot(
     state: tauri::State<'_, Arc<TodoStore>>,
 ) -> Result<u32, String> {
     state.clear_done_with_snapshot()
+}
+#[tauri::command]
+fn clear_archived_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, String> {
+    state.clear_archived()
+}
+#[tauri::command]
+fn clear_archived_todos_with_snapshot(
+    state: tauri::State<'_, Arc<TodoStore>>,
+) -> Result<u32, String> {
+    state.clear_archived_with_snapshot()
 }
 #[tauri::command]
 fn reorder_todo_children(
@@ -1107,7 +1133,10 @@ fn main() {
             merge_app,
             list_unclassified_apps,
             list_todos,
+            list_completed_todos,
             list_archived_todos,
+            archive_completed_todos,
+            set_todo_archived,
             get_todo_summary,
             get_todo_subtrees,
             create_todo,
@@ -1116,6 +1145,8 @@ fn main() {
             delete_todo,
             clear_done_todos,
             clear_done_todos_with_snapshot,
+            clear_archived_todos,
+            clear_archived_todos_with_snapshot,
             reorder_todo_children,
         export_todos,
         import_todos,

@@ -1437,10 +1437,11 @@ export default function TodoMeetings({
   const [editor, setEditor] = useState<MeetingEditorState | null>(null);
   const editable = service.desktop || service.todosDemo;
 
-  // Completed todos live in the archive and are not part of the active list.
-  // Resolve only the ids linked from meetings so existing links (and day-card
-  // counts) stay valid without loading the whole archive. Re-resolve whenever
-  // the active list or links change so deleted/edited rows are reflected.
+  // Completed and archived todos are not part of the active list. Resolve only
+  // the ids linked from meetings so existing links (and day-card counts) stay
+  // valid without loading the whole completed view or archive. Re-resolve
+  // whenever the active list or links change so deleted/edited rows are
+  // reflected.
   const [resolvedTodos, setResolvedTodos] = useState<TodoItem[]>([]);
   const linkedTodoIds = useMemo(() => {
     const ids = new Set<string>();

@@ -45,12 +45,14 @@ pub const MAX_PROGRESS_CHARS: usize = 500;
 /// item layout; v6 adds `sort_order` to persist a user-chosen child order;
 /// v7 adds `recurrence_anchor_day` so monthly series keep their original day
 /// after passing through a short month; v8 adds `manual_complete` so a parent
-/// can require an explicit click instead of auto-completing with its last child.
+/// can require an explicit click instead of auto-completing with its last child;
+/// v9 adds `archived` so completed rows stay separate from rows the user has
+/// explicitly archived (older completed rows load as completed, not archived).
 /// `reminder_lead_seconds` has always been seconds — an earlier build wrongly
 /// treated v4 as minutes and scaled it.
-pub const TODO_SCHEMA_VERSION: u32 = 8;
+pub const TODO_SCHEMA_VERSION: u32 = 9;
 /// Highest stamp any released build has written (the 3.4.0 export used 5).
-const MAX_KNOWN_TODO_VERSION: u32 = 8;
+const MAX_KNOWN_TODO_VERSION: u32 = 9;
 /// Largest per-task early reminder, in seconds (one day). Shared by input
 /// validation and by the repair of values an earlier build corrupted.
 const MAX_REMINDER_LEAD_SECONDS: u32 = 86_400;
@@ -59,6 +61,7 @@ const ERR_EMPTY_TITLE: &str = "待办内容不能为空";
 const ERR_TITLE_TOO_LONG: &str = "待办内容最多 200 个字符";
 const ERR_FULL: &str = "待办数量已达上限 500 条";
 const ERR_MISSING_ID: &str = "待办不存在";
+const ERR_NOT_DONE: &str = "只有已完成的待办才能归档";
 const ERR_NOTES_TOO_LONG: &str = "备注最多 2000 个字符";
 const ERR_BAD_DATE: &str = "截止日期格式应为 YYYY-MM-DD";
 const ERR_BAD_TIME: &str = "截止时间格式应为 HH:MM 或 HH:MM:SS";
@@ -96,6 +99,10 @@ pub struct TodoItem {
     #[serde(default)]
     pub notes: String,
     pub done: bool,
+    /// Completed rows stay in the completed view until the user explicitly
+    /// archives them. Archived rows are only loaded by the archive view.
+    #[serde(default)]
+    pub archived: bool,
     pub created_at: String,
     #[serde(default)]
     pub done_at: Option<String>,
@@ -236,10 +243,14 @@ pub struct TodoChildStat {
     pub done: usize,
 }
 
-/// Lightweight metadata for normal views that never fetch archived items.
+/// Lightweight metadata for normal views that never fetch completed or
+/// archived items.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TodoSummary {
     pub active: usize,
+    /// Finished rows not yet archived (`done && !archived`).
+    pub completed: usize,
+    /// Rows explicitly archived by the user (`archived`, always also done).
     pub archived: usize,
     pub done_today: usize,
     pub children: BTreeMap<String, TodoChildStat>,
@@ -414,56 +425,75 @@ impl TodoStore {
     }
 
     /// Open items only. Normal views load this instead of the whole list so
-    /// finished rows are neither transferred nor rendered until the archive
-    /// is opened.
+    /// finished rows are neither transferred nor rendered until the completed
+    /// view or archive is opened.
     pub fn list_active(&self) -> Vec<TodoItem> {
         let mut items: Vec<TodoItem> = self
             .items
             .lock()
             .iter()
-            .filter(|item| !item.done)
+            .filter(|item| !item.done && !item.archived)
             .cloned()
             .collect();
         sort_items(&mut items);
         items
     }
 
-    /// Finished items only, newest finish first (top-level rows).
+    /// Completed items that have not been archived yet, newest finish first.
+    /// Loaded only when the completed view is opened.
+    pub fn list_completed(&self) -> Vec<TodoItem> {
+        let mut items: Vec<TodoItem> = self
+            .items
+            .lock()
+            .iter()
+            .filter(|item| item.done && !item.archived)
+            .cloned()
+            .collect();
+        sort_items(&mut items);
+        items
+    }
+
+    /// Explicitly archived items only, newest finish first. Loaded only when
+    /// the archive is opened.
     pub fn list_archived(&self) -> Vec<TodoItem> {
         let mut items: Vec<TodoItem> = self
             .items
             .lock()
             .iter()
-            .filter(|item| item.done)
+            .filter(|item| item.archived)
             .cloned()
             .collect();
         sort_items(&mut items);
         items
     }
 
-    /// Counts for the normal views: active/archived totals, how many finished
-    /// today (local date, matching `done_at`'s wall-clock prefix) and the
-    /// direct-child completion ratio of every parent, including children that
-    /// now live in the archive.
+    /// Counts for the normal views: active/completed/archived totals, how many
+    /// finished today (local date, matching `done_at`'s wall-clock prefix) and
+    /// the direct-child completion ratio of every parent, including children
+    /// that live in the completed view or archive.
     pub fn summary(&self) -> TodoSummary {
         let items = self.items.lock();
         let today = Local::now().format("%Y-%m-%d").to_string();
         let mut active = 0usize;
+        let mut completed = 0usize;
         let mut archived = 0usize;
         let mut done_today = 0usize;
         let mut children: BTreeMap<String, TodoChildStat> = BTreeMap::new();
         for item in items.iter() {
-            if item.done {
+            if item.archived {
                 archived += 1;
-                if item
+            } else if item.done {
+                completed += 1;
+            } else {
+                active += 1;
+            }
+            if item.done
+                && item
                     .done_at
                     .as_deref()
                     .is_some_and(|at| at.starts_with(&today))
-                {
-                    done_today += 1;
-                }
-            } else {
-                active += 1;
+            {
+                done_today += 1;
             }
             if let Some(parent_id) = item.parent_id.as_ref() {
                 let stat = children
@@ -477,6 +507,7 @@ impl TodoStore {
         }
         TodoSummary {
             active,
+            completed,
             archived,
             done_today,
             children,
@@ -585,6 +616,7 @@ impl TodoStore {
             title,
             notes,
             done: false,
+            archived: false,
             created_at: now.to_rfc3339(),
             done_at: None,
             due_date,
@@ -795,6 +827,7 @@ impl TodoStore {
             let mut occurrence = root.clone();
             occurrence.id = format!("t{}-{}", Local::now().timestamp_millis(), seq);
             occurrence.done = false;
+            occurrence.archived = false;
             occurrence.done_at = None;
             occurrence.created_at = Local::now().to_rfc3339();
             occurrence.due_date = Some(next_date);
@@ -806,6 +839,49 @@ impl TodoStore {
         sort_items(&mut next);
         self.commit(&mut items, next)?;
         Ok(TodoDoneResult { item, cascaded })
+    }
+
+    /// Move every completed, not-yet-archived row into the archive. Active and
+    /// already archived rows are left untouched; returns how many rows moved.
+    pub fn archive_completed(&self) -> Result<u32, String> {
+        self.check_writable()?;
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        let mut count = 0u32;
+        for item in next.iter_mut() {
+            if item.done && !item.archived {
+                item.archived = true;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return Ok(0);
+        }
+        self.commit(&mut items, next)?;
+        Ok(count)
+    }
+
+    /// Archive or unarchive one completed row. Archiving an unfinished row is
+    /// rejected; unarchiving keeps the row completed so it returns to the
+    /// completed view rather than the active list.
+    pub fn set_archived(&self, id: &str, archived: bool) -> Result<TodoItem, String> {
+        self.check_writable()?;
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        let index = next
+            .iter()
+            .position(|item| item.id == id)
+            .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        if archived && !next[index].done {
+            return Err(ERR_NOT_DONE.to_string());
+        }
+        if next[index].archived == archived {
+            return Ok(next[index].clone());
+        }
+        next[index].archived = archived;
+        let updated = next[index].clone();
+        self.commit(&mut items, next)?;
+        Ok(updated)
     }
 
     /// Returns how many rows were removed — an item takes its whole subtree
@@ -827,10 +903,12 @@ impl TodoStore {
         Ok(removed)
     }
 
+    /// Clear completed rows that have not been archived. Archived rows stay in
+    /// the archive; active rows stay in the list.
     pub fn clear_done(&self) -> Result<u32, String> {
         self.check_writable()?;
         let mut items = self.items.lock();
-        let (count, next) = Self::retain_undone(&items);
+        let (count, next) = Self::retain_unarchived_done(&items);
         if count == 0 {
             return Ok(0);
         }
@@ -838,14 +916,41 @@ impl TodoStore {
         Ok(count)
     }
 
-    /// Clear finished todos after writing a recovery point beside todos.json.
-    /// The list lock covers the count, snapshot and commit, and a snapshot
-    /// failure aborts before anything is cleared. The snapshot is one-shot: a
-    /// later import or clear overwrites it.
+    /// Clear completed, unarchived todos after writing a recovery point beside
+    /// todos.json. The list lock covers the count, snapshot and commit, and a
+    /// snapshot failure aborts before anything is cleared. The snapshot is
+    /// one-shot: a later import or clear overwrites it.
     pub fn clear_done_with_snapshot(&self) -> Result<u32, String> {
         self.check_writable()?;
         let mut items = self.items.lock();
-        let (count, next) = Self::retain_undone(&items);
+        let (count, next) = Self::retain_unarchived_done(&items);
+        if count == 0 {
+            return Ok(0);
+        }
+        self.write_snapshot_locked(&items)?;
+        self.commit(&mut items, next)?;
+        Ok(count)
+    }
+
+    /// Clear only explicitly archived rows, leaving active and completed rows
+    /// untouched.
+    pub fn clear_archived(&self) -> Result<u32, String> {
+        self.check_writable()?;
+        let mut items = self.items.lock();
+        let (count, next) = Self::retain_unarchived(&items);
+        if count == 0 {
+            return Ok(0);
+        }
+        self.commit(&mut items, next)?;
+        Ok(count)
+    }
+
+    /// Clear archived rows after saving the same recovery snapshot used before
+    /// imports and clear-completed.
+    pub fn clear_archived_with_snapshot(&self) -> Result<u32, String> {
+        self.check_writable()?;
+        let mut items = self.items.lock();
+        let (count, next) = Self::retain_unarchived(&items);
         if count == 0 {
             return Ok(0);
         }
@@ -956,13 +1061,22 @@ impl TodoStore {
         Ok(children)
     }
 
-    /// Split the list into finished rows and the rows that remain. A finished
-    /// child under an unfinished parent is removed on its own. Both clear
-    /// methods use this count so the returned number always matches the commit.
-    fn retain_undone(items: &[TodoItem]) -> (u32, Vec<TodoItem>) {
-        // Keep an unfinished parent even when one of its children is done: the
-        // child row goes, the parent stays trackable.
-        let next: Vec<TodoItem> = items.iter().filter(|item| !item.done).cloned().collect();
+    /// Split the list into completed-but-unarchived rows and the rows that
+    /// remain (active and archived). A finished child under an unfinished
+    /// parent is removed on its own. Both clear-completed methods use this
+    /// count so the returned number always matches the commit.
+    fn retain_unarchived_done(items: &[TodoItem]) -> (u32, Vec<TodoItem>) {
+        let next: Vec<TodoItem> = items
+            .iter()
+            .filter(|item| !(item.done && !item.archived))
+            .cloned()
+            .collect();
+        ((items.len() - next.len()) as u32, next)
+    }
+
+    /// Split the list into archived rows and the rows that remain.
+    fn retain_unarchived(items: &[TodoItem]) -> (u32, Vec<TodoItem>) {
+        let next: Vec<TodoItem> = items.iter().filter(|item| !item.archived).cloned().collect();
         ((items.len() - next.len()) as u32, next)
     }
 
@@ -1021,11 +1135,16 @@ impl TodoFileOut<'_> {
 
 /// Flip one item's completion flag. Re-applying the same value is a no-op so a
 /// double click cannot move an already-finished row to the top of its group.
+/// Reopening an archived row clears its archived flag so it returns to the
+/// active list; completing an unarchived row leaves it in the completed view.
 fn apply_done(items: &mut [TodoItem], id: &str, done: bool, now: &str) {
     if let Some(item) = items.iter_mut().find(|item| item.id == id) {
         if item.done != done {
             item.done = done;
             item.done_at = if done { Some(now.to_string()) } else { None };
+            if !done {
+                item.archived = false;
+            }
         }
     }
 }
@@ -1316,8 +1435,9 @@ fn check_limits(items: &[TodoItem]) -> Result<(), String> {
 /// Every version stamp a released build has written. v1–v5 are the on-disk
 /// layout (identical apart from fields that gained defaults); v5 was stamped
 /// only by the 3.4.0 export and has that same layout. v6 adds `sort_order`,
-/// v7 adds `recurrence_anchor_day`, v8 adds `manual_complete`. Anything above
-/// is a file from a build that knows more than this one.
+/// v7 adds `recurrence_anchor_day`, v8 adds `manual_complete`, v9 adds
+/// `archived`. Anything above is a file from a build that knows more than
+/// this one.
 fn version_supported(version: u32) -> bool {
     (1..=MAX_KNOWN_TODO_VERSION).contains(&version)
 }
@@ -1345,6 +1465,9 @@ fn repair_loaded_items(items: &mut [TodoItem]) {
                 break;
             }
             item.reminder_lead_seconds = Some(seconds / 60);
+        }
+        if !item.done {
+            item.archived = false;
         }
         // v7 adds the monthly anchor: older files derive it from the current
         // due date, while newly written files keep their existing anchor.
@@ -1557,6 +1680,7 @@ mod tests {
             title: title.into(),
             notes: String::new(),
             done: false,
+            archived: false,
             created_at: "2026-12-15T09:00:00+08:00".into(),
             done_at: None,
             due_date: None,
@@ -2746,7 +2870,7 @@ mod tests {
     #[test]
     fn newer_schema_version_is_left_untouched() {
         let dir = TempDir::new("future-version");
-        let original = r#"{"version":9,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        let original = r#"{"version":10,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
         fs::write(dir.file(), original).unwrap();
         let s = store(&dir);
         assert!(s.list().is_empty());
@@ -2910,7 +3034,7 @@ mod tests {
     #[test]
     fn future_version_file_survives_every_mutation_path() {
         let dir = TempDir::new("future-version-write");
-        let original = r#"{"version":9,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        let original = r#"{"version":10,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
         fs::write(dir.file(), original).unwrap();
         let s = store(&dir);
         assert!(s.list().is_empty());
@@ -2935,7 +3059,7 @@ mod tests {
     #[test]
     fn future_version_file_recovers_after_explicit_import() {
         let dir = TempDir::new("future-version-import");
-        let original = r#"{"version":9,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        let original = r#"{"version":10,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
         fs::write(dir.file(), original).unwrap();
         let s = store(&dir);
         // A rejected import must not release the lock.
@@ -3371,7 +3495,7 @@ mod tests {
     }
 
     #[test]
-    fn active_and_archived_lists_split_without_losing_rows() {
+    fn active_completed_and_archived_lists_split_without_losing_rows() {
         let dir = TempDir::new("split-active-archived");
         let s = store(&dir);
         let parent = s.create(input("父")).unwrap();
@@ -3384,23 +3508,153 @@ mod tests {
         assert!(active.iter().any(|item| item.id == parent.id));
         assert!(active.iter().any(|item| item.id == b.id));
         assert!(!active.iter().any(|item| item.id == a.id));
-        let archived = s.list_archived();
-        assert!(archived.iter().all(|item| item.done));
-        assert_eq!(archived.len(), 1);
-        assert_eq!(archived[0].id, a.id);
+        // Completing is not archiving: the row waits in the completed view.
+        let completed = s.list_completed();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].id, a.id);
+        assert!(completed[0].done && !completed[0].archived);
+        assert!(s.list_archived().is_empty());
         // `list` stays complete for export and the reminder scheduler.
         assert_eq!(s.list().len(), 3);
 
-        // Finishing the last open child archives the whole tree.
+        // Only an explicit archive action moves completed rows to the archive.
+        assert_eq!(s.archive_completed().unwrap(), 1);
+        assert!(s.list_completed().is_empty());
+        let archived = s.list_archived();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].id, a.id);
+        assert!(archived[0].done && archived[0].archived);
+        assert_eq!(s.archive_completed().unwrap(), 0, "重复归档不应再改动");
+
+        // Finishing the last open child completes the whole tree; it still
+        // needs another explicit archive action to join the archive.
         s.set_done(&b.id, true).unwrap();
         assert!(s.list_active().is_empty());
+        let completed = s.list_completed();
+        assert_eq!(completed.len(), 2);
+        assert!(completed.iter().all(|item| item.done && !item.archived));
+        assert_eq!(s.list_archived().len(), 1);
+        assert_eq!(s.archive_completed().unwrap(), 2);
         let archived = s.list_archived();
         assert_eq!(archived.len(), 3);
-        assert!(archived.iter().all(|item| item.done));
+        assert!(archived.iter().all(|item| item.done && item.archived));
     }
 
     #[test]
-    fn summary_counts_active_archived_today_and_child_progress() {
+    fn set_archived_moves_single_rows_and_rejects_unfinished_rows() {
+        let dir = TempDir::new("set-archived");
+        let s = store(&dir);
+        let done = s.create(input("完成")).unwrap();
+        let open = s.create(input("进行中")).unwrap();
+        s.set_done(&done.id, true).unwrap();
+        assert_eq!(
+            s.set_archived(&open.id, true).unwrap_err(),
+            ERR_NOT_DONE
+        );
+        let archived = s.set_archived(&done.id, true).unwrap();
+        assert!(archived.done && archived.archived);
+        assert_eq!(s.list_completed().len(), 0);
+        assert_eq!(s.list_archived().len(), 1);
+        let back = s.set_archived(&done.id, false).unwrap();
+        assert!(back.done && !back.archived);
+        assert_eq!(s.list_completed().len(), 1);
+        assert_eq!(s.list_archived().len(), 0);
+        // Unarchiving keeps the completion time; it only leaves the archive.
+        assert_eq!(back.done_at, archived.done_at);
+    }
+
+    #[test]
+    fn reopening_an_archived_row_returns_it_to_the_active_list() {
+        let dir = TempDir::new("reopen-archived");
+        let s = store(&dir);
+        let item = s.create(input("归档后重开")).unwrap();
+        s.set_done(&item.id, true).unwrap();
+        s.archive_completed().unwrap();
+        assert!(s.list_active().is_empty());
+        assert_eq!(s.list_archived().len(), 1);
+        let reopened = s.set_done(&item.id, false).unwrap();
+        assert!(!reopened.item.done);
+        assert!(!reopened.item.archived);
+        assert!(reopened.item.done_at.is_none());
+        assert_eq!(s.list_active().len(), 1);
+        assert!(s.list_completed().is_empty());
+        assert!(s.list_archived().is_empty());
+    }
+
+    #[test]
+    fn legacy_v8_done_rows_load_as_completed_not_archived() {
+        let dir = TempDir::new("legacy-v8-completed");
+        let original = r#"{"version":8,"items":[{"id":"t1-1","title":"旧完成项","done":true,"created_at":"2026-12-01T09:00:00+08:00","done_at":"2026-12-02T10:00:00+08:00"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+        let s = store(&dir);
+        assert!(s.list_active().is_empty());
+        let completed = s.list_completed();
+        assert_eq!(completed.len(), 1);
+        assert!(completed[0].done && !completed[0].archived);
+        assert!(s.list_archived().is_empty());
+        let summary = s.summary();
+        assert_eq!((summary.completed, summary.archived), (1, 0));
+        // The next save stamps v9 and keeps the row completed.
+        s.create(input("新待办")).unwrap();
+        let text = fs::read_to_string(dir.file()).unwrap();
+        assert!(text.contains(&format!("\"version\": {TODO_SCHEMA_VERSION}")));
+        assert!(text.contains("\"archived\": false"));
+    }
+
+    #[test]
+    fn archived_flag_on_unfinished_row_is_repaired_on_load() {
+        let dir = TempDir::new("archived-without-done");
+        let original = r#"{"version":9,"items":[{"id":"t1-1","title":"手改","done":false,"archived":true,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+        let s = store(&dir);
+        let active = s.list_active();
+        assert_eq!(active.len(), 1);
+        assert!(!active[0].archived);
+        assert!(s.list_archived().is_empty());
+    }
+
+    #[test]
+    fn clear_done_keeps_archived_rows_and_clear_archived_keeps_completed_rows() {
+        let dir = TempDir::new("clear-split");
+        let s = store(&dir);
+        let completed = s.create(input("已完成")).unwrap();
+        let archived = s.create(input("已归档")).unwrap();
+        let open = s.create(input("进行中")).unwrap();
+        s.set_done(&completed.id, true).unwrap();
+        s.set_done(&archived.id, true).unwrap();
+        s.set_archived(&archived.id, true).unwrap();
+
+        assert_eq!(s.clear_done().unwrap(), 1);
+        let remaining = s.list();
+        assert!(remaining.iter().any(|item| item.id == archived.id));
+        assert!(remaining.iter().any(|item| item.id == open.id));
+        assert!(!remaining.iter().any(|item| item.id == completed.id));
+
+        assert_eq!(s.clear_archived().unwrap(), 1);
+        let remaining = s.list();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, open.id);
+    }
+
+    #[test]
+    fn clear_archived_with_snapshot_can_restore_archived_rows() {
+        let dir = TempDir::new("clear-archived-snapshot");
+        let s = store(&dir);
+        let archived = s.create(input("归档保留")).unwrap();
+        let completed = s.create(input("已完成保留")).unwrap();
+        s.set_done(&archived.id, true).unwrap();
+        s.archive_completed().unwrap();
+        s.set_done(&completed.id, true).unwrap();
+        assert_eq!(s.clear_archived_with_snapshot().unwrap(), 1);
+        assert!(s.list_archived().is_empty());
+        assert_eq!(s.list_completed().len(), 1);
+        assert_eq!(s.restore_todos_snapshot().unwrap(), 2);
+        assert_eq!(s.list_archived().len(), 1);
+        assert_eq!(s.list_completed().len(), 1);
+    }
+
+    #[test]
+    fn summary_counts_active_completed_archived_today_and_child_progress() {
         let dir = TempDir::new("todo-summary");
         let s = store(&dir);
         let parent = s.create(input("父")).unwrap();
@@ -3410,7 +3664,8 @@ mod tests {
 
         let summary = s.summary();
         assert_eq!(summary.active, 2);
-        assert_eq!(summary.archived, 1);
+        assert_eq!(summary.completed, 1);
+        assert_eq!(summary.archived, 0);
         assert_eq!(summary.done_today, 1);
         assert_eq!(
             summary.children.get(&parent.id),
@@ -3418,15 +3673,27 @@ mod tests {
         );
         assert!(!summary.children.contains_key(&a.id));
 
+        s.archive_completed().unwrap();
+        let summary = s.summary();
+        assert_eq!(summary.completed, 0);
+        assert_eq!(summary.archived, 1);
+        assert_eq!(summary.done_today, 1);
+
         s.set_done(&b.id, true).unwrap();
         let summary = s.summary();
         assert_eq!(summary.active, 0);
-        assert_eq!(summary.archived, 3);
+        assert_eq!(summary.completed, 2);
+        assert_eq!(summary.archived, 1);
         assert_eq!(summary.done_today, 3);
         assert_eq!(
             summary.children.get(&parent.id),
             Some(&TodoChildStat { total: 2, done: 2 })
         );
+
+        s.archive_completed().unwrap();
+        let summary = s.summary();
+        assert_eq!(summary.completed, 0);
+        assert_eq!(summary.archived, 3);
     }
 
     #[test]

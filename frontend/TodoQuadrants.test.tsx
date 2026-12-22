@@ -20,6 +20,7 @@ const item = (
   title,
   notes: "",
   done: false,
+  archived: false,
   created_at: "2026-12-10T09:00:00+08:00",
   done_at: null,
   due_date: null,

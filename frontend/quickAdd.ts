@@ -745,6 +745,7 @@ export function parseQuickAdd(
           title: cleaned,
           notes: "",
           done: false,
+          archived: false,
           created_at: new Date(now).toISOString(),
           done_at: null,
           due_date: state.date,

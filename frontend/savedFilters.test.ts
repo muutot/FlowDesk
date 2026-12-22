@@ -20,6 +20,7 @@ const item = (patch: Partial<TodoItem> = {}): TodoItem => ({
   title: patch.title ?? "写周报",
   notes: patch.notes ?? "给团队",
   done: patch.done ?? false,
+  archived: patch.archived ?? false,
   created_at: "2026-12-09T10:00:00+08:00",
   done_at: patch.done_at ?? null,
   due_date: patch.due_date ?? "2026-12-11",

@@ -9,6 +9,7 @@ const todo = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
   title: id,
   notes: "",
   done: false,
+  archived: false,
   created_at: "2026-12-10T09:00:00+08:00",
   done_at: null,
   due_date: null,

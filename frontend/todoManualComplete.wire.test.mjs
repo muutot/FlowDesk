@@ -35,7 +35,7 @@ describe("手动完成接线", () => {
     expect(service).toContain("manual_complete: false,");
     expect(service).toContain("if (parent.manual_complete) break;");
     expect(service).toContain(
-      "JSON.stringify({ version: 8, items: await listAllTodos() }, null, 2)",
+      "JSON.stringify({ version: 9, items: await listAllTodos() }, null, 2)",
     );
     expect(service).toContain("export async function listAllTodos()");
   });
