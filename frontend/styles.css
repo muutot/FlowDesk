@@ -4397,11 +4397,27 @@ textarea { font-size: inherit; }
   white-space: nowrap;
 }
 .todo-quick-join input,
-.todo-list-tab .todo-compose .todo-quick-join input {
+.todo-create-dialog .todo-create-form .todo-quick-join input {
   flex: 0 0 auto; width: 14px; min-width: 14px; min-height: 14px;
   padding: 0; margin: 0; accent-color: var(--accent-blue);
 }
 .todo-quick-join input:disabled { opacity: .55; cursor: not-allowed; }
+.todo-create-dialog { width: min(560px, 100%); }
+.todo-create-dialog .todo-create-form {
+  flex-direction: column; align-items: stretch; gap: 12px; margin: 16px 0 0;
+}
+.todo-create-dialog .todo-create-form .todo-compose-field { flex: none; }
+.todo-create-dialog .todo-create-form .todo-compose-field input { width: 100%; }
+.todo-create-dialog .todo-create-form input:focus-visible { outline: 2px solid var(--gold-text); outline-offset: 3px; }
+.todo-create-dialog .todo-create-note { margin: 10px 0 0; color: var(--muted); font-size: var(--font-caption); line-height: 1.5; }
+.todo-create-dialog .error-text { margin-top: 0; color: var(--accent-rose-text); }
+.todo-create-actions {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 10px;
+}
+.todo-create-actions .todo-quick-join { margin-right: auto; }
+.todo-create-buttons { display: inline-flex; align-items: center; gap: 8px; }
+.todo-create-dialog .todo-create-buttons button { min-height: 34px; padding: 0 13px; font-size: var(--font-caption); }
 .todo-filter-edit { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
 .todo-review-open { min-height: 30px; padding: 0 9px; font-size: var(--font-caption); }
 .todo-workbench-review { margin: 4px 0 12px; }
@@ -4681,8 +4697,8 @@ textarea { font-size: inherit; }
 :root[data-theme="light"] .todo-actions button:hover { background: rgba(39,43,48,.07); }
 :root[data-theme="light"] .todo-section-head { border-top-color: rgba(39,43,48,.1); }
 @media (max-width: 720px) {
-  .todo-compose { flex-wrap: wrap; }
-  .todo-compose .primary-button { width: 100%; justify-content: center; }
+  .todo-detail .todo-compose { flex-wrap: wrap; }
+  .todo-detail .todo-compose .primary-button { width: 100%; justify-content: center; }
 }
 
 /* ---- 待办 v2：子页签 / 工作台 / 日历 / 详情 ---------------------------- */
@@ -5030,9 +5046,16 @@ textarea { font-size: inherit; }
 .todo-smart-views button.selected { color: var(--text); border-color: var(--accent-blue); background: rgba(56,189,248,.12); }
 .todo-list-toolbar {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  flex-wrap: wrap;
   margin-bottom: 8px;
 }
-.todo-list-toolbar > .app-sort-box { flex: 0 0 auto; }
+.todo-list-toolbar-actions { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.todo-list-toolbar-actions .app-sort-box { flex: 0 0 auto; }
+.todo-list-toolbar-actions .primary-button {
+  display: inline-flex; align-items: center; gap: 5px;
+  min-height: 30px; height: 30px; padding: 0 11px;
+  font-size: var(--font-caption);
+}
 .todo-list-file-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
 .todo-list-file-actions .icon-button { width: 30px; min-height: 30px; height: 30px; }
 .todo-list-toolbar .app-sort-trigger { min-height: 30px; height: 30px; font-size: var(--font-caption); }
@@ -5045,12 +5068,9 @@ textarea { font-size: inherit; }
 
 /* Todo list tab: tighter vertical rhythm than the detail/workbench panels. */
 .todo-list-tab .panel-heading { margin-bottom: 10px; }
-.todo-list-tab .todo-list-toolbar { margin-bottom: 6px; }
+.todo-list-tab .todo-list-toolbar { margin-bottom: 10px; }
 .todo-list-tab .todo-smart-views { gap: 4px; }
 .todo-list-tab .todo-smart-views button { padding: 3px 9px; min-height: 26px; }
-.todo-list-tab .todo-compose { gap: 7px; margin: 6px 0 8px; }
-.todo-list-tab .todo-compose input { min-height: 34px; padding: 0 10px; }
-.todo-list-tab .todo-compose .primary-button { min-height: 34px; padding: 0 12px; }
 .todo-list-tab .todo-list { gap: 3px; }
 .todo-list-tab .todo-row { min-height: 34px; padding: 3px 9px; }
 .todo-list-tab .todo-section-head { margin: 8px 0 4px; padding-top: 7px; }

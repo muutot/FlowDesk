@@ -344,14 +344,19 @@ describe("智能视图与排序同行", () => {
   const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
   const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
-  it("筛选在左、排序在右，共用 todo-list-toolbar 一行", () => {
+  it("筛选在左、排序与新增在右，共用 todo-list-toolbar 一行", () => {
     const start = page.indexOf('className="todo-list-toolbar"');
-    const end = page.indexOf("<form", start);
+    const end = page.indexOf("{items.length === 0 ?", start);
+    expect(end).toBeGreaterThan(start);
     const block = page.slice(start, end);
     expect(block).toContain('className="todo-smart-views"');
     expect(block).toContain('ariaLabel="排序方式"');
+    expect(block).toContain("todo-create-open");
     expect(block.indexOf("todo-smart-views")).toBeLessThan(
       block.indexOf("排序方式"),
+    );
+    expect(block.indexOf("排序方式")).toBeLessThan(
+      block.indexOf("todo-create-open"),
     );
     expect(styles).toContain(".todo-list-toolbar {");
     expect(
@@ -370,7 +375,9 @@ describe("清单页签紧凑布局", () => {
   it("紧凑样式只作用于 todo-list-tab", () => {
     expect(page).toContain('className="todo-list-tab"');
     expect(styles).toContain(".todo-list-tab .todo-row { min-height: 34px");
-    expect(styles).toContain(".todo-list-tab .todo-compose { gap: 7px");
+    expect(styles).toContain(
+      ".todo-list-tab .todo-list-toolbar { margin-bottom: 10px",
+    );
   });
 });
 

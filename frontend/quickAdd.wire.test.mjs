@@ -29,7 +29,7 @@ describe("快速添加接线", () => {
     expect(page).toContain("恢复识别${token.label}");
     expect(page).toContain("setCancelledQuickAddTokens([])");
     expect(page).toContain(
-      "setCancelledQuickAddTokens([]);\n                  if (error)",
+      "setCancelledQuickAddTokens([]);\n                  if (createError)",
     );
     expect(page).toContain("保存并加入我的今天");
     expect(page).toContain('type="checkbox"');
@@ -38,9 +38,18 @@ describe("快速添加接线", () => {
     );
     expect(css).toContain(".todo-quick-join {");
     expect(css).toContain(
-      ".todo-list-tab .todo-compose .todo-quick-join input {",
+      ".todo-create-dialog .todo-create-form .todo-quick-join input {",
     );
     expect(css).toContain(".todo-quick-tokens {");
     expect(css).toContain('.todo-quick-token[aria-pressed="false"] {');
+  });
+
+  it("快速添加表单放在新建待办弹窗中，由上一行新增按钮打开", () => {
+    expect(page).toContain('className="primary-button todo-create-open"');
+    expect(page).toContain('aria-label="新增待办"');
+    expect(page).toContain('className="todo-compose todo-create-form"');
+    expect(page).toContain('aria-label="新建待办"');
+    expect(page).toContain('className="todo-create-dialog"');
+    expect(page).toContain('setDialog({ kind: "create" })');
   });
 });

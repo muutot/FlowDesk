@@ -7,7 +7,7 @@ const page = fs.readFileSync(
 );
 
 describe("待办全局弹窗不依赖当前分组", () => {
-  it("周回顾、筛选编辑、清空已完成与删除确认挂载在根层", () => {
+  it("新建待办、周回顾、筛选编辑、清空已完成与删除确认挂载在根层", () => {
     const listBranchEnd = page.lastIndexOf("        </Panel>");
     const detailPortal = page.indexOf(
       "      {detail &&\n        createPortal(",
@@ -15,6 +15,7 @@ describe("待办全局弹窗不依赖当前分组", () => {
     expect(listBranchEnd).toBeGreaterThan(0);
     expect(detailPortal).toBeGreaterThan(listBranchEnd);
     const mounts = [
+      '{dialog?.kind === "create" && (',
       '{dialog?.kind === "review" && (',
       '{dialog?.kind === "filter-editor" && (',
       "{clearDoneDialog}",
@@ -25,11 +26,12 @@ describe("待办全局弹窗不依赖当前分组", () => {
       expect(at, mount).toBeGreaterThan(listBranchEnd);
       expect(at, mount).toBeLessThan(detailPortal);
     }
-    expect(page.match(/<TodoModal/g) ?? []).toHaveLength(2);
+    expect(page.match(/<TodoModal/g) ?? []).toHaveLength(3);
   });
 
   it("工作台和清单都通过同一动作打开周回顾", () => {
     expect(page).toContain("type TodoDialog =");
+    expect(page).toContain('| { kind: "create" }');
     expect(page).toContain('| { kind: "review" }');
     expect(page).toContain('| { kind: "filter-editor" }');
     expect(page).toContain('| { kind: "clear-done" }');

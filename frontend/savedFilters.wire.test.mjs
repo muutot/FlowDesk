@@ -29,15 +29,16 @@ describe("保存筛选接线", () => {
     );
   });
 
-  it("筛选与周回顾弹窗挂到 body 的视口级遮罩，不被面板裁剪", () => {
+  it("筛选、新建待办与周回顾弹窗挂到 body 的视口级遮罩，不被面板裁剪", () => {
     expect(page).toContain("function TodoModal(");
     expect(page).toContain("createPortal(");
     expect(page).toContain("document.body,");
     expect(page).toContain('role="dialog"');
     expect(page).toContain('aria-modal="true"');
-    expect((page.match(/<TodoModal/g) ?? []).length).toBe(2);
+    expect((page.match(/<TodoModal/g) ?? []).length).toBe(3);
     expect(page).toContain('className="todo-filter-dialog"');
     expect(page).toContain('className="todo-review-dialog"');
+    expect(page).toContain('className="todo-create-dialog"');
     const backdrop =
       css.match(/\.todo-filter-backdrop\s*\{([^}]*)\}/)?.[1] ?? "";
     expect(backdrop).toContain("position: fixed");

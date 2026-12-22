@@ -40,16 +40,21 @@ describe("待办页布局约束", () => {
     expect(row).not.toMatch(/background:\s*#/);
   });
 
-  it("新增行与上方列表之间有间距（贴边会被读成重叠）", () => {
+  it("新建弹窗表单有上边距，详情面板保持自己的间距", () => {
     // .todo-list is `margin: 0` and its `gap` only separates its own items, so
-    // nothing separated the list from the add-row below it: the last row's
-    // border and the input's border landed on adjacent lines and read as one
-    // overlapped box.
-    const compose = css.match(/\.todo-compose \{([^}]*)\}/)?.[1] ?? "";
-    expect(compose).toMatch(/margin:\s*\d+px 0/);
-    expect(compose).not.toMatch(/margin:\s*0 0/);
+    // the old inline add-row needed its own top margin. The add form now lives
+    // in the create dialog, whose form keeps a top margin below the heading.
+    const dialogForm =
+      css.match(/\.todo-create-dialog \.todo-create-form \{([^}]*)\}/)?.[1] ??
+      "";
+    expect(dialogForm).toMatch(/margin:\s*\d+px 0 0/);
+    expect(dialogForm).not.toMatch(/margin:\s*0 0/);
     // The detail panel narrows the gap but must keep a top margin of its own.
-    const detail = css.match(/\.todo-detail \.todo-compose \{([^}]*)\}/)?.[1] ?? "";
+    // (Skip the narrow-viewport rule that only sets flex-wrap.)
+    const detail =
+      [...css.matchAll(/\.todo-detail \.todo-compose \{([^}]*)\}/g)]
+        .map((match) => match[1])
+        .find((body) => body.includes("margin")) ?? "";
     expect(detail).toMatch(/margin:\s*\d+px 0/);
   });
 

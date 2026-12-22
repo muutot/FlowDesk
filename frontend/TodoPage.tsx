@@ -191,11 +191,15 @@ function TodoModal({
   const panelRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
+    const preferred = initialFocusRef?.current;
+    // A disabled initial target (e.g. the create input in plain browser
+    // preview) cannot take focus, so fall through to the first enabled control.
     const target =
-      initialFocusRef?.current ??
-      panelRef.current?.querySelector<HTMLElement>(
-        'button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])',
-      );
+      preferred && !preferred.matches(":disabled")
+        ? preferred
+        : panelRef.current?.querySelector<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), [tabindex]:not([tabindex="-1"])',
+          );
     target?.focus();
     return () => {
       if (previous?.isConnected) previous.focus();
@@ -239,6 +243,7 @@ type TodoTab = "workbench" | "calendar" | "quadrants" | "list" | "meetings";
 // opening them never depends on which tab is active. Using one discriminated
 // union also prevents two dialogs from being open (or stuck) at the same time.
 type TodoDialog =
+  | { kind: "create" }
   | { kind: "review" }
   | { kind: "filter-editor" }
   | { kind: "clear-done" }
@@ -273,6 +278,7 @@ export default function TodoPage() {
     string[]
   >([]);
   const [quickAddJoinMyDay, setQuickAddJoinMyDay] = useState(false);
+  const [createError, setCreateError] = useState("");
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -426,6 +432,17 @@ export default function TodoPage() {
     selectFilterView({ type: "saved", id: result.saved.id });
     setDialog(null);
   };
+  const openCreate = useCallback(() => {
+    setCreateError("");
+    setDialog({ kind: "create" });
+  }, []);
+  const closeCreate = useCallback(() => {
+    // Mirror TodoMeetings: a save in flight owns the dialog until it settles,
+    // otherwise a stale completion would clear or close a reopened dialog.
+    if (busy) return;
+    setCreateError("");
+    setDialog(null);
+  }, [busy]);
 
   const openDetail = (
     id: string,
@@ -508,8 +525,9 @@ export default function TodoPage() {
       : "支持“明天 15:00 !高 #工作”“每周一”“每月”等快捷写法";
 
   const add = () => {
+    if (busy) return;
     if (!quickAdd.ok) {
-      setError(quickAdd.error);
+      setCreateError(quickAdd.error);
       return;
     }
     // Clear the box only after the write landed: a failed save keeps the text
@@ -517,19 +535,20 @@ export default function TodoPage() {
     if (!quickAddCanJoinMyDay && quickAddJoinMyDay) setQuickAddJoinMyDay(false);
     const joinMyDay = quickAddJoinMyDay && quickAddCanJoinMyDay;
     setBusy(true);
-    setError("");
+    setCreateError("");
     void service
       .createTodo(quickAddToTodoInput(quickAdd.patch))
       .then((created) => {
         setDraft("");
         setQuickAddJoinMyDay(false);
         setCancelledQuickAddTokens([]);
+        setDialog(null);
         return reload().then(() => {
           if (joinMyDay && canJoinMyDay(created))
             storeMyDay((prev) => toggleMyDaySelection(prev, created.id));
         });
       })
-      .catch((e) => setError(String(e)))
+      .catch((e) => setCreateError(String(e)))
       .finally(() => setBusy(false));
   };
 
@@ -941,7 +960,7 @@ export default function TodoPage() {
     (action: "add" | "search" | "previous" | "next" | "clear") => {
       setTab("list");
       if (action === "add") {
-        window.requestAnimationFrame(() => composeRef.current?.focus());
+        openCreate();
         return;
       }
       if (action === "search") {
@@ -959,7 +978,7 @@ export default function TodoPage() {
         action === "previous" ? ordered[index - 1] : ordered[index + 1];
       if (target) openDetail(target.id);
     },
-    [ordered, detailId, selectFilterView],
+    [ordered, detailId, selectFilterView, openCreate],
   );
 
   useEffect(() => {
@@ -1259,111 +1278,35 @@ export default function TodoPage() {
                 </button>
               ))}
             </div>
-            <DropdownSelect
-              ariaLabel="排序方式"
-              value={sortBy}
-              options={[
-                { value: "smart", label: "智能排序" },
-                { value: "date", label: "按日期" },
-                { value: "priority", label: "按优先级" },
-                { value: "title", label: "按标题" },
-              ]}
-              onChange={(next: string) => setSortBy(next as typeof sortBy)}
-            />
-          </div>
-
-          <form
-            className="todo-compose"
-            onSubmit={(e) => {
-              e.preventDefault();
-              add();
-            }}
-          >
-            <div className="todo-compose-field">
-              <input
-                ref={composeRef}
+            <div className="todo-list-toolbar-actions">
+              <DropdownSelect
+                ariaLabel="排序方式"
+                value={sortBy}
+                options={[
+                  { value: "smart", label: "智能排序" },
+                  { value: "date", label: "按日期" },
+                  { value: "priority", label: "按优先级" },
+                  { value: "title", label: "按标题" },
+                ]}
+                onChange={(next: string) => setSortBy(next as typeof sortBy)}
+              />
+              <button
+                type="button"
+                className="primary-button todo-create-open"
                 aria-label="新增待办"
-                aria-describedby="todo-quick-add-hint"
                 title="快捷键：A"
-                placeholder="要做什么？可写“明天 15:00 !高 #工作”"
-                maxLength={TODO_TITLE_MAX}
-                value={draft}
-                disabled={!service.desktop && !service.todosDemo}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  setCancelledQuickAddTokens([]);
-                  if (error) setError("");
-                }}
-              />
-              <div
-                id="todo-quick-add-hint"
-                className="todo-quick-hint"
-                role="status"
+                onClick={openCreate}
               >
-                {quickAddHint}
-              </div>
-              {quickAddTokens.length > 0 && (
-                <div
-                  className="todo-quick-tokens"
-                  aria-label="快速添加识别字段"
-                >
-                  {quickAddTokens.map((token) => (
-                    <button
-                      key={token.id}
-                      type="button"
-                      className="todo-quick-token"
-                      aria-pressed={!token.cancelled}
-                      aria-label={
-                        token.cancelled
-                          ? `恢复识别${token.label}`
-                          : `取消识别${token.label}`
-                      }
-                      onClick={() =>
-                        setCancelledQuickAddTokens((current) =>
-                          current.includes(token.id)
-                            ? current.filter((id) => id !== token.id)
-                            : [...current, token.id],
-                        )
-                      }
-                    >
-                      {token.cancelled ? `恢复 ${token.label}` : token.label}
-                    </button>
-                  ))}
-                </div>
-              )}
+                <Plus size={14} aria-hidden="true" />
+                新增
+              </button>
             </div>
-            <label className="todo-quick-join">
-              <input
-                type="checkbox"
-                checked={quickAddJoinMyDay}
-                disabled={
-                  (!service.desktop && !service.todosDemo) ||
-                  busy ||
-                  !quickAddCanJoinMyDay
-                }
-                aria-label="保存并加入我的今天"
-                onChange={(e) => setQuickAddJoinMyDay(e.target.checked)}
-              />
-              保存并加入我的今天
-            </label>
-            <button
-              type="submit"
-              className="primary-button"
-              disabled={
-                (!service.desktop && !service.todosDemo) ||
-                busy ||
-                !draft.trim()
-              }
-            >
-              <Plus size={14} />
-              添加
-            </button>
-          </form>
+          </div>
 
           {items.length === 0 ? (
             <Empty
               text="还没有待办"
-              detail="写下第一件事，它会保存在本机 todos.json，不联网、不上传。"
+              detail="点击上方「新增」写下第一件事，它会保存在本机 todos.json，不联网、不上传。"
             />
           ) : visible.length === 0 ? (
             <Empty
@@ -1796,6 +1739,136 @@ export default function TodoPage() {
               保存筛选
             </button>
           </div>
+        </TodoModal>
+      )}
+
+      {dialog?.kind === "create" && (
+        <TodoModal
+          aria-label="新建待办"
+          className="todo-create-dialog"
+          initialFocusRef={composeRef}
+          onClose={closeCreate}
+        >
+          <div className="dialog-heading">
+            <h2>新建待办</h2>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="关闭新建待办"
+              disabled={busy}
+              onClick={closeCreate}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          {!service.desktop && !service.todosDemo && (
+            <p className="todo-create-note">
+              浏览器预览不会保存待办：请使用桌面端，或打开 ?demo=1 演示模式。
+            </p>
+          )}
+          <form
+            className="todo-compose todo-create-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              add();
+            }}
+          >
+            <div className="todo-compose-field">
+              <input
+                ref={composeRef}
+                aria-label="新增待办"
+                aria-describedby="todo-quick-add-hint"
+                placeholder="要做什么？可写“明天 15:00 !高 #工作”"
+                maxLength={TODO_TITLE_MAX}
+                value={draft}
+                disabled={!service.desktop && !service.todosDemo}
+                onChange={(e) => {
+                  setDraft(e.target.value);
+                  setCancelledQuickAddTokens([]);
+                  if (createError) setCreateError("");
+                }}
+              />
+              <div
+                id="todo-quick-add-hint"
+                className="todo-quick-hint"
+                role="status"
+              >
+                {quickAddHint}
+              </div>
+              {quickAddTokens.length > 0 && (
+                <div
+                  className="todo-quick-tokens"
+                  aria-label="快速添加识别字段"
+                >
+                  {quickAddTokens.map((token) => (
+                    <button
+                      key={token.id}
+                      type="button"
+                      className="todo-quick-token"
+                      aria-pressed={!token.cancelled}
+                      aria-label={
+                        token.cancelled
+                          ? `恢复识别${token.label}`
+                          : `取消识别${token.label}`
+                      }
+                      onClick={() =>
+                        setCancelledQuickAddTokens((current) =>
+                          current.includes(token.id)
+                            ? current.filter((id) => id !== token.id)
+                            : [...current, token.id],
+                        )
+                      }
+                    >
+                      {token.cancelled ? `恢复 ${token.label}` : token.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {createError && (
+              <p className="error-text todo-create-error" role="alert">
+                {createError}
+              </p>
+            )}
+            <div className="todo-create-actions">
+              <label className="todo-quick-join">
+                <input
+                  type="checkbox"
+                  checked={quickAddJoinMyDay}
+                  disabled={
+                    (!service.desktop && !service.todosDemo) ||
+                    busy ||
+                    !quickAddCanJoinMyDay
+                  }
+                  aria-label="保存并加入我的今天"
+                  onChange={(e) => setQuickAddJoinMyDay(e.target.checked)}
+                />
+                保存并加入我的今天
+              </label>
+              <div className="todo-create-buttons">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={busy}
+                  onClick={closeCreate}
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  className="primary-button"
+                  disabled={
+                    (!service.desktop && !service.todosDemo) ||
+                    busy ||
+                    !draft.trim()
+                  }
+                >
+                  <Plus size={14} aria-hidden="true" />
+                  添加
+                </button>
+              </div>
+            </div>
+          </form>
         </TodoModal>
       )}
 
