@@ -70,16 +70,21 @@ describe("已完成与归档独立管理接线", () => {
     );
   });
 
-  it("TodoPage 的已完成按需加载，归档页签只加载显式归档项", () => {
+  it("TodoPage 的已完成按需加载，归档页签只在打开时加载显式归档项", () => {
     expect(page).toContain('{ key: "archive", label: "归档", icon: Archive }');
     expect(page).toContain('import TodoArchive from "./TodoArchive";');
     expect(page).toContain("<TodoArchive");
+    expect(page).toContain('useState<TodoTab>("workbench")');
     expect(page).toContain("const loadCompleted = useCallback(async () => {");
     expect(page).toContain(
       'if (tab === "list" && smartView === "completed") void loadCompleted();',
     );
     expect(page).toContain("const loadArchive = useCallback(async () => {");
-    expect(page).toContain('if (tab === "archive") void loadArchive();');
+    expect(page).toContain("const openArchive = useCallback(() => {");
+    expect(page).toContain('if (entry.key === "archive") openArchive();');
+    expect(page).toContain("openArchive();");
+    // No effect fetches the archive on mount or when another tab is active.
+    expect(page).not.toContain('if (tab === "archive") void loadArchive();');
     expect(page).toContain("onChanged={refreshCurrent}");
     expect((page.match(/listCompletedTodos\(/g) ?? []).length).toBe(1);
     expect((page.match(/listArchivedTodos\(/g) ?? []).length).toBe(1);

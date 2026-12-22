@@ -571,13 +571,17 @@ export default function TodoPage({
     }
   }, []);
 
-  // Completed and archived rows are fetched only while their view is active,
-  // never as part of the normal page load.
+  // Completed rows load only while the completed smart view is active. The
+  // archive list is fetched only from openArchive (clicking the archive tab or
+  // archiving completed rows), never on mount or from the normal page load.
   useEffect(() => {
     if (tab === "list" && smartView === "completed") void loadCompleted();
   }, [tab, smartView, loadCompleted]);
-  useEffect(() => {
-    if (tab === "archive") void loadArchive();
+  const openArchive = useCallback(() => {
+    if (tab !== "archive") {
+      setTab("archive");
+      void loadArchive();
+    }
   }, [tab, loadArchive]);
 
   // Child components (detail, meeting editor) call this after a write; keep the
@@ -1194,7 +1198,7 @@ export default function TodoPage({
       await reload();
       setCompletedItems(null);
       setArchivedItems(null);
-      setTab("archive");
+      openArchive();
       if (count > 0) onToast?.(`已归档 ${count} 条已完成待办`);
     } catch (e) {
       setError(String(e));
@@ -1251,7 +1255,10 @@ export default function TodoPage({
             role="tab"
             aria-selected={tab === entry.key}
             className={tab === entry.key ? "selected" : ""}
-            onClick={() => setTab(entry.key)}
+            onClick={() => {
+              if (entry.key === "archive") openArchive();
+              else setTab(entry.key);
+            }}
           >
             <entry.icon size={14} />
             {entry.label}
