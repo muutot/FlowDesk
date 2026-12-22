@@ -8,13 +8,13 @@ const source = readFileSync(
 );
 const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
-describe("日历只显示父项", () => {
+describe("日历普通分桶只显示父项", () => {
   const calendar = readFileSync(
     new URL("./TodoCalendar.tsx", import.meta.url),
     "utf8",
   );
 
-  it("先过滤掉子项再按日期分桶", () => {
+  it("普通分桶先过滤子项再按日期分桶（我的今天覆盖层单独处理子项）", () => {
     expect(calendar).toContain("items.filter((item) => !item.parent_id)");
     expect(calendar).toContain("bucketByDay(parents, start, end)");
   });
@@ -165,7 +165,9 @@ describe("四项竞品能力接线", () => {
   });
 
   it("日历 chip 可拖拽且格子接收 drop 改期", () => {
-    expect(calendar).toContain("onMove: (item: TodoItem, day: string) => void");
+    expect(calendar).toMatch(
+      /onMove:\s*\(\s*item: TodoItem,\s*day: string,?\s*\)\s*=>\s*void \| boolean \| Promise<void \| boolean>/,
+    );
     expect(calendar).toContain("draggable");
     expect(calendar).toContain("onDrop=");
     expect(page).toContain("onMove={(item, day)");

@@ -4329,12 +4329,13 @@ textarea { font-size: inherit; }
   margin: 12px 0;
 }
 .todo-my-day-grid > :only-child { grid-column: 1 / -1; }
-.todo-my-day-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.todo-my-day-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 4px; }
 .todo-my-day-actions button {
   min-height: 24px; padding: 0 7px; font-size: var(--font-caption); line-height: 1;
 }
 .todo-my-day-actions button[aria-pressed="true"] {
-  border-color: rgb(var(--accent-blue-rgb) / .6); color: var(--accent-blue-text);
+  background: rgba(251,191,36,.14); color: var(--gold-text);
+  box-shadow: inset 0 0 0 1px rgba(251,191,36,.55);
 }
 .todo-my-day-actions button:disabled {
   opacity: .4; cursor: default;
@@ -4349,7 +4350,7 @@ textarea { font-size: inherit; }
 .todo-workbench-actions button:disabled {
   opacity: .4; cursor: default;
 }
-@media (max-width: 760px) {
+@media (max-width: 1280px) {
   .todo-my-day-grid { grid-template-columns: minmax(0, 1fr); }
 }
 .todo-compose {
@@ -4706,6 +4707,28 @@ textarea { font-size: inherit; }
 .todo-row { cursor: default; }
 .todo-row > .todo-body { cursor: pointer; }
 .todo-body small { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+/* My Today rows keep the title, due date and actions on one line: the title
+   shrinks with an ellipsis, while the date and action buttons never wrap. */
+.todo-row.todo-my-day-row { min-height: 34px; padding: 4px 9px; }
+.todo-my-day-row .todo-my-day-body {
+  flex-direction: row; align-items: center; gap: 8px;
+  min-width: 0; text-align: left;
+}
+.todo-my-day-row .todo-my-day-body b { flex: 1 1 auto; min-width: 0; }
+.todo-my-day-row .todo-my-day-body small {
+  flex: 0 0 auto; flex-wrap: nowrap; white-space: nowrap;
+}
+.todo-my-day-focus { flex: 0 0 auto; color: var(--gold-text); }
+/* Browser-preview widths: let the actions drop below the title so the due
+   date can never slide underneath them. The desktop window's 900px minimum
+   never reaches this band. */
+@media (max-width: 640px) {
+  .todo-row.todo-my-day-row { flex-wrap: wrap; }
+  .todo-my-day-row .todo-my-day-body { flex: 1 1 100%; }
+  .todo-my-day-row .todo-my-day-actions {
+    flex: 1 1 100%; justify-content: flex-end; flex-wrap: wrap;
+  }
+}
 .todo-tag {
   padding: 1px 6px; border: 1px solid rgba(255,255,255,.12); border-radius: var(--radius-xs);
   color: var(--muted); font-size: var(--font-caption); background: rgba(255,255,255,.05);
@@ -5881,7 +5904,39 @@ main:has(> .calendar-fill) {
 .todo-cal-priority.p2 { border-color: rgba(251,146,60,.4); background: rgba(251,146,60,.12); color: var(--accent-peach-text); }
 .todo-cal-priority.p1 { border-color: rgba(56,189,248,.38); background: rgba(56,189,248,.12); color: var(--accent-blue-text); }
 .todo-cal-tag { color: var(--muted); font-size: var(--font-caption); white-space: nowrap; }
+.todo-cal-chip.my-day:not(:focus-visible),
+.todo-cal-day-card.my-day:not(:focus-visible) {
+  outline: 2px solid var(--accent-lavender-text);
+  outline-offset: -2px;
+}
+.todo-cal-chip.focus .meeting-chip-icon { color: var(--gold-text); }
+/* The compact month cell hides the icon to protect the title; for a focused
+   item that star is the only cue distinguishing it from a plain My Today
+   chip, so keep it visible. */
+@container month-cell (max-width: 78px) {
+  .meeting-month-cell .todo-cal-chip.focus .meeting-chip-icon { display: inline-flex; }
+}
+.todo-cal-focus {
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 1px 6px; border: 1px solid rgba(251,191,36,.42); border-radius: 999px;
+  background: rgba(251,191,36,.14); color: var(--gold-text);
+  font-size: var(--font-caption); font-weight: 500; white-space: nowrap;
+}
+.todo-cal-myday {
+  display: inline-flex; align-items: center;
+  padding: 1px 6px; border: 1px solid rgba(196,181,253,.4); border-radius: 999px;
+  background: rgba(196,181,253,.12); color: var(--accent-lavender-text);
+  font-size: var(--font-caption); font-weight: 500; white-space: nowrap;
+}
+.todo-legend-ring {
+  display: inline-block; flex: 0 0 auto;
+  width: 11px; height: 11px;
+  border: 2px solid var(--accent-lavender-text);
+  border-radius: var(--radius-xs);
+}
 .todo-legend-normal { --meeting-color: var(--accent-blue); --meeting-text: var(--accent-blue-text); }
 .todo-legend-today { --meeting-color: var(--accent-peach); --meeting-text: var(--accent-peach-text); }
 .todo-legend-overdue { --meeting-color: var(--accent-rose); --meeting-text: var(--accent-rose-text); }
 .todo-legend-done { --meeting-color: var(--muted); --meeting-text: var(--muted); }
+.todo-legend-myday { --meeting-color: var(--accent-lavender); --meeting-text: var(--accent-lavender-text); }
+.todo-legend-focus { --meeting-color: var(--gold); --meeting-text: var(--gold-text); }

@@ -9,12 +9,18 @@ import {
   dismissMyDayLeftover,
   emptyMyDayState,
   formatMyDayState,
+  mergeMyDayIntoDay,
   myDayEstimatedMinutes,
+  myDaySelectedItems,
   parseMyDayState,
+  performCalendarDrop,
   promoteMyDayLeftover,
   reconcileLoadedMyDay,
   reconcileMyDay,
+  removeMyDaySelection,
   reorderMyDaySelection,
+  resolveCalendarDrop,
+  shouldUnplanOnDrop,
   toggleMyDayFocus,
   toggleMyDaySelection,
   type MyDayState,
@@ -273,6 +279,162 @@ describe("我的今天本地选择状态", () => {
     );
     expect(reconcile.changed).toBe(false);
     expect(reconcile.state.selectedIds).toEqual(["c", "a", "b"]);
+  });
+
+  it("已选 ID 按保存顺序解析为未完成条目，含任意层级子项并跳过缺失/已完成", () => {
+    const root = item("root");
+    const child = item("child", { parent_id: "root" });
+    const grand = item("grand", { parent_id: "child" });
+    const done = item("done", { done: true });
+    const blank = item("blank", { title: "  " });
+    expect(
+      myDaySelectedItems(
+        [root, done, child, grand, blank],
+        ["grand", "child", "missing", "done", "blank", "root"],
+      ),
+    ).toEqual([grand, child, root]);
+    expect(myDaySelectedItems([root], [])).toEqual([]);
+  });
+
+  it("日历把「我的今天」按手动顺序放到今天最前，不重复当天到期项，其他日期不变", () => {
+    const dueToday = item("due-today", { due_date: "2026-12-31" });
+    const other = item("other", { due_date: "2026-12-31" });
+    const child = item("child", { parent_id: "root" });
+    expect(
+      mergeMyDayIntoDay(
+        "2026-12-31",
+        "2026-12-31",
+        [dueToday, other],
+        [child, dueToday],
+      ),
+    ).toEqual([child, dueToday, other]);
+    expect(
+      mergeMyDayIntoDay("2026-12-30", "2026-12-31", [dueToday], [child]),
+    ).toEqual([dueToday]);
+    expect(
+      mergeMyDayIntoDay("2026-12-31", "2026-12-31", [dueToday], []),
+    ).toEqual([dueToday]);
+  });
+
+  it("只有从今天的格子拖到其他日期才移出「我的今天」", () => {
+    expect(
+      shouldUnplanOnDrop("2026-12-31", "2027-01-01", "2026-12-31", true),
+    ).toBe(true);
+    expect(
+      shouldUnplanOnDrop("2026-12-31", "2026-12-31", "2026-12-31", true),
+    ).toBe(false);
+    expect(
+      shouldUnplanOnDrop("2026-12-30", "2027-01-01", "2026-12-31", true),
+    ).toBe(false);
+    expect(
+      shouldUnplanOnDrop("2026-12-31", "2027-01-01", "2026-12-31", false),
+    ).toBe(false);
+    expect(shouldUnplanOnDrop("", "2027-01-01", "2026-12-31", true)).toBe(
+      false,
+    );
+  });
+
+  it("移出我的今天幂等，不会把已移出的条目重新加回", () => {
+    const selected = state({ selectedIds: ["a", "b"], focusIds: ["a"] });
+    const removed = removeMyDaySelection(selected, "a");
+    expect(removed.selectedIds).toEqual(["b"]);
+    expect(removed.focusIds).toEqual([]);
+    expect(removeMyDaySelection(removed, "a")).toBe(removed);
+  });
+
+  it("日历拖放只接受顶层条目跨格移动，并从今天拖走时标记移出", () => {
+    const parent = item("parent", { due_date: "2026-12-31" });
+    const child = item("child", {
+      parent_id: "parent",
+      due_date: "2026-12-31",
+    });
+    expect(
+      resolveCalendarDrop(
+        parent,
+        "2026-12-31",
+        "2027-01-01",
+        "2026-12-31",
+        true,
+      ),
+    ).toEqual({ item: parent, day: "2027-01-01", unplan: true });
+    expect(
+      resolveCalendarDrop(
+        parent,
+        "2026-12-30",
+        "2027-01-01",
+        "2026-12-31",
+        true,
+      ),
+    ).toEqual({ item: parent, day: "2027-01-01", unplan: false });
+    expect(
+      resolveCalendarDrop(
+        child,
+        "2026-12-31",
+        "2027-01-01",
+        "2026-12-31",
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      resolveCalendarDrop(
+        parent,
+        "2026-12-31",
+        "2026-12-31",
+        "2026-12-31",
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      resolveCalendarDrop(
+        undefined,
+        "2026-12-31",
+        "2027-01-01",
+        "2026-12-31",
+        true,
+      ),
+    ).toBeNull();
+  });
+
+  it("改期成功后才移出我的今天，失败或抛错时保留原选择", async () => {
+    const parent = item("parent", { due_date: "2026-12-31" });
+    const decision = resolveCalendarDrop(
+      parent,
+      "2026-12-31",
+      "2027-01-01",
+      "2026-12-31",
+      true,
+    );
+    const calls: string[] = [];
+    const remove = (id: string) => calls.push(`remove:${id}`);
+
+    await performCalendarDrop(decision, {
+      onMove: async () => {
+        calls.push("move");
+        return true;
+      },
+      onRemoveFromMyDay: remove,
+    });
+    expect(calls).toEqual(["move", "remove:parent"]);
+
+    calls.length = 0;
+    await performCalendarDrop(decision, {
+      onMove: async () => {
+        calls.push("move");
+        return false;
+      },
+      onRemoveFromMyDay: remove,
+    });
+    expect(calls).toEqual(["move"]);
+
+    calls.length = 0;
+    await performCalendarDrop(decision, {
+      onMove: async () => {
+        calls.push("move");
+        throw new Error("write failed");
+      },
+      onRemoveFromMyDay: remove,
+    });
+    expect(calls).toEqual(["move"]);
   });
 });
 

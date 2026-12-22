@@ -1,0 +1,445 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { renderToStaticMarkup } from "react-dom/server";
+import TodoCalendar, {
+  TodoCalendarChip,
+  TodoCalendarDayCard,
+} from "./TodoCalendar";
+import { performCalendarDrop, resolveCalendarDrop } from "./myDay";
+import { shiftDay, todayKeyOf, weekStart } from "./todos";
+import type { TodoItem } from "./types";
+
+// Freeze the clock so fixtures and the component's own `new Date()` agree even
+// if the suite happens to run across local midnight.
+const FIXED_NOW = new Date(2026, 11, 22, 12, 0);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(FIXED_NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+const item = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
+  id,
+  title: id,
+  notes: "",
+  done: false,
+  created_at: "2020-01-01T09:00:00+08:00",
+  done_at: null,
+  due_date: null,
+  due_time: null,
+  repeat_rule: null,
+  duration_minutes: null,
+  reminder_lead_seconds: null,
+  priority: 0,
+  tags: [],
+  parent_id: null,
+  progress: [],
+  ...extra,
+});
+
+const columnHtml = (html: string, day: string) => {
+  const start = html.indexOf(`data-date="${day}"`);
+  expect(start).toBeGreaterThanOrEqual(0);
+  const next = html.indexOf('data-date="', start + 1);
+  return html.slice(start, next < 0 ? undefined : next);
+};
+
+const chipMarkup = (html: string, id: string) => {
+  const at = html.indexOf(`data-todo-id="${id}"`);
+  expect(at).toBeGreaterThanOrEqual(0);
+  const start = html.lastIndexOf("<button", at);
+  const end = html.indexOf("</button>", at);
+  return html.slice(start, end + "</button>".length);
+};
+
+const countOf = (text: string, needle: string) => text.split(needle).length - 1;
+
+const weekItems = (): TodoItem[] => {
+  const today = todayKeyOf(new Date());
+  const start = weekStart(today);
+  const otherDayInWeek = today === start ? shiftDay(today, 1) : start;
+  return [
+    item("due-today", { title: "今日到期", due_date: today }),
+    item("parent", { title: "父项", due_date: shiftDay(today, 20) }),
+    item("selected-child", {
+      title: "子项计划",
+      parent_id: "parent",
+      due_date: otherDayInWeek,
+    }),
+    item("plain-child", {
+      title: "未选子项",
+      parent_id: "parent",
+      due_date: today,
+    }),
+    item("focus-future", {
+      title: "未来重点",
+      due_date: otherDayInWeek,
+      due_time: "18:00",
+    }),
+    item("undated", { title: "无日期计划" }),
+    item("done-selected", { title: "已完成计划", done: true }),
+    item("other", { title: "普通待办", due_date: otherDayInWeek }),
+  ];
+};
+const selectedIds = [
+  "selected-child",
+  "focus-future",
+  "undated",
+  "done-selected",
+  "missing",
+];
+const focusIds = ["focus-future"];
+
+describe("待办日历显示「我的今天」与重点", () => {
+  const renderWeek = () => {
+    const items = weekItems();
+    const today = todayKeyOf(new Date());
+    const start = weekStart(today);
+    const otherDayInWeek = today === start ? shiftDay(today, 1) : start;
+    const html = renderToStaticMarkup(
+      <TodoCalendar
+        items={items}
+        selectedIds={selectedIds}
+        focusIds={focusIds}
+        onOpen={() => {}}
+        onMove={() => {}}
+      />,
+    );
+    return { html, today, otherDayInWeek };
+  };
+
+  it("今天的格子按手动顺序显示我的今天（含子项），再显示当天到期项", () => {
+    const { html, today } = renderWeek();
+    const todayColumn = columnHtml(html, today);
+    const ids = ["selected-child", "focus-future", "undated", "due-today"];
+    const positions = ids.map((id) =>
+      todayColumn.indexOf(`data-todo-id="${id}"`),
+    );
+    for (const position of positions)
+      expect(position).toBeGreaterThanOrEqual(0);
+    expect([...positions].sort((a, b) => a - b)).toEqual(positions);
+    expect(todayColumn).not.toContain('data-todo-id="plain-child"');
+    expect(html).not.toContain('data-todo-id="done-selected"');
+    expect(html).not.toContain('data-todo-id="missing"');
+  });
+
+  it("我的今天条目在当天格子里只出现一次", () => {
+    const { html, today } = renderWeek();
+    const todayColumn = columnHtml(html, today);
+    for (const id of [
+      "selected-child",
+      "focus-future",
+      "undated",
+      "due-today",
+    ]) {
+      expect(countOf(todayColumn, `data-todo-id="${id}"`)).toBe(1);
+    }
+  });
+
+  it("重点条目带星标与 focus 类，非重点选中项只带 my-day 类，子项不可拖", () => {
+    const { html, today } = renderWeek();
+    const todayColumn = columnHtml(html, today);
+    const focusChip = chipMarkup(todayColumn, "focus-future");
+    expect(focusChip).toContain(" my-day");
+    expect(focusChip).toContain(" focus");
+    expect(focusChip).toContain("lucide-star");
+    expect(focusChip).not.toContain("meeting-kind-dot");
+    expect(focusChip).toContain("，我的今天，今日重点");
+    expect(focusChip).toContain('draggable="true"');
+
+    const childChip = chipMarkup(todayColumn, "selected-child");
+    expect(childChip).toContain(" my-day");
+    expect(childChip).not.toContain(" focus");
+    expect(childChip).toContain("meeting-kind-dot");
+    expect(childChip).not.toContain("lucide-star");
+    expect(childChip).toContain("，我的今天");
+    expect(childChip).not.toContain("今日重点");
+    expect(childChip).toContain('draggable="false"');
+
+    const plainChip = chipMarkup(todayColumn, "due-today");
+    expect(plainChip).not.toContain(" my-day");
+    expect(plainChip).not.toContain(" focus");
+  });
+
+  it("我的今天条目仍保留截止日期位置，未选子项不进入其他日期", () => {
+    const { html, otherDayInWeek } = renderWeek();
+    const otherColumn = columnHtml(html, otherDayInWeek);
+    expect(otherColumn).toContain('data-todo-id="focus-future"');
+    expect(otherColumn).toContain('data-todo-id="other"');
+    expect(otherColumn).not.toContain('data-todo-id="selected-child"');
+    expect(chipMarkup(otherColumn, "focus-future")).toContain(" focus");
+  });
+
+  it("本视图计数按去重后的条目计算", () => {
+    const { html } = renderWeek();
+    // due-today、selected-child、focus-future、undated、other 共 5 条；
+    // focus-future 同时落在今天与截止日，只算一次。
+    expect(html).toContain("本视图 5 条");
+  });
+
+  it("图例包含我的今天与重点，并用描边色块表示我的今天", () => {
+    const { html } = renderWeek();
+    expect(html).toContain("todo-legend-myday");
+    expect(html).toContain("todo-legend-focus");
+    expect(html).toContain("todo-legend-ring");
+    expect(html).toContain("我的今天");
+    expect(html).toContain("重点");
+  });
+
+  it("日视图在今天显示我的今天（含子项），其他日期只显示当天到期的顶层条目", () => {
+    const items = weekItems();
+    const today = todayKeyOf(new Date());
+    const start = weekStart(today);
+    const otherDayInWeek = today === start ? shiftDay(today, 1) : start;
+    const renderDay = (anchor?: string) =>
+      renderToStaticMarkup(
+        <TodoCalendar
+          items={items}
+          selectedIds={selectedIds}
+          focusIds={focusIds}
+          initialScale="day"
+          initialAnchor={anchor}
+          onOpen={() => {}}
+          onMove={() => {}}
+        />,
+      );
+
+    const todayHtml = renderDay();
+    expect(todayHtml).toContain('data-todo-id="selected-child"');
+    expect(todayHtml).toContain('data-todo-id="focus-future"');
+    expect(todayHtml).toContain('data-todo-id="undated"');
+    expect(todayHtml).toContain('data-todo-id="due-today"');
+    expect(todayHtml).not.toContain('data-todo-id="plain-child"');
+    const focusCard = chipMarkup(todayHtml, "focus-future");
+    expect(focusCard).toContain("todo-cal-focus");
+    expect(focusCard).toContain("todo-cal-myday");
+    expect(focusCard).toContain("重点");
+    expect(focusCard).toContain("我的今天");
+    expect(focusCard).toContain("，我的今天，今日重点");
+
+    const otherHtml = renderDay(otherDayInWeek);
+    expect(otherHtml).toContain('data-todo-id="other"');
+    expect(otherHtml).toContain('data-todo-id="focus-future"');
+    expect(otherHtml).not.toContain('data-todo-id="selected-child"');
+    expect(otherHtml).not.toContain('data-todo-id="undated"');
+  });
+
+  it("月视图的补位日期是今天时仍显示我的今天与当天到期项", () => {
+    // 2026-12-30 falls in the leading padding week of the January 2027 grid.
+    vi.setSystemTime(new Date(2026, 11, 30, 12, 0));
+    const items = [
+      item("planned", { title: "计划任务", due_date: "2027-02-01" }),
+      item("padding-due", { title: "补位到期", due_date: "2026-12-30" }),
+    ];
+    const html = renderToStaticMarkup(
+      <TodoCalendar
+        items={items}
+        selectedIds={["planned"]}
+        focusIds={[]}
+        initialScale="month"
+        initialAnchor="2027-01-15"
+        onOpen={() => {}}
+        onMove={() => {}}
+      />,
+    );
+    const todayCell = columnHtml(html, "2026-12-30");
+    expect(todayCell).toContain('data-todo-id="planned"');
+    expect(todayCell).toContain('data-todo-id="padding-due"');
+    expect(todayCell).toContain('data-todo-my-day="true"');
+    expect(todayCell).toContain(" my-day");
+    expect(html).toContain("本视图 2 条");
+  });
+});
+
+describe("待办日历拖放", () => {
+  const parent = item("parent", { title: "父项", due_date: "2026-12-22" });
+  const child = item("child", {
+    title: "子项",
+    parent_id: "parent",
+    due_date: "2026-12-22",
+  });
+
+  it("顶层条目拖到其他日期，从今天拖走时同时移出我的今天", () => {
+    expect(
+      resolveCalendarDrop(
+        parent,
+        "2026-12-22",
+        "2026-12-23",
+        "2026-12-22",
+        true,
+      ),
+    ).toEqual({ item: parent, day: "2026-12-23", unplan: true });
+    expect(
+      resolveCalendarDrop(
+        parent,
+        "2026-12-21",
+        "2026-12-23",
+        "2026-12-22",
+        true,
+      ),
+    ).toEqual({ item: parent, day: "2026-12-23", unplan: false });
+  });
+
+  it("子项、同一格与未知 id 不产生拖放", () => {
+    expect(
+      resolveCalendarDrop(
+        child,
+        "2026-12-22",
+        "2026-12-23",
+        "2026-12-22",
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      resolveCalendarDrop(
+        parent,
+        "2026-12-22",
+        "2026-12-22",
+        "2026-12-22",
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      resolveCalendarDrop(
+        undefined,
+        "2026-12-22",
+        "2026-12-23",
+        "2026-12-22",
+        true,
+      ),
+    ).toBeNull();
+  });
+
+  it("改期成功后才移出我的今天，失败或抛错时保留选择", async () => {
+    const decision = resolveCalendarDrop(
+      parent,
+      "2026-12-22",
+      "2026-12-23",
+      "2026-12-22",
+      true,
+    );
+    const calls: string[] = [];
+    const remove = (id: string) => calls.push(`remove:${id}`);
+
+    await performCalendarDrop(decision, {
+      onMove: async () => {
+        calls.push("move");
+        return true;
+      },
+      onRemoveFromMyDay: remove,
+    });
+    expect(calls).toEqual(["move", "remove:parent"]);
+
+    calls.length = 0;
+    await performCalendarDrop(decision, {
+      onMove: async () => {
+        calls.push("move");
+        return false;
+      },
+      onRemoveFromMyDay: remove,
+    });
+    expect(calls).toEqual(["move"]);
+
+    calls.length = 0;
+    await performCalendarDrop(decision, {
+      onMove: async () => {
+        calls.push("move");
+        throw new Error("write failed");
+      },
+      onRemoveFromMyDay: remove,
+    });
+    expect(calls).toEqual(["move"]);
+  });
+
+  it("不需要移出的拖放只改期", async () => {
+    const decision = resolveCalendarDrop(
+      parent,
+      "2026-12-21",
+      "2026-12-23",
+      "2026-12-22",
+      true,
+    );
+    const calls: string[] = [];
+    await performCalendarDrop(decision, {
+      onMove: () => {
+        calls.push("move");
+        return true;
+      },
+      onRemoveFromMyDay: (id) => calls.push(`remove:${id}`),
+    });
+    expect(calls).toEqual(["move"]);
+  });
+});
+
+describe("待办日历 chip 与日视图卡片", () => {
+  it("重点 chip 用星标替换普通圆点，并记录来源日期", () => {
+    const focusHtml = renderToStaticMarkup(
+      <TodoCalendarChip
+        item={item("focus", { title: "重点任务" })}
+        day="2026-12-22"
+        focus
+        myDay
+        onOpen={() => {}}
+      />,
+    );
+    expect(focusHtml).toContain("todo-cal-chip");
+    expect(focusHtml).toContain("my-day");
+    expect(focusHtml).toContain("focus");
+    expect(focusHtml).toContain("lucide-star");
+    expect(focusHtml).not.toContain("meeting-kind-dot");
+    expect(focusHtml).toContain('draggable="true"');
+    expect(focusHtml).toContain('data-todo-focus="true"');
+    expect(focusHtml).toContain('data-todo-my-day="true"');
+    expect(focusHtml).toContain("，我的今天，今日重点");
+
+    const plainHtml = renderToStaticMarkup(
+      <TodoCalendarChip
+        item={item("plain", { title: "普通任务" })}
+        day="2026-12-22"
+        focus={false}
+        myDay={false}
+        onOpen={() => {}}
+      />,
+    );
+    expect(plainHtml).toContain("meeting-kind-dot");
+    expect(plainHtml).not.toContain("lucide-star");
+  });
+
+  it("日视图卡片为重点显示重点徽标，为重点的我的今天同时保留两个徽标", () => {
+    const focusHtml = renderToStaticMarkup(
+      <TodoCalendarDayCard
+        item={item("focus", {
+          title: "重点任务",
+          due_date: "2026-12-22",
+          due_time: "18:00",
+        })}
+        focus
+        myDay
+        onOpen={() => {}}
+      />,
+    );
+    expect(focusHtml).toContain("todo-cal-focus");
+    expect(focusHtml).toContain("todo-cal-myday");
+    expect(focusHtml).toContain("重点");
+    expect(focusHtml).toContain("我的今天");
+    expect(focusHtml).toContain("，我的今天，今日重点");
+    expect(focusHtml).toContain('data-todo-focus="true"');
+    expect(focusHtml).toContain('data-todo-my-day="true"');
+    expect(focusHtml).toContain("18:00");
+
+    const myDayHtml = renderToStaticMarkup(
+      <TodoCalendarDayCard
+        item={item("planned", { title: "计划任务" })}
+        focus={false}
+        myDay
+        onOpen={() => {}}
+      />,
+    );
+    expect(myDayHtml).toContain("todo-cal-myday");
+    expect(myDayHtml).toContain("我的今天");
+    expect(myDayHtml).not.toContain("todo-cal-focus");
+    expect(myDayHtml).not.toContain("重点");
+  });
+});

@@ -162,6 +162,103 @@ export function reconcileLoadedMyDay(
   return reconcileMyDay(state, items, now);
 }
 
+/**
+ * Resolve saved My Today ids to the current unfinished todos in the saved
+ * order. Missing, completed and blank items are skipped so a stale local
+ * selection can never render a ghost row.
+ */
+export function myDaySelectedItems(
+  items: TodoItem[],
+  ids: string[],
+): TodoItem[] {
+  const byId = new Map(
+    items.filter(canJoinMyDay).map((item) => [item.id, item]),
+  );
+  return ids.flatMap((id) => {
+    const item = byId.get(id);
+    return item ? [item] : [];
+  });
+}
+
+/**
+ * Place My Today selections on today's calendar cell ahead of the day's
+ * regular bucket, in manual order. Sub-items are included because joining
+ * My Today is an explicit choice; items already bucketed there are not
+ * repeated.
+ */
+export function mergeMyDayIntoDay(
+  day: string,
+  today: string,
+  dayItems: TodoItem[],
+  myDayItems: TodoItem[],
+): TodoItem[] {
+  if (day !== today || myDayItems.length === 0) return dayItems;
+  const planned = new Set(myDayItems.map((item) => item.id));
+  return [...myDayItems, ...dayItems.filter((item) => !planned.has(item.id))];
+}
+
+/**
+ * Dragging a planned item out of today's calendar cell also removes it from
+ * My Today, so the chip moves instead of staying pinned to today as well.
+ */
+export function shouldUnplanOnDrop(
+  sourceDay: string,
+  targetDay: string,
+  today: string,
+  planned: boolean,
+): boolean {
+  return planned && sourceDay === today && targetDay !== today;
+}
+
+/** What dropping a calendar chip does. Top-level items own the date buckets;
+ *  sub-items only appear through today's My Today overlay, so dragging one to
+ *  another day would make its only calendar placement vanish. Drops on the
+ *  same cell and unknown ids are ignored. */
+export type CalendarDropDecision = {
+  item: TodoItem;
+  day: string;
+  unplan: boolean;
+};
+
+export function resolveCalendarDrop(
+  item: TodoItem | undefined,
+  sourceDay: string,
+  targetDay: string,
+  today: string,
+  planned: boolean,
+): CalendarDropDecision | null {
+  if (!item || item.parent_id) return null;
+  if (sourceDay === targetDay) return null;
+  return {
+    item,
+    day: targetDay,
+    unplan: shouldUnplanOnDrop(sourceDay, targetDay, today, planned),
+  };
+}
+
+/** Apply a drop: only remove the item from My Today after the reschedule
+ *  actually succeeded, so a failed write keeps the previous selection. */
+export async function performCalendarDrop(
+  decision: CalendarDropDecision | null,
+  handlers: {
+    onMove: (
+      item: TodoItem,
+      day: string,
+    ) => void | boolean | Promise<void | boolean>;
+    onRemoveFromMyDay?: (id: string) => void;
+  },
+): Promise<void> {
+  if (!decision) return;
+  let moved: void | boolean;
+  try {
+    moved = await handlers.onMove(decision.item, decision.day);
+  } catch {
+    return;
+  }
+  if (moved === false) return;
+  if (decision.unplan) handlers.onRemoveFromMyDay?.(decision.item.id);
+}
+
 export function myDayEstimatedMinutes(selectedItems: TodoItem[]): number {
   return selectedItems.reduce((total, item) => {
     const minutes = item.duration_minutes;
@@ -187,6 +284,17 @@ export function toggleMyDaySelection(
       ? state.focusIds.filter((item) => item !== id)
       : state.focusIds,
   };
+}
+
+/** Idempotent removal used by calendar drops, so a stale callback cannot
+ *  re-add an item the user already removed. */
+export function removeMyDaySelection(
+  state: MyDayState,
+  id: string,
+): MyDayState {
+  return state.selectedIds.includes(id)
+    ? toggleMyDaySelection(state, id)
+    : state;
 }
 
 export function toggleMyDayFocus(state: MyDayState, id: string): MyDayState {

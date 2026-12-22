@@ -47,9 +47,11 @@ import {
   dismissMyDayLeftover,
   emptyMyDayState,
   formatMyDayState,
+  myDaySelectedItems,
   parseMyDayState,
   promoteMyDayLeftover,
   reconcileLoadedMyDay,
+  removeMyDaySelection,
   reorderMyDaySelection,
   toggleMyDayFocus,
   toggleMyDaySelection,
@@ -336,21 +338,13 @@ export default function TodoPage() {
   useEffect(() => {
     if (itemsLoaded && myDayView.changed) storeMyDay(myDayView.state);
   }, [itemsLoaded, myDayView, storeMyDay]);
-  const myDayItems = useMemo(() => {
-    const byId = new Map(
-      items.filter(canJoinMyDay).map((item) => [item.id, item]),
-    );
-    return {
-      selected: myDayView.state.selectedIds.flatMap((id) => {
-        const item = byId.get(id);
-        return item ? [item] : [];
-      }),
-      leftovers: myDayView.state.leftoverIds.flatMap((id) => {
-        const item = byId.get(id);
-        return item ? [item] : [];
-      }),
-    };
-  }, [items, myDayView.state]);
+  const myDayItems = useMemo(
+    () => ({
+      selected: myDaySelectedItems(items, myDayView.state.selectedIds),
+      leftovers: myDaySelectedItems(items, myDayView.state.leftoverIds),
+    }),
+    [items, myDayView.state],
+  );
   const [filterEditorError, setFilterEditorError] = useState("");
   const [reviewStep, setReviewStep] = useState<WeeklyReviewStep>("inbox");
   const [reviewDecisions, setReviewDecisions] = useState<
@@ -484,14 +478,16 @@ export default function TodoPage() {
     void reload();
   }, [reload]);
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = async (fn: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true);
     setError("");
     try {
       await fn();
       await reload();
+      return true;
     } catch (e) {
       setError(String(e));
+      return false;
     } finally {
       setBusy(false);
     }
@@ -1122,9 +1118,14 @@ export default function TodoPage() {
       ) : tab === "calendar" ? (
         <TodoCalendar
           items={items}
+          selectedIds={myDayView.state.selectedIds}
+          focusIds={myDayView.state.focusIds}
           onOpen={(item) => openDetail(item.id)}
           onMove={(item, day) =>
-            void run(() => service.updateTodo(item.id, { due_date: day }))
+            run(() => service.updateTodo(item.id, { due_date: day }))
+          }
+          onRemoveFromMyDay={(id) =>
+            storeMyDay((prev) => removeMyDaySelection(prev, id))
           }
         />
       ) : tab === "quadrants" ? (

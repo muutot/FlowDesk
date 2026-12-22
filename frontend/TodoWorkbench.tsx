@@ -1,3 +1,4 @@
+import { Star } from "lucide-react";
 import { myDayEstimatedMinutes } from "./myDay";
 import type { TodoItem } from "./types";
 import { Panel, Note } from "./components";
@@ -157,10 +158,18 @@ export default function TodoWorkbench({
     <li key={item.id} className="todo-row todo-my-day-row">
       <button
         type="button"
-        className="todo-body"
-        aria-label={`打开待办：${item.title}`}
+        className="todo-body todo-my-day-body"
+        aria-label={`打开待办：${item.title}${mode === "selected" && focusIds.includes(item.id) ? "，今日重点" : ""}`}
         onClick={() => onOpen(item)}
       >
+        {mode === "selected" && focusIds.includes(item.id) && (
+          <Star
+            size={11}
+            className="todo-my-day-focus"
+            aria-hidden="true"
+            fill="currentColor"
+          />
+        )}
         <b>{item.title}</b>
         {item.due_date && (
           <small>

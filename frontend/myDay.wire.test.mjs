@@ -9,6 +9,10 @@ const workbench = fs.readFileSync(
   new URL("./TodoWorkbench.tsx", import.meta.url),
   "utf8",
 );
+const calendar = fs.readFileSync(
+  new URL("./TodoCalendar.tsx", import.meta.url),
+  "utf8",
+);
 const css = fs.readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
 describe("我的今天接线", () => {
@@ -114,5 +118,66 @@ describe("我的今天接线", () => {
     expect(workbench).not.toContain("animate(");
     expect(workbench).not.toContain("useEffect");
     expect(page).not.toContain("animate(");
+  });
+
+  it("我的今天每行单行显示：标题与日期同行，右侧按钮不换行，窄屏回退", () => {
+    expect(workbench).toContain('className="todo-body todo-my-day-body"');
+    expect(workbench).toContain("todo-my-day-focus");
+    expect(css).toMatch(
+      /\.todo-my-day-row \.todo-my-day-body \{[^}]*flex-direction:\s*row/,
+    );
+    expect(css).toMatch(
+      /\.todo-my-day-row \.todo-my-day-body \{[^}]*text-align:\s*left/,
+    );
+    expect(css).toMatch(
+      /\.todo-my-day-row \.todo-my-day-body b \{[^}]*flex:\s*1 1 auto[^}]*min-width:\s*0/,
+    );
+    expect(css).toMatch(/\.todo-my-day-actions \{[^}]*flex-wrap:\s*nowrap/);
+    expect(css).toMatch(
+      /\.todo-my-day-row \.todo-my-day-body small \{[^}]*flex:\s*0 0 auto[^}]*white-space:\s*nowrap/,
+    );
+    // 省略号来自通用标题规则；单行布局依赖它截断过长标题。
+    const titleRule = css.match(/\.todo-body b\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(titleRule).toMatch(/overflow:\s*hidden/);
+    expect(titleRule).toMatch(/text-overflow:\s*ellipsis/);
+    expect(titleRule).toMatch(/white-space:\s*nowrap/);
+    // 窄屏浏览器预览允许操作按钮换到下一行，避免日期压到按钮下面。
+    expect(css).toMatch(
+      /@media \(max-width: 640px\) \{[\s\S]*?\.todo-row\.todo-my-day-row \{ flex-wrap: wrap; \}/,
+    );
+    // 两列「我的今天」在 1280px 以下改为单列，避免标题被按钮挤成几个字。
+    expect(css).toMatch(
+      /@media \(max-width: 1280px\) \{\s*\.todo-my-day-grid \{ grid-template-columns: minmax\(0, 1fr\); \}/,
+    );
+  });
+
+  it("日历在今天显示我的今天（含子项）与重点，拖放成功后才移出选择", () => {
+    const calendarStart = page.indexOf("<TodoCalendar");
+    expect(calendarStart).toBeGreaterThanOrEqual(0);
+    const calendarEnd = page.indexOf("/>", calendarStart);
+    expect(calendarEnd).toBeGreaterThan(calendarStart);
+    const calendarBlock = page.slice(calendarStart, calendarEnd + 2);
+    expect(calendarBlock).toContain(
+      "selectedIds={myDayView.state.selectedIds}",
+    );
+    expect(calendarBlock).toContain("focusIds={myDayView.state.focusIds}");
+    expect(calendarBlock).toMatch(
+      /onRemoveFromMyDay=\{\(id\)\s*=>[\s\S]*removeMyDaySelection\(prev,\s*id\)/,
+    );
+    expect(calendarBlock).toMatch(/onMove=\{\(item,\s*day\)\s*=>\s*run\(/);
+    expect(calendar).toContain("myDaySelectedItems(items, selectedIds)");
+    expect(calendar).toMatch(
+      /mergeMyDayIntoDay\(\s*day,\s*today,\s*buckets\.get\(day\) \?\? \[\],\s*myDayItems,?\s*\)/,
+    );
+    expect(calendar).toContain("resolveCalendarDrop(");
+    expect(calendar).toContain("performCalendarDrop(");
+    expect(calendar).toContain(
+      'e.dataTransfer.setData("application/x-todo-day", day)',
+    );
+    expect(calendar).toContain("todo-cal-focus");
+    expect(calendar).toContain("todo-cal-myday");
+    expect(css).toContain(".todo-cal-chip.my-day:not(:focus-visible),");
+    expect(css).toContain(".todo-legend-ring");
+    expect(css).toContain(".todo-legend-focus");
   });
 });

@@ -270,12 +270,17 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
       [".meeting-day-time small", "var(--meeting-text)"],
       [".meeting-repeat-summary", "var(--meeting-text)"],
       [".todo-stat-grid svg", "var(--accent-blue-text)"],
+      [".todo-cal-focus", "var(--gold-text)"],
+      [".todo-cal-myday", "var(--accent-lavender-text)"],
     ];
     for (const [selector, expected] of expectations) {
       expect(declaration(selectorBody(src, selector, "color"), "color")).toBe(
         expected,
       );
     }
+    expect(
+      declaration(selectorBody(src, ".todo-legend-ring", "border"), "border"),
+    ).toContain("var(--accent-lavender-text)");
     expect(
       declaration(
         selectorBody(src, ".meeting-kind-badge, .meeting-kind-pill", "color"),
@@ -301,6 +306,8 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
       ".todo-legend-normal",
       ".todo-legend-today",
       ".todo-legend-overdue",
+      ".todo-legend-myday",
+      ".todo-legend-focus",
     ]) {
       expect(selectorBody(src, selector, "--meeting-text")).toContain(
         "--meeting-text:",
@@ -360,6 +367,8 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
       [".todo-cal-priority.p3", "--accent-rose-text"],
       [".todo-cal-priority.p2", "--accent-peach-text"],
       [".todo-cal-priority.p1", "--accent-blue-text"],
+      [".todo-cal-focus", "--gold-text"],
+      [".todo-cal-myday", "--accent-lavender-text"],
     ] as const) {
       const body = selectorBody(cleanCss, selector, "color");
       expect(declaration(body, "color")).toBe(`var(${tokenName})`);
@@ -369,6 +378,36 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
         contrast(text, over(fill, surfaces.light)),
         `${selector} tinted pill`,
       ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
+  it("我的今天描边使用 --accent-lavender-text，两种主题下与条目底色对比度 >= 3:1", () => {
+    const ring = selectorBody(
+      cleanCss,
+      ".todo-cal-chip.my-day:not(:focus-visible), .todo-cal-day-card.my-day:not(:focus-visible)",
+      "outline",
+    );
+    expect(declaration(ring, "outline")).toContain(
+      "var(--accent-lavender-text)",
+    );
+    const soft = parseColor(
+      declaration(
+        selectorBody(
+          cleanCss,
+          ".todo-cal-chip, .todo-cal-day-card",
+          "--meeting-soft",
+        ),
+        "--meeting-soft",
+      ),
+    );
+    for (const theme of ["light", "dark"] as const) {
+      const ringColor = parseColor(
+        effectiveVar(theme, "--accent-lavender-text"),
+      );
+      expect(
+        contrast(ringColor, over(soft, surfaces[theme])),
+        `${theme} My Today outline`,
+      ).toBeGreaterThanOrEqual(3);
     }
   });
 
