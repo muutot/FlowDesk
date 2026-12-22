@@ -33,11 +33,11 @@ describe("清空已完成前确认并保存快照", () => {
   it("确认弹窗显示完整已完成行数与快照说明后调用快照动作", () => {
     expect(page).toContain('setDialog({ kind: "clear-done" })');
     expect(page).toContain(
-      "const doneRowCount = items.filter((item) => item.done).length;",
-    );
-    expect(page).toContain(
       "将删除 ${doneRowCount} 条已完成的待办（含已完成父项和子项）",
     );
+    expect(page).toContain("summary?.archived ??");
+    expect(page).toContain("archivedItems?.filter((item) => item.done).length");
+    expect(read("TodoArchive.tsx")).toContain("清空已完成");
     expect(page).toContain("清空已完成？");
     expect(page).toContain("删除前会在本机保存一份快照");
     expect(page).toContain("确认清空");

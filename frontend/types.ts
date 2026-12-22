@@ -142,6 +142,15 @@ export type TodoItem = {
   manual_complete?: boolean;
   progress: TodoProgress[];
 };
+/** Direct-child completion counts for one parent. */
+export type TodoChildStat = { total: number; done: number };
+/** Lightweight counts for normal views that never load archived items. */
+export type TodoSummary = {
+  active: number;
+  archived: number;
+  done_today: number;
+  children: Record<string, TodoChildStat>;
+};
 /** Fields accepted when creating a todo; every field but `title` is optional. */
 export type TodoInput = {
   title: string;

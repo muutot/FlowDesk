@@ -1,11 +1,10 @@
 import { Star } from "lucide-react";
 import { myDayEstimatedMinutes } from "./myDay";
-import type { TodoItem } from "./types";
+import type { TodoChildStat, TodoItem } from "./types";
 import { Panel, Note } from "./components";
 import {
   buildTodoTree,
   canJoinMyDay,
-  childProgress,
   dueState,
   formatDueLabel,
   todoStats,
@@ -14,6 +13,11 @@ import {
 
 type WorkbenchProps = {
   items: TodoItem[];
+  /** Finished-today count from the backend summary; archived rows are not
+   *  loaded in normal views, so `todoStats(items)` alone would read zero. */
+  doneToday?: number;
+  /** Direct-child counts including archived children. */
+  childStats?: Record<string, TodoChildStat>;
   onOpen: (item: TodoItem) => void;
   busy?: boolean;
   selectedIds?: string[];
@@ -39,6 +43,8 @@ type WorkbenchProps = {
  */
 export default function TodoWorkbench({
   items,
+  doneToday,
+  childStats,
   onOpen,
   busy = false,
   selectedIds = [],
@@ -77,7 +83,12 @@ export default function TodoWorkbench({
     dueActions = false,
   ) => {
     const state = dueState(parent);
-    const ratio = childProgress(children);
+    const childStat = childStats?.[parent.id];
+    const childTotal = childStat ? childStat.total : children.length;
+    const childDone = childStat
+      ? childStat.done
+      : children.filter((c) => c.done).length;
+    const ratio = childTotal > 0 ? childDone / childTotal : 0;
     return (
       <li key={parent.id} className="todo-row">
         <div
@@ -99,9 +110,9 @@ export default function TodoWorkbench({
                 {formatDueLabel(parent)}
               </span>
             )}
-            {children.length > 0 && (
+            {childTotal > 0 && (
               <span className="todo-child-count">
-                {children.filter((c) => c.done).length}/{children.length} 子项
+                {childDone}/{childTotal} 子项
               </span>
             )}
             {parent.tags.map((tag) => (
@@ -111,7 +122,7 @@ export default function TodoWorkbench({
             ))}
           </small>
         </div>
-        {children.length > 0 && (
+        {childTotal > 0 && (
           <span className="todo-mini-bar" aria-hidden="true">
             <i style={{ width: `${ratio * 100}%` }} />
           </span>
@@ -268,7 +279,7 @@ export default function TodoWorkbench({
         <div>
           <span>今天完成</span>
           <strong>
-            {stats.doneToday}
+            {doneToday ?? stats.doneToday}
             <small>条</small>
           </strong>
         </div>

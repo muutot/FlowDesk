@@ -20,34 +20,48 @@ describe("日历普通分桶只显示父项", () => {
   });
 });
 
-describe("完成子项留在父项下", () => {
+describe("已完成项移到归档页签管理", () => {
   const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const archive = readFileSync(
+    new URL("./TodoArchive.tsx", import.meta.url),
+    "utf8",
+  );
 
-  it("整棵树从完整列表构建，再按顶层父项分活动/归档", () => {
-    expect(page).toContain("const allTree = buildTodoTree(ordered)");
-    expect(page).toContain("allTree.filter(({ parent }) => !parent.done)");
-    expect(page).toContain("allTree.filter(({ parent }) => parent.done)");
+  it("日常清单只从活动项构建树，已完成项只在归档中加载和分组", () => {
+    expect(page).toContain("const tree = buildTodoTree(ordered)");
+    expect(page).not.toContain("doneTree");
+    expect(page).toContain("service.listArchivedTodos()");
+    expect(page).toContain("<TodoArchive");
+    expect(archive).toContain(
+      "const tree = useMemo(() => buildTodoTree(ordered), [ordered]);",
+    );
+    expect(archive).toContain("tree.map(({ parent, children }) =>");
   });
 });
 
 describe("父项进度只数子项，不含父项", () => {
   const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
 
-  it("分子分母都只看 children", () => {
-    expect(page).toContain("children.filter((child) => child.done).length");
-    expect(page).toContain("{children.length}");
+  it("分子分母都只看子项统计，不含父项", () => {
+    expect(page).toContain("const childStat = summary?.children[item.id];");
+    expect(page).toContain(
+      "const childTotal = childStat ? childStat.total : children.length;",
+    );
+    expect(page).toContain("{childDone}/{childTotal}");
     expect(page).not.toContain("children.length + 1");
   });
 });
 
-describe("已完成分组不渲染子项", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+describe("归档只画顶层行，不渲染子项", () => {
+  const archive = readFileSync(
+    new URL("./TodoArchive.tsx", import.meta.url),
+    "utf8",
+  );
 
-  it("doneTree 只画顶层父项，不再展开 todo-children", () => {
-    expect(page).toContain("doneTree.map(({ parent, children }) =>");
-    const done = page.indexOf("doneTree.map");
-    const after = page.slice(done, done + 500);
-    expect(after).not.toContain("todo-children");
+  it("归档行显示子项数量，不展开 todo-children", () => {
+    expect(archive).toContain("tree.map(({ parent, children }) =>");
+    expect(archive).toContain("{childCount} 个子项");
+    expect(archive).not.toContain("todo-children");
   });
 });
 
@@ -153,12 +167,13 @@ describe("四项竞品能力接线", () => {
     );
   });
 
-  it("智能视图包含今天/重要/计划/已完成", () => {
+  it("智能视图包含今天/重要/计划，已完成不再混入清单", () => {
     expect(page).toContain('className="todo-smart-views"');
     expect(page).toContain('case "today"');
     expect(page).toContain('case "important"');
     expect(page).toContain('case "planned"');
-    expect(page).toContain('case "completed"');
+    expect(page).not.toContain('case "completed"');
+    expect(page).not.toContain('completed: "已完成"');
     expect(page).toContain("base.filter(isImportantTodo)");
     expect(page).toContain("new Set(myDayView.state.selectedIds)");
     expect(page).toContain("matchesTodaySmartView(i, today, myDaySelectedIds)");
@@ -178,18 +193,19 @@ describe("四项竞品能力接线", () => {
 
 describe("清单列表无嵌套 li", () => {
   const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const archive = readFileSync(
+    new URL("./TodoArchive.tsx", import.meta.url),
+    "utf8",
+  );
 
   it("分组容器用 div，只有 todo-row 是 li（避免非法嵌套）", () => {
     expect(page).toContain('<div key={parent.id} className="todo-group">');
-    expect(page).toContain('<div key={parent.id} className="todo-done-row">');
     expect(page).not.toContain('<li key={parent.id} className="todo-group">');
-    expect(page).not.toContain(
-      '<li key={parent.id} className="todo-done-row">',
-    );
     expect(page).toContain("<li");
     expect(page).toContain(
       'className={"todo-row" + (item.done ? " done" : "")}',
     );
+    expect(archive).toContain('className="todo-row done todo-archive-row"');
   });
 
   it("双击条目行切换子项，过滤控件并在编辑时停用", () => {
@@ -613,15 +629,16 @@ describe("行内有独立详情图标", () => {
   });
 });
 
-describe("已完成项显示子项数", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+describe("归档项显示子项数", () => {
+  const archive = readFileSync(
+    new URL("./TodoArchive.tsx", import.meta.url),
+    "utf8",
+  );
 
-  it("已完成父项旁标出子项数量，且随行内 flex 排布", () => {
-    expect(page).toContain('className="todo-done-row"');
-    expect(page).toContain('className="todo-done-children"');
-    expect(page).toContain("{doneChildCount} 个子项");
-    // 子项数作为列表行的尾随元素渲染，不再绝对定位盖到优先级点或进展按钮上。
-    expect(page).toContain("listRow(parent, [], false, children.length)");
+  it("归档父项旁标出子项数量，且随行内 flex 排布", () => {
+    expect(archive).toContain("childCountById");
+    expect(archive).toContain('className="todo-child-count"');
+    expect(archive).toContain("{childCount} 个子项");
   });
 });
 

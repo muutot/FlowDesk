@@ -1437,6 +1437,47 @@ export default function TodoMeetings({
   const [editor, setEditor] = useState<MeetingEditorState | null>(null);
   const editable = service.desktop || service.todosDemo;
 
+  // Completed todos live in the archive and are not part of the active list.
+  // Resolve only the ids linked from meetings so existing links (and day-card
+  // counts) stay valid without loading the whole archive. Re-resolve whenever
+  // the active list or links change so deleted/edited rows are reflected.
+  const [resolvedTodos, setResolvedTodos] = useState<TodoItem[]>([]);
+  const linkedTodoIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const meeting of meetings)
+      for (const data of Object.values(meeting.occurrences ?? {}))
+        for (const id of data.todo_ids ?? []) ids.add(id);
+    return ids;
+  }, [meetings]);
+  useEffect(() => {
+    const activeIds = new Set(todos.map((todo) => todo.id));
+    const missing = [...linkedTodoIds].filter((id) => !activeIds.has(id));
+    if (missing.length === 0) {
+      setResolvedTodos((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+    let cancelled = false;
+    void service
+      .getTodoSubtrees(missing)
+      .then((rows) => {
+        if (cancelled) return;
+        setResolvedTodos((prev) =>
+          JSON.stringify(prev) === JSON.stringify(rows) ? prev : rows,
+        );
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [linkedTodoIds, todos]);
+  const mergedTodos = useMemo(() => {
+    const activeIds = new Set(todos.map((todo) => todo.id));
+    return [
+      ...todos,
+      ...resolvedTodos.filter((todo) => !activeIds.has(todo.id)),
+    ];
+  }, [todos, resolvedTodos]);
+
   // No polling timers: refresh "now" when the window regains focus or the
   // user navigates, matching the rest of the tray-friendly UI.
   useEffect(() => {
@@ -1510,7 +1551,10 @@ export default function TodoMeetings({
   };
 
   const entriesFor = (day: string) => buckets.get(day) ?? [];
-  const todoIds = useMemo(() => new Set(todos.map((todo) => todo.id)), [todos]);
+  const todoIds = useMemo(
+    () => new Set(mergedTodos.map((todo) => todo.id)),
+    [mergedTodos],
+  );
 
   const eventChip = (entry: MeetingCalendarEntry) => {
     const kind = meetingKind(entry.meeting);
@@ -1835,7 +1879,7 @@ export default function TodoMeetings({
                 : `create-${editor.date}`
             }
             editor={editor}
-            todos={todos}
+            todos={mergedTodos}
             onOpenTodo={openTodoFromEditor}
             onClose={() => setEditor(null)}
             onChanged={onChanged}

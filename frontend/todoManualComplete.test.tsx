@@ -155,18 +155,18 @@ describe("浏览器演示模式的手动完成级联", () => {
     });
     await service.setTodoDone(a.id, true);
     await service.setTodoDone(b.id, true);
-    let items = await service.listTodos();
+    let items = await service.listAllTodos();
     expect(items.find((item) => item.id === parent.id)?.done).toBe(false);
     expect(items.find((item) => item.id === a.id)?.done).toBe(true);
     expect(items.find((item) => item.id === b.id)?.done).toBe(true);
 
     await service.setTodoDone(parent.id, true);
-    items = await service.listTodos();
+    items = await service.listAllTodos();
     expect(items.find((item) => item.id === parent.id)?.done).toBe(true);
 
     // 重开任一子项仍会重开已手动完成的父项。
     await service.setTodoDone(a.id, false);
-    items = await service.listTodos();
+    items = await service.listAllTodos();
     expect(items.find((item) => item.id === parent.id)?.done).toBe(false);
   });
 
@@ -182,7 +182,7 @@ describe("浏览器演示模式的手动完成级联", () => {
     });
     await service.updateTodo(parent.id, { manual_complete: false });
     await service.setTodoDone(only.id, true);
-    const items = await service.listTodos();
+    const items = await service.listAllTodos();
     expect(items.find((item) => item.id === parent.id)?.done).toBe(true);
   });
 
@@ -199,12 +199,12 @@ describe("浏览器演示模式的手动完成级联", () => {
       parent_id: mid.id,
     });
     await service.setTodoDone(leaf.id, true);
-    let items = await service.listTodos();
+    let items = await service.listAllTodos();
     expect(items.find((item) => item.id === mid.id)?.done).toBe(false);
     expect(items.find((item) => item.id === root.id)?.done).toBe(false);
 
     await service.setTodoDone(mid.id, true);
-    items = await service.listTodos();
+    items = await service.listAllTodos();
     expect(items.find((item) => item.id === mid.id)?.done).toBe(true);
     expect(items.find((item) => item.id === root.id)?.done).toBe(true);
   });
@@ -221,7 +221,7 @@ describe("浏览器演示模式的手动完成级联", () => {
     });
     await service.setTodoDone(a.id, true);
     await service.updateTodo(parent.id, { manual_complete: false });
-    let items = await service.listTodos();
+    let items = await service.listAllTodos();
     expect(items.find((item) => item.id === parent.id)?.done).toBe(false);
 
     const b = await service.createTodo({
@@ -229,7 +229,7 @@ describe("浏览器演示模式的手动完成级联", () => {
       parent_id: parent.id,
     });
     await service.setTodoDone(b.id, true);
-    items = await service.listTodos();
+    items = await service.listAllTodos();
     expect(items.find((item) => item.id === parent.id)?.done).toBe(true);
   });
 });

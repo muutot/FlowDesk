@@ -19,7 +19,7 @@ import { resolveDetailEscape } from "./escapeLayer";
 import { DropdownSelect } from "./components";
 import { PriorityPicker } from "./PriorityPicker";
 import * as service from "./service";
-import type { MeetingItem, TodoItem, TodoPatch } from "./types";
+import type { MeetingItem, TodoChildStat, TodoItem, TodoPatch } from "./types";
 import {
   MEETING_TODO_LINKS_MAX,
   isMeetingOccurrenceDate,
@@ -76,6 +76,7 @@ export default function TodoDetail({
   meetings,
   parent,
   children,
+  childStats = null,
   onClose,
   onChanged,
   onOpenMeeting,
@@ -95,6 +96,9 @@ export default function TodoDetail({
   /** The parent when this item is a sub-task; null for a top-level todo. */
   parent: TodoItem | null;
   children: TodoItem[];
+  /** Direct-child counts including archived children, so progress stays true
+   *  when finished children are not loaded. Falls back to `children`. */
+  childStats?: TodoChildStat | null;
   onClose: () => void;
   /** Jump to the parent's own detail view. */
   onOpenParent: (parent: TodoItem) => void;
@@ -207,10 +211,14 @@ export default function TodoDetail({
     return map;
   }, [rootChildren, item.id]);
   const stats = useMemo(() => {
+    if (childStats) return { total: childStats.total, done: childStats.done };
     let done = 0;
     for (const node of rootChildren) if (node.item.done) done += 1;
     return { total: rootChildren.length, done };
-  }, [rootChildren]);
+  }, [rootChildren, childStats]);
+  // Finished children are archived and not loaded in normal views; keep the
+  // true ratio above and say where the missing rows went.
+  const archivedChildCount = Math.max(0, stats.total - rootChildren.length);
   // The manual-completion switch belongs to a parent item; keep it visible
   // while the stored setting is on even if the parent currently has no
   // children left (for example after clearing finished sub-items), so turning
@@ -1136,6 +1144,11 @@ export default function TodoDetail({
             <div className="todo-subbar" aria-hidden="true">
               <i style={{ width: `${(stats.done / stats.total) * 100}%` }} />
             </div>
+          )}
+          {archivedChildCount > 0 && (
+            <p className="todo-hint todo-sub-archived-hint">
+              另有 {archivedChildCount} 个已完成子项在「归档」中管理，不在这里加载。
+            </p>
           )}
           <ul className="todo-list" ref={listRef}>
             {orderedNodes(rootChildren, item.id).map((childNode) =>

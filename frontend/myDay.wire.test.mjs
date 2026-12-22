@@ -37,9 +37,10 @@ describe("我的今天接线", () => {
     expect(workbench).toContain('eyebrow="CARRY OVER"');
     expect(workbench).toContain("aria-label={`加入今天：${item.title}`}");
     expect(workbench).toContain("onToggleFocus?.(item.id)");
-    expect(page).toContain(
-      'type TodoTab = "workbench" | "calendar" | "quadrants" | "list" | "meetings"',
+    expect(page).toMatch(
+      /type TodoTab =\s*\|\s*"workbench"\s*\|\s*"calendar"\s*\|\s*"quadrants"\s*\|\s*"list"\s*\|\s*"archive"\s*\|\s*"meetings";/,
     );
+    expect(page).toContain('{ key: "archive", label: "归档", icon: Archive }');
     expect(page).toContain('{ key: "meetings", label: "会议"');
     expect(css).toContain(".todo-my-day-grid {");
     expect(css).toContain(".todo-my-day-actions {");

@@ -5083,6 +5083,14 @@ textarea { font-size: inherit; }
 .todo-list-tab .todo-row { min-height: 34px; padding: 3px 9px; }
 .todo-list-tab .todo-section-head { margin: 8px 0 4px; padding-top: 7px; }
 
+/* Archive tab: finished rows, newest finish first; compact like the list tab. */
+.todo-archive-tab .todo-list-toolbar { margin-bottom: 10px; }
+.todo-archive-tab .todo-list { gap: 3px; }
+.todo-archive-tab .todo-row { min-height: 34px; padding: 3px 9px; }
+.todo-archive-done-at { color: var(--faint); font-size: var(--font-caption); }
+.todo-archive-parent { color: var(--muted); font-size: var(--font-caption); }
+.todo-sub-archived-hint { margin: 6px 0 0; }
+
 /* Six-box date/time editor: fixed separators, digits only, theme time popup. */
 .dt-fields { display: flex; flex-direction: row; align-items: center; gap: 8px; }
 /* One bordered field; the segments inside share it, separators live in-field. */

@@ -12,6 +12,7 @@ import type {
   TodoInput,
   TodoItem,
   TodoPatch,
+  TodoSummary,
 } from "./types";
 import { demoReport, dateKey, isValidDateKey, reportCSV } from "./lib";
 import { firstOccurrenceDate, isMeetingOccurrenceDate } from "./meetings";
@@ -20,6 +21,7 @@ import {
   formatTodosMarkdown,
   formatWeeklyList,
   selectWeeklyTodos,
+  todoStats,
 } from "./todos";
 import { previewTodoImportText } from "./todoImport";
 import type { TodoImportPreview } from "./todoImport";
@@ -431,7 +433,7 @@ export async function exportTodosMarkdown(
       ? `${range.start}-${range.end}`
       : new Date().toISOString().slice(0, 10)) +
     ".md";
-  const text = formatTodosMarkdown(await listTodos(), range);
+  const text = formatTodosMarkdown(await listAllTodos(), range);
   if (!desktop) {
     download(text, name, "text/markdown");
     return true;
@@ -454,7 +456,7 @@ export async function exportTodosFile(): Promise<boolean> {
     "flowdesk-todos-" + new Date().toISOString().slice(0, 10) + ".json";
   const text = desktop
     ? await invoke<string>("export_todos")
-    : JSON.stringify({ version: 8, items: await listTodos() }, null, 2);
+    : JSON.stringify({ version: 8, items: await listAllTodos() }, null, 2);
   if (!desktop) {
     download(text, name, "application/json");
     return true;
@@ -1022,12 +1024,97 @@ function demoDescendantIds(items: TodoItem[], id: string): string[] {
   return out;
 }
 
+/** Open todos only. Normal views never load finished rows; the archive entry
+ *  fetches them through `listArchivedTodos` when it is opened. */
 export async function listTodos(): Promise<TodoItem[]> {
+  if (!desktop)
+    return todosDemoNow()
+      ? (window.__TODO_FIXTURE__ ?? demoFixtures()).filter(
+          (item) => !item.done,
+        )
+      : [];
+  return invoke<TodoItem[]>("list_todos");
+}
+/** Finished todos only, loaded on demand by the archive view. */
+export async function listArchivedTodos(): Promise<TodoItem[]> {
+  if (!desktop)
+    return todosDemoNow()
+      ? (window.__TODO_FIXTURE__ ?? demoFixtures()).filter((item) => item.done)
+      : [];
+  return invoke<TodoItem[]>("list_archived_todos");
+}
+/** Active + archived rows for whole-list exports and backups. Not used by
+ *  normal views: loading the archive stays an explicit archive action. */
+export async function listAllTodos(): Promise<TodoItem[]> {
   if (!desktop)
     return todosDemoNow()
       ? [...(window.__TODO_FIXTURE__ ?? demoFixtures())]
       : [];
-  return invoke<TodoItem[]>("list_todos");
+  const [active, archived] = await Promise.all([
+    listTodos(),
+    listArchivedTodos(),
+  ]);
+  return [...active, ...archived];
+}
+function demoTodoSummary(items: TodoItem[]): TodoSummary {
+  const stats = todoStats(items);
+  const children: TodoSummary["children"] = {};
+  for (const item of items) {
+    if (!item.parent_id) continue;
+    const stat = (children[item.parent_id] ??= { total: 0, done: 0 });
+    stat.total += 1;
+    if (item.done) stat.done += 1;
+  }
+  return {
+    active: stats.active,
+    archived: stats.done,
+    done_today: stats.doneToday,
+    children,
+  };
+}
+/** Counts for normal views without loading archived rows. */
+export async function getTodoSummary(): Promise<TodoSummary> {
+  if (!desktop)
+    return todosDemoNow()
+      ? demoTodoSummary(window.__TODO_FIXTURE__ ?? demoFixtures())
+      : { active: 0, archived: 0, done_today: 0, children: {} };
+  return invoke<TodoSummary>("get_todo_summary");
+}
+function demoSubtrees(ids: string[]): TodoItem[] {
+  const items = window.__TODO_FIXTURE__ ?? demoFixtures();
+  const wanted = new Set<string>();
+  for (const id of ids) {
+    const item = items.find((entry) => entry.id === id);
+    if (!item) continue;
+    wanted.add(item.id);
+    let parentId = item.parent_id;
+    const seen = new Set<string>();
+    while (parentId && !seen.has(parentId)) {
+      seen.add(parentId);
+      const parent = items.find((entry) => entry.id === parentId);
+      if (!parent) break;
+      wanted.add(parent.id);
+      parentId = parent.parent_id;
+    }
+  }
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const item of items) {
+      if (item.parent_id && wanted.has(item.parent_id) && !wanted.has(item.id)) {
+        wanted.add(item.id);
+        grew = true;
+      }
+    }
+  }
+  return items.filter((item) => wanted.has(item.id));
+}
+/** Resolve specific rows (e.g. completed todos linked from a meeting) without
+ *  loading the whole archive. Mirrors the backend's family closure. */
+export async function getTodoSubtrees(ids: string[]): Promise<TodoItem[]> {
+  if (ids.length === 0) return [];
+  if (!desktop) return todosDemoNow() ? demoSubtrees(ids) : [];
+  return invoke<TodoItem[]>("get_todo_subtrees", { ids });
 }
 export async function createTodo(input: TodoInput): Promise<TodoItem> {
   if (todosDemoNow()) {

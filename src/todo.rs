@@ -14,7 +14,7 @@
 //! user completes it explicitly.
 
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -227,6 +227,24 @@ pub struct TodoImportPreview {
     pub total: usize,
 }
 
+/// Direct-child completion counts for one parent. Done children live in the
+/// archive, so normal views read the ratio from this summary instead of
+/// loading the archived rows.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TodoChildStat {
+    pub total: usize,
+    pub done: usize,
+}
+
+/// Lightweight metadata for normal views that never fetch archived items.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TodoSummary {
+    pub active: usize,
+    pub archived: usize,
+    pub done_today: usize,
+    pub children: BTreeMap<String, TodoChildStat>,
+}
+
 #[derive(Deserialize)]
 struct TodoFileIn {
     version: u32,
@@ -393,6 +411,123 @@ impl TodoStore {
         let mut items = self.items.lock().clone();
         sort_items(&mut items);
         items
+    }
+
+    /// Open items only. Normal views load this instead of the whole list so
+    /// finished rows are neither transferred nor rendered until the archive
+    /// is opened.
+    pub fn list_active(&self) -> Vec<TodoItem> {
+        let mut items: Vec<TodoItem> = self
+            .items
+            .lock()
+            .iter()
+            .filter(|item| !item.done)
+            .cloned()
+            .collect();
+        sort_items(&mut items);
+        items
+    }
+
+    /// Finished items only, newest finish first (top-level rows).
+    pub fn list_archived(&self) -> Vec<TodoItem> {
+        let mut items: Vec<TodoItem> = self
+            .items
+            .lock()
+            .iter()
+            .filter(|item| item.done)
+            .cloned()
+            .collect();
+        sort_items(&mut items);
+        items
+    }
+
+    /// Counts for the normal views: active/archived totals, how many finished
+    /// today (local date, matching `done_at`'s wall-clock prefix) and the
+    /// direct-child completion ratio of every parent, including children that
+    /// now live in the archive.
+    pub fn summary(&self) -> TodoSummary {
+        let items = self.items.lock();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let mut active = 0usize;
+        let mut archived = 0usize;
+        let mut done_today = 0usize;
+        let mut children: BTreeMap<String, TodoChildStat> = BTreeMap::new();
+        for item in items.iter() {
+            if item.done {
+                archived += 1;
+                if item
+                    .done_at
+                    .as_deref()
+                    .is_some_and(|at| at.starts_with(&today))
+                {
+                    done_today += 1;
+                }
+            } else {
+                active += 1;
+            }
+            if let Some(parent_id) = item.parent_id.as_ref() {
+                let stat = children
+                    .entry(parent_id.clone())
+                    .or_insert(TodoChildStat { total: 0, done: 0 });
+                stat.total += 1;
+                if item.done {
+                    stat.done += 1;
+                }
+            }
+        }
+        TodoSummary {
+            active,
+            archived,
+            done_today,
+            children,
+        }
+    }
+
+    /// The rows needed to show the given ids in a detail view: each requested
+    /// item, its ancestors and the whole subtree of those ancestors (so opening
+    /// a parent from a lazily resolved row still has every child). Unknown ids
+    /// are ignored. Used for linked archived todos in meetings.
+    pub fn subtrees_by_ids(&self, ids: &[String]) -> Vec<TodoItem> {
+        let items = self.items.lock();
+        let mut wanted: HashSet<String> = HashSet::new();
+        for id in ids {
+            let Some(item) = items.iter().find(|item| &item.id == id) else {
+                continue;
+            };
+            wanted.insert(item.id.clone());
+            let mut ancestor = item.parent_id.clone();
+            let mut seen: HashSet<String> = HashSet::new();
+            while let Some(parent_id) = ancestor {
+                if !seen.insert(parent_id.clone()) {
+                    break;
+                }
+                let Some(parent) = items.iter().find(|item| item.id == parent_id) else {
+                    break;
+                };
+                wanted.insert(parent.id.clone());
+                ancestor = parent.parent_id.clone();
+            }
+        }
+        loop {
+            let before = wanted.len();
+            for item in items.iter() {
+                if let Some(parent_id) = item.parent_id.as_ref() {
+                    if wanted.contains(parent_id) {
+                        wanted.insert(item.id.clone());
+                    }
+                }
+            }
+            if wanted.len() == before {
+                break;
+            }
+        }
+        let mut out: Vec<TodoItem> = items
+            .iter()
+            .filter(|item| wanted.contains(&item.id))
+            .cloned()
+            .collect();
+        sort_items(&mut out);
+        out
     }
 
     pub fn create(&self, input: TodoInput) -> Result<TodoItem, String> {
@@ -3233,5 +3368,88 @@ mod tests {
         })
         .to_string();
         assert_eq!(s.import_json(&payload).unwrap_err(), ERR_REPEAT_CHILD);
+    }
+
+    #[test]
+    fn active_and_archived_lists_split_without_losing_rows() {
+        let dir = TempDir::new("split-active-archived");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let a = child(&s, &parent, "子 A");
+        let b = child(&s, &parent, "子 B");
+        s.set_done(&a.id, true).unwrap();
+
+        let active = s.list_active();
+        assert!(active.iter().all(|item| !item.done));
+        assert!(active.iter().any(|item| item.id == parent.id));
+        assert!(active.iter().any(|item| item.id == b.id));
+        assert!(!active.iter().any(|item| item.id == a.id));
+        let archived = s.list_archived();
+        assert!(archived.iter().all(|item| item.done));
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].id, a.id);
+        // `list` stays complete for export and the reminder scheduler.
+        assert_eq!(s.list().len(), 3);
+
+        // Finishing the last open child archives the whole tree.
+        s.set_done(&b.id, true).unwrap();
+        assert!(s.list_active().is_empty());
+        let archived = s.list_archived();
+        assert_eq!(archived.len(), 3);
+        assert!(archived.iter().all(|item| item.done));
+    }
+
+    #[test]
+    fn summary_counts_active_archived_today_and_child_progress() {
+        let dir = TempDir::new("todo-summary");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let a = child(&s, &parent, "子 A");
+        let b = child(&s, &parent, "子 B");
+        s.set_done(&a.id, true).unwrap();
+
+        let summary = s.summary();
+        assert_eq!(summary.active, 2);
+        assert_eq!(summary.archived, 1);
+        assert_eq!(summary.done_today, 1);
+        assert_eq!(
+            summary.children.get(&parent.id),
+            Some(&TodoChildStat { total: 2, done: 1 })
+        );
+        assert!(!summary.children.contains_key(&a.id));
+
+        s.set_done(&b.id, true).unwrap();
+        let summary = s.summary();
+        assert_eq!(summary.active, 0);
+        assert_eq!(summary.archived, 3);
+        assert_eq!(summary.done_today, 3);
+        assert_eq!(
+            summary.children.get(&parent.id),
+            Some(&TodoChildStat { total: 2, done: 2 })
+        );
+    }
+
+    #[test]
+    fn subtrees_by_ids_returns_the_requested_family_only() {
+        let dir = TempDir::new("todo-subtrees");
+        let s = store(&dir);
+        let root = s.create(input("根")).unwrap();
+        let branch = child(&s, &root, "分支");
+        let leaf = child(&s, &branch, "叶子");
+        let sibling = child(&s, &root, "兄弟");
+        let other = s.create(input("另一棵树")).unwrap();
+
+        let got = s.subtrees_by_ids(&[leaf.id.clone()]);
+        let ids: HashSet<&str> = got.iter().map(|item| item.id.as_str()).collect();
+        assert!(ids.contains(root.id.as_str()));
+        assert!(ids.contains(branch.id.as_str()));
+        assert!(ids.contains(leaf.id.as_str()));
+        assert!(ids.contains(sibling.id.as_str()));
+        assert!(!ids.contains(other.id.as_str()));
+
+        let only_other = s.subtrees_by_ids(&[other.id.clone(), "missing".to_string()]);
+        assert_eq!(only_other.len(), 1);
+        assert_eq!(only_other[0].id, other.id);
+        assert!(s.subtrees_by_ids(&[]).is_empty());
     }
 }

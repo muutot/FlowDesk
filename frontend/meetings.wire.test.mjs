@@ -23,11 +23,17 @@ const meetingRs = fs.readFileSync(
 
 describe("会议页签与日历视图接线", () => {
   it("在「清单」后增加第五个「会议」页签并加载会议数据", () => {
+    expect(page).toMatch(
+      /type TodoTab =\s*\|\s*"workbench"\s*\|\s*"calendar"\s*\|\s*"quadrants"\s*\|\s*"list"\s*\|\s*"archive"\s*\|\s*"meetings";/,
+    );
     expect(page).toContain(
-      'type TodoTab = "workbench" | "calendar" | "quadrants" | "list" | "meetings"',
+      '{ key: "archive", label: "归档", icon: Archive }',
     );
     expect(page).toContain('{ key: "meetings", label: "会议", icon: UsersRound }');
     expect(page.indexOf('label: "清单"')).toBeLessThan(
+      page.indexOf('label: "归档"'),
+    );
+    expect(page.indexOf('label: "归档"')).toBeLessThan(
       page.indexOf('label: "会议"'),
     );
     expect(page).toContain('from "./TodoMeetings"');
@@ -35,7 +41,7 @@ describe("会议页签与日历视图接线", () => {
     expect(page).toContain("<TodoMeetings");
     expect(page).toContain("meetings={meetings}");
     expect(page).toContain("todos={items}");
-    expect(page).toContain("onChanged={reload}");
+    expect(page).toContain("onChanged={refreshCurrent}");
   });
 
   it("会议页是日/周/月日历，右上角提供「增加会议」", () => {
@@ -376,7 +382,8 @@ describe("待办与会议双向关联", () => {
 
   it("会议编辑弹窗只列已关联待办，并通过搜索弹窗添加关联", () => {
     expect(component).toContain("todos: TodoItem[]");
-    expect(component).toContain("todos={todos}");
+    expect(component).toContain("todos={mergedTodos}");
+    expect(component).toContain(".getTodoSubtrees(missing)");
     expect(component).toContain('className="meeting-link-card"');
     expect(component).toContain("关联清单事项");
     expect(component).toContain("linkedTodos.map(");
@@ -397,7 +404,7 @@ describe("待办与会议双向关联", () => {
 
   it("待办详情「关联会议」只列已关联会议，并通过搜索弹窗添加关联", () => {
     expect(page).toContain("<TodoMeetings");
-    expect(page).toContain("onChanged={reload}");
+    expect(page).toContain("onChanged={refreshCurrent}");
     expect(page).toContain("meetings={meetings}");
     expect(detail).toContain("meetings: MeetingItem[]");
     expect(detail).toContain('tab === "meetings"');

@@ -9,7 +9,7 @@ use desktop_actions::{dispatch, DesktopAction, DesktopActions};
 use flowdesk::meeting::{MeetingInput, MeetingItem, MeetingStore};
 use flowdesk::runtime::{Runtime, RuntimeMode};
 use flowdesk::todo::{
-    TodoDoneResult, TodoImportPreview, TodoInput, TodoItem, TodoPatch, TodoStore,
+    TodoDoneResult, TodoImportPreview, TodoInput, TodoItem, TodoPatch, TodoStore, TodoSummary,
 };
 use flowdesk::todo_reminder;
 use serde_json::Value;
@@ -332,9 +332,26 @@ async fn list_unclassified_apps(state: tauri::State<'_, DesktopState>) -> Result
 // ---- To-do list ------------------------------------------------------------
 // The store is self-contained (its own mutex, one small JSON file), so these
 // commands run inline instead of bouncing through spawn_blocking.
+/// Normal views only ever receive open rows; finished items are loaded on
+/// demand through `list_archived_todos` when the archive is opened.
 #[tauri::command]
 fn list_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
-    state.list()
+    state.list_active()
+}
+#[tauri::command]
+fn list_archived_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
+    state.list_archived()
+}
+#[tauri::command]
+fn get_todo_summary(state: tauri::State<'_, Arc<TodoStore>>) -> TodoSummary {
+    state.summary()
+}
+#[tauri::command]
+fn get_todo_subtrees(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    ids: Vec<String>,
+) -> Vec<TodoItem> {
+    state.subtrees_by_ids(&ids)
 }
 #[tauri::command]
 fn create_todo(
@@ -1090,6 +1107,9 @@ fn main() {
             merge_app,
             list_unclassified_apps,
             list_todos,
+            list_archived_todos,
+            get_todo_summary,
+            get_todo_subtrees,
             create_todo,
             update_todo,
             set_todo_done,

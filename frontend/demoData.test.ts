@@ -59,9 +59,36 @@ describe("演示模式：待办与会议演示数据", () => {
 
   it("待办演示数据覆盖全部字段、状态、层级与视图", async () => {
     const service = await loadService("?demo=1");
-    const items = await service.listTodos();
+    const active = await service.listTodos();
+    const archived = await service.listArchivedTodos();
+    const items = [...active, ...archived];
     const now = new Date();
     const today = todayKeyOf(now);
+
+    // Normal views only load open rows; finished rows come from the archive.
+    expect(active.length).toBeGreaterThan(0);
+    expect(archived.length).toBeGreaterThan(0);
+    expect(active.every((item) => !item.done)).toBe(true);
+    expect(archived.every((item) => item.done && item.done_at)).toBe(true);
+    const summary = await service.getTodoSummary();
+    expect(summary.active).toBe(active.length);
+    expect(summary.archived).toBe(archived.length);
+    expect(summary.done_today).toBe(todoStats(items, now).doneToday);
+    expect(summary.children["demo-torch"]).toEqual({ total: 3, done: 1 });
+
+    const resolvedParent = await service.getTodoSubtrees(["demo-done-parent"]);
+    expect(resolvedParent.map((item) => item.id).sort()).toEqual(
+      [
+        "demo-done-parent",
+        "demo-done-parent-changelog",
+        "demo-done-parent-smoke",
+      ].sort(),
+    );
+    const resolvedChild = await service.getTodoSubtrees(["demo-torch-mxfp8"]);
+    expect(resolvedChild.some((item) => item.id === "demo-torch")).toBe(true);
+    expect(resolvedChild.some((item) => item.id === "demo-torch-mxfp8")).toBe(
+      true,
+    );
 
     expect(new Set(items.map((item) => item.id)).size).toBe(items.length);
     expect(items.some((item) => item.notes.trim())).toBe(true);
@@ -274,7 +301,9 @@ describe("演示模式：待办与会议演示数据", () => {
       expect(result.ok).toBe(true);
     }
 
-    const todoIds = new Set((await service.listTodos()).map((item) => item.id));
+    const todoIds = new Set(
+      (await service.listAllTodos()).map((item) => item.id),
+    );
     const allLinks = meetings.flatMap((meeting) =>
       occurrencesOf(meeting).flatMap((data) => data.todo_ids),
     );
@@ -353,13 +382,18 @@ describe("演示模式：待办与会议演示数据", () => {
     }
     await service.setTodoDone(parent.id, true);
     items = await service.listTodos();
-    expect(items.find((item) => item.id === child.id)?.done).toBe(true);
+    expect(items.some((item) => item.id === parent.id)).toBe(false);
+    const archivedAfterDone = await service.listArchivedTodos();
+    expect(
+      archivedAfterDone.find((item) => item.id === child.id)?.done,
+    ).toBe(true);
     expect(await service.deleteTodo(parent.id)).toBe(2);
 
     const removedDone = await service.clearDoneTodosWithSnapshot();
     expect(removedDone).toBeGreaterThan(0);
     items = await service.listTodos();
     expect(items.some((item) => item.done)).toBe(false);
+    expect(await service.listArchivedTodos()).toEqual([]);
 
     const todayKey = todayKeyOf(new Date());
     const nextWeekKey = shiftDate(todayKey, 7);
@@ -445,6 +479,13 @@ describe("演示模式：待办与会议演示数据", () => {
     expect(service.syncTodosDemoMode()).toBe(false);
     expect(service.todosDemo).toBe(false);
     expect(await service.listTodos()).toEqual([]);
+    expect(await service.listArchivedTodos()).toEqual([]);
+    expect(await service.getTodoSummary()).toEqual({
+      active: 0,
+      archived: 0,
+      done_today: 0,
+      children: {},
+    });
     expect(await service.listMeetings()).toEqual([]);
   }, 30000);
 
@@ -452,12 +493,14 @@ describe("演示模式：待办与会议演示数据", () => {
     const legacy = await loadService("?todos-demo=1");
     expect(legacy.todosDemo).toBe(true);
     expect((await legacy.listTodos()).length).toBeGreaterThan(0);
+    expect((await legacy.listArchivedTodos()).length).toBeGreaterThan(0);
     expect((await legacy.listMeetings()).length).toBeGreaterThan(0);
 
     const plain = await loadService("");
     expect(plain.initialDemo).toBe(false);
     expect(plain.todosDemo).toBe(false);
     expect(await plain.listTodos()).toEqual([]);
+    expect(await plain.listArchivedTodos()).toEqual([]);
     expect(await plain.listMeetings()).toEqual([]);
   }, 30000);
 });
