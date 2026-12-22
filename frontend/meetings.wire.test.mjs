@@ -190,6 +190,14 @@ describe("会议页签与日历视图接线", () => {
     expect(component).toContain("本次：");
     expect(component).toContain("首次会议：");
     expect(component).toContain("不会与其他周期共享");
+    expect(component).toContain(
+      "const [occurrenceHintOpen, setOccurrenceHintOpen] = useState(false);",
+    );
+    expect(component).toContain('className="meeting-occurrence-help"');
+    expect(component).toContain('aria-label="修改范围说明"');
+    expect(component).toContain("aria-expanded={occurrenceHintOpen}");
+    expect(component).toContain("setOccurrenceHintOpen((open) => !open)");
+    expect(component).toContain("{occurrenceHintOpen && (");
     expect(component).toContain("地点（仅本次，可选）");
     expect(component).toContain("备注（仅本次，可选）");
     expect(component).toContain("会议总结（仅本次）");
@@ -325,6 +333,8 @@ describe("会议持久化与 IPC 接线", () => {
     expect(css).toContain(".meeting-editor-tabs {");
     expect(css).toContain(".meeting-occurrence-bar {");
     expect(css).toContain(".meeting-occurrence-bar-main {");
+    expect(css).toContain(".meeting-occurrence-help {");
+    expect(css).toContain(".meeting-occurrence-help:focus-visible {");
     expect(css).toContain(".meeting-occurrence-bar-hint {");
     expect(css).toContain(".meeting-occurrence-bar-warn {");
     expect(css).toContain(".meeting-summary-input {");

@@ -5441,6 +5441,22 @@ textarea { font-size: inherit; }
 .meeting-occurrence-bar-main > span {
   color: var(--muted); font-variant-numeric: tabular-nums;
 }
+.meeting-occurrence-bar-main .meeting-occurrence-help svg { color: inherit; }
+.meeting-occurrence-help {
+  display: inline-grid; place-items: center; flex: 0 0 auto;
+  width: 20px; height: 20px; min-height: 20px; margin-left: auto; padding: 0;
+  border: 0; border-radius: 50%;
+  color: var(--muted); background: transparent;
+  transition: color .16s ease, background .16s ease;
+}
+.meeting-occurrence-help:hover,
+.meeting-occurrence-help[aria-expanded="true"] {
+  color: var(--meeting-text); background: var(--meeting-strong);
+}
+.meeting-occurrence-help:focus-visible {
+  outline: 2px solid var(--meeting-text); outline-offset: 1px;
+  color: var(--meeting-text);
+}
 .meeting-occurrence-bar-hint { color: var(--muted); line-height: 1.5; }
 .meeting-occurrence-bar-warn {
   color: var(--accent-peach-text); font-weight: 500; line-height: 1.5;

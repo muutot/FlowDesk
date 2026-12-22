@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Clock3,
   FileText,
+  Info,
   ListTodo,
   MapPin,
   Plus,
@@ -116,7 +117,7 @@ function initialDraft(editor: MeetingEditorState): MeetingDraft {
   return draft;
 }
 
-function MeetingEditor({
+export function MeetingEditor({
   editor,
   todos,
   onClose,
@@ -137,6 +138,7 @@ function MeetingEditor({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [todoQuery, setTodoQuery] = useState("");
   const [tab, setTab] = useState<MeetingEditorTab>("basic");
+  const [occurrenceHintOpen, setOccurrenceHintOpen] = useState(false);
   const [baseNow] = useState(() => new Date());
   const [todoPickerOpen, setTodoPickerOpen] = useState(false);
   const [todoSelected, setTodoSelected] = useState<string[]>([]);
@@ -145,6 +147,7 @@ function MeetingEditor({
   const todoPickerSearchRef = useRef<HTMLInputElement | null>(null);
   const tabListRef = useRef<HTMLDivElement>(null);
   const tabBaseId = useId();
+  const occurrenceHintId = `${tabBaseId}-occurrence-hint`;
   const editable = service.desktop || service.todosDemo;
 
   // Focus the first field and restore the opener's focus on close.
@@ -664,14 +667,32 @@ function MeetingEditor({
                     })}
                   </span>
                 )}
+                <button
+                  type="button"
+                  className="meeting-occurrence-help"
+                  aria-label="修改范围说明"
+                  aria-expanded={occurrenceHintOpen}
+                  aria-controls={
+                    occurrenceHintOpen ? occurrenceHintId : undefined
+                  }
+                  title="修改范围说明"
+                  onClick={() => setOccurrenceHintOpen((open) => !open)}
+                >
+                  <Info size={13} aria-hidden="true" />
+                </button>
               </span>
-              <span className="meeting-occurrence-bar-hint">
-                {draft.repeat === "none"
-                  ? "改为单次会议后，只保留这一次会议的内容；主题、开始时间、时长作用于整个会议。"
-                  : editing === null
-                    ? `新建周期会议时，地点、备注、会议总结和关联待办只保存到首次会议（${formatMeetingDateLabel(effectiveOccurrenceDate, baseNow)}），其他日程不会共享；主题、开始时间、时长和周期规则作用于整个系列。`
-                    : "地点、备注、会议总结和关联待办只属于这一次会议，不会与其他周期共享；主题、开始时间、时长和周期规则作用于整个系列。"}
-              </span>
+              {occurrenceHintOpen && (
+                <span
+                  id={occurrenceHintId}
+                  className="meeting-occurrence-bar-hint"
+                >
+                  {draft.repeat === "none"
+                    ? "改为单次会议后，只保留这一次会议的内容；主题、开始时间、时长作用于整个会议。"
+                    : editing === null
+                      ? `新建周期会议时，地点、备注、会议总结和关联待办只保存到首次会议（${formatMeetingDateLabel(effectiveOccurrenceDate, baseNow)}），其他日程不会共享；主题、开始时间、时长和周期规则作用于整个系列。`
+                      : "地点、备注、会议总结和关联待办只属于这一次会议，不会与其他周期共享；主题、开始时间、时长和周期规则作用于整个系列。"}
+                </span>
+              )}
               {editedOccurrenceMissing && (
                 <span className="meeting-occurrence-bar-warn" role="status">
                   保存后 {effectiveOccurrenceDate}{" "}
