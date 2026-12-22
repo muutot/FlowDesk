@@ -264,4 +264,77 @@ describe("统一的自绘悬浮提示", () => {
       expect(archive).toContain("data-tip={`原属于：${openParent.title}`}");
     }
   });
+
+  it("面板里的常显说明统一收进标题旁的信息按钮", () => {
+    const noteBlocks = (src) =>
+      [...src.matchAll(/<Note>([\s\S]*?)<\/Note>/g)].map((m) =>
+        m[1].replace(/\s+/g, " ").trim(),
+      );
+    // 应用里剩下的常显 Note 只有随状态出现的浏览器预览提示和破坏性操作
+    // 弹窗里的确认警告；其余静态说明都改为 Panel 的 hint 悬浮卡片。
+    const appNotes = noteBlocks(app);
+    expect(appNotes).toHaveLength(4);
+    expect(appNotes.some((t) => t.includes("桌面端可用"))).toBe(true);
+    expect(
+      appNotes.some((t) => t.includes("导入会用文件内容整体替换当前清单")),
+    ).toBe(true);
+    expect(appNotes.some((t) => t.includes("这会用上一次导入"))).toBe(true);
+    expect(
+      appNotes.some((t) => t.includes("导入将替换文件中所含日期的日统计")),
+    ).toBe(true);
+    const appHints = [
+      "提醒按截止日期与时间计算；只填日期时算到当天 23:59。已完成的条目不提醒，重启后不再补发已错过的提醒。",
+      "分钟活动明细保存在 activity.sqlite，仅本机存储，暂不参与原有 MongoDB 同步。恢复前会再次确认覆盖范围。",
+      "活动明细仅保存在本机。若手动启用 MongoDB，日统计会按你的配置同步。",
+      "前一时段：${report.previous_start} 至 ${report.previous_end}。按相对日序比较，零基期不显示增长百分比。",
+      "旧数据库没有分钟明细，不能回填历史活跃时长。活跃秒数跨应用去重；速率是输入计数，不能等同于 WPM 或专注时长。",
+      "完整热力页包含 F 区、导航/方向键、数字小键盘和鼠标全部热区；总览只保留主键盘与鼠标输入摘要。",
+      "应用名称取自前台进程，不记录窗口标题。输入强度按应用内输入的活跃秒计算；活跃时长不等于应用运行时长。",
+      "前台占用 = 应用处于焦点的时间，不要求有键鼠输入；空闲超过 3 分钟或系统睡眠不计入。与「应用洞察」页的输入活跃是两种口径，互不混用。仅记录进程名，不读取窗口标题。",
+      "按每段会话的输入活跃时长分组；会话跨度包含停顿，不作为专注时间。",
+      "按本机时间统计最近返回的会话，用于观察开始工作的高频时段。",
+      "连续 5 分钟无输入则划分为新会话。时间边界精确到分钟，活跃时长只累加有输入的秒；不将会话跨度当成专注时间。",
+    ];
+    for (const text of appHints) {
+      const quoted = `hint="${text}"`;
+      const template = "hint={`" + text + "`}";
+      expect(app.includes(quoted) || app.includes(template), text).toBe(true);
+    }
+    expect(app.match(/hint=/g) ?? []).toHaveLength(appHints.length);
+
+    const todoHints = [
+      [
+        "TodoArchive.tsx",
+        "已完成待办只在打开归档时读取，不会进入日常清单；恢复会把它移回清单，清空会先在本机保存快照。",
+      ],
+      [
+        "TodoCalendar.tsx",
+        "拖动顶层条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。“我的今天”选中的条目（含子项）显示在今天的格子里并排在最前，以淡紫色左侧标记区分，★ 为今日重点；点条目上的 × 或「移出今天」只取消当天选择，不改截止日期；从今天的格子拖到其他日期会在改期成功后同时移出“我的今天”。子项请在详情中改期，点击条目打开详情。",
+      ],
+      [
+        "TodoMeetings.tsx",
+        "点击会议可打开编辑弹窗；周期会议用蓝色、一次性会议用金色区分。每次会议的地点、备注、会议总结和关联待办分别保存、互不共享，主题、时间与周期规则作用于整个系列。弹窗里可以关联清单待办，待办详情也能查看和调整关联。会议只保存在本机 meetings.json，不进入键鼠统计与备份文件。",
+      ],
+      [
+        "TodoPage.tsx",
+        "待办只存本机 todos.json，不进入键鼠统计与备份文件；只记录你写的文字，绝不读取输入内容。",
+      ],
+    ];
+    for (const [name, text] of todoHints) {
+      const src = read("./" + name);
+      expect(src, name).toContain(`hint="${text}"`);
+      expect(noteBlocks(src), name).toEqual([]);
+    }
+    const quadrants = read("./TodoQuadrants.tsx");
+    expect(quadrants).toContain("const QUADRANT_HINT =");
+    expect(quadrants).toContain("priority >= 3");
+    expect(quadrants).toContain("hint={QUADRANT_HINT}");
+    expect(noteBlocks(quadrants)).toEqual([]);
+    // 工作台的日期回拨提示是随状态出现的，保留为常显 Note。
+    expect(
+      noteBlocks(read("./TodoWorkbench.tsx")).some((t) =>
+        t.includes("系统日期早于上次选择日期"),
+      ),
+    ).toBe(true);
+  });
 });

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import type { DragEvent } from "react";
 import { Check, ChevronLeft, ChevronRight, Star, X } from "lucide-react";
 import type { TodoItem } from "./types";
-import { Panel, Note } from "./components";
+import { Panel } from "./components";
 import {
   mergeMyDayIntoDay,
   myDaySelectedItems,
@@ -409,6 +409,7 @@ export default function TodoCalendar({
       }
       title="待办日历"
       eyebrow="CALENDAR"
+      hint="拖动顶层条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。“我的今天”选中的条目（含子项）显示在今天的格子里并排在最前，以淡紫色左侧标记区分，★ 为今日重点；点条目上的 × 或「移出今天」只取消当天选择，不改截止日期；从今天的格子拖到其他日期会在改期成功后同时移出“我的今天”。子项请在详情中改期，点击条目打开详情。"
     >
       {calendarBar}
 
@@ -571,12 +572,6 @@ export default function TodoCalendar({
           </div>
         </div>
       )}
-
-      <Note>
-        拖动顶层条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。“我的今天”选中的条目（含子项）显示在今天的格子里并排在最前，以淡紫色左侧标记区分，★
-        为今日重点；点条目上的 ×
-        或「移出今天」只取消当天选择，不改截止日期；从今天的格子拖到其他日期会在改期成功后同时移出“我的今天”。子项请在详情中改期，点击条目打开详情。
-      </Note>
     </Panel>
   );
 }

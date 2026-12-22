@@ -7,7 +7,7 @@ import {
   Trash2,
 } from "lucide-react";
 import type { TodoItem } from "./types";
-import { Empty, Note, Panel } from "./components";
+import { Empty, Panel } from "./components";
 import { buildTodoTree, formatTodoTime } from "./todos";
 
 type TodoArchiveProps = {
@@ -77,6 +77,7 @@ export default function TodoArchive({
       className="todo-archive-tab"
       title="归档"
       eyebrow="ARCHIVE"
+      hint="已完成待办只在打开归档时读取，不会进入日常清单；恢复会把它移回清单，清空会先在本机保存快照。"
       action={
         <div className="ranking-tools">
           <span className="panel-tag">{totalCount} 项已完成</span>
@@ -204,9 +205,6 @@ export default function TodoArchive({
         </ul>
       )}
 
-      <Note>
-        已完成待办只在打开归档时读取，不会进入日常清单；恢复会把它移回清单，清空会先在本机保存快照。
-      </Note>
     </Panel>
   );
 }

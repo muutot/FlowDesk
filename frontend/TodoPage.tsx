@@ -32,7 +32,7 @@ import {
 } from "lucide-react";
 import * as service from "./service";
 import type { MeetingItem, TodoItem, TodoSummary } from "./types";
-import { Empty, Note, Panel, DropdownSelect } from "./components";
+import { Empty, Panel, DropdownSelect } from "./components";
 import TodoDetail from "./TodoDetail";
 import TodoWorkbench from "./TodoWorkbench";
 import TodoCalendar from "./TodoCalendar";
@@ -1292,6 +1292,7 @@ export default function TodoPage({
           className="todo-list-tab"
           title="全部待办"
           eyebrow="ALL TASKS"
+          hint="待办只存本机 todos.json，不进入键鼠统计与备份文件；只记录你写的文字，绝不读取输入内容。"
           action={
             <div className="ranking-tools">
               <span className="panel-tag">{stats.active} 项待办</span>
@@ -1459,11 +1460,6 @@ export default function TodoPage({
               })}
             </ul>
           )}
-
-          <Note>
-            待办只存本机 <code>todos.json</code>
-            ，不进入键鼠统计与备份文件；只记录你写的文字，绝不读取输入内容。
-          </Note>
         </Panel>
       )}
 

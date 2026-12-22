@@ -1431,7 +1431,11 @@ export default function App() {
                   </Panel>
                 )}
                 {settingsTab === "startup" && (
-                  <Panel title="待办提醒" eyebrow="REMINDERS">
+                  <Panel
+                    title="待办提醒"
+                    eyebrow="REMINDERS"
+                    hint="提醒按截止日期与时间计算；只填日期时算到当天 23:59。已完成的条目不提醒，重启后不再补发已错过的提醒。"
+                  >
                     <div className="setting-row">
                       <div>
                         <b>桌面提醒</b>
@@ -1500,10 +1504,6 @@ export default function App() {
                         />
                       </div>
                     </div>
-                    <Note>
-                      提醒按截止日期与时间计算；只填日期时算到当天
-                      23:59。已完成的条目不提醒， 重启后不再补发已错过的提醒。
-                    </Note>
                   </Panel>
                 )}
                 {settingsTab === "storage" && (
@@ -1574,6 +1574,7 @@ export default function App() {
                   <Panel
                     title="数据备份"
                     eyebrow="YOUR DATA, YOUR CONTROL"
+                    hint="分钟活动明细保存在 activity.sqlite，仅本机存储，暂不参与原有 MongoDB 同步。恢复前会再次确认覆盖范围。"
                     className="backup-panel"
                   >
                     <div className="backup-cards">
@@ -1663,17 +1664,13 @@ export default function App() {
                         </div>
                       </div>
                     </div>
-                    <Note>
-                      分钟活动明细保存在
-                      activity.sqlite，仅本机存储，暂不参与原有 MongoDB
-                      同步。恢复前会再次确认覆盖范围。
-                    </Note>
                   </Panel>
                 )}
                 {settingsTab === "privacy" && (
                   <Panel
                     title="隐私边界"
                     eyebrow="BUILT TO BE PRIVATE"
+                    hint="活动明细仅保存在本机。若手动启用 MongoDB，日统计会按你的配置同步。"
                     className="privacy-panel"
                   >
                     <div className="privacy-summary">
@@ -1703,10 +1700,6 @@ export default function App() {
                         <dd>窗口标题、剪贴板</dd>
                       </div>
                     </dl>
-                    <Note>
-                      活动明细仅保存在本机。若手动启用
-                      MongoDB，日统计会按你的配置同步。
-                    </Note>
                     <div className="privacy-footer">
                       <p>
                         关闭窗口仅收起至托盘，继续采集。
@@ -1912,13 +1905,9 @@ export default function App() {
                       className="wide-panel"
                       title="每日趋势与时段对比"
                       eyebrow="THE BIGGER PICTURE"
+                      hint={`前一时段：${report.previous_start} 至 ${report.previous_end}。按相对日序比较，零基期不显示增长百分比。`}
                     >
                       <TrendChart report={report} daily />
-                      <Note>
-                        前一时段：{report.previous_start} 至{" "}
-                        {report.previous_end}
-                        。按相对日序比较，零基期不显示增长百分比。
-                      </Note>
                     </Panel>
                     <Panel title="输入结构" eyebrow="INPUT COMPOSITION">
                       <div className="composition">
@@ -1978,6 +1967,7 @@ export default function App() {
                       className="method-panel wide-panel"
                       title="统计方法与覆盖"
                       eyebrow="NO MAGIC NUMBERS"
+                      hint="旧数据库没有分钟明细，不能回填历史活跃时长。活跃秒数跨应用去重；速率是输入计数，不能等同于 WPM 或专注时长。"
                     >
                       <dl className="storage-info">
                         <div>
@@ -2005,10 +1995,6 @@ export default function App() {
                           </dd>
                         </div>
                       </dl>
-                      <Note>
-                        旧数据库没有分钟明细，不能回填历史活跃时长。活跃秒数跨应用去重；速率是输入计数，不能等同于
-                        WPM 或专注时长。
-                      </Note>
                     </Panel>
                   </div>
                 </>
@@ -2035,6 +2021,7 @@ export default function App() {
                   <Panel
                     title="完整键鼠热力分布"
                     eyebrow="FULL INPUT MAP"
+                    hint="完整热力页包含 F 区、导航/方向键、数字小键盘和鼠标全部热区；总览只保留主键盘与鼠标输入摘要。"
                     action={
                       <span className="panel-tag">
                         全键盘 · 小键盘 · 鼠标全量
@@ -2075,10 +2062,6 @@ export default function App() {
                         limit={12}
                         search={search}
                       />
-                      <Note>
-                        完整热力页包含 F
-                        区、导航/方向键、数字小键盘和鼠标全部热区；总览只保留主键盘与鼠标输入摘要。
-                      </Note>
                     </Panel>
                   </div>
                 </>
@@ -2118,6 +2101,7 @@ export default function App() {
                     className="wide-panel"
                     title="应用输入排行"
                     eyebrow="WHERE YOUR INPUT GOES"
+                    hint="应用名称取自前台进程，不记录窗口标题。输入强度按应用内输入的活跃秒计算；活跃时长不等于应用运行时长。"
                     action={
                       <div className="app-panel-tools">
                         <span className="panel-tag">
@@ -2196,9 +2180,6 @@ export default function App() {
                       ))}
                     </div>
                     {!visibleApps.length && <Empty text="没有匹配的应用记录" />}
-                    <Note>
-                      应用名称取自前台进程，不记录窗口标题。输入强度按应用内输入的活跃秒计算；活跃时长不等于应用运行时长。
-                    </Note>
                   </Panel>
                   <div className="analytics-grid app-analysis-grid">
                     <Panel title="应用输入构成" eyebrow="INPUT FINGERPRINTS">
@@ -2217,6 +2198,7 @@ export default function App() {
                     className="wide-panel fg-main-card"
                     title={fgPreset === "year" ? "年度前台时长" : "前台时长"}
                     eyebrow="FOREGROUND SCREEN TIME"
+                    hint="前台占用 = 应用处于焦点的时间，不要求有键鼠输入；空闲超过 3 分钟或系统睡眠不计入。与「应用洞察」页的输入活跃是两种口径，互不混用。仅记录进程名，不读取窗口标题。"
                     action={
                       <div className="fg-card-actions">
                         {fgPreset === "year" && <FgHeatLegend />}
@@ -2407,11 +2389,6 @@ export default function App() {
                       )}
                     </Panel>
                   </div>
-
-                  <Note>
-                    前台占用 = 应用处于焦点的时间，不要求有键鼠输入；空闲超过 3
-                    分钟或系统睡眠不计入。与「应用洞察」页的输入活跃是两种口径，互不混用。仅记录进程名，不读取窗口标题。
-                  </Note>
                 </>
               )}{" "}
               {page === "sessions" && (
@@ -2442,23 +2419,26 @@ export default function App() {
                     </div>
                   </div>
                   <div className="analytics-grid session-analysis-grid">
-                    <Panel title="会话时长分布" eyebrow="SESSION SHAPE">
+                    <Panel
+                      title="会话时长分布"
+                      eyebrow="SESSION SHAPE"
+                      hint="按每段会话的输入活跃时长分组；会话跨度包含停顿，不作为专注时间。"
+                    >
                       <SessionDuration buckets={durationBuckets} />
-                      <Note>
-                        按每段会话的输入活跃时长分组；会话跨度包含停顿，不作为专注时间。
-                      </Note>
                     </Panel>
-                    <Panel title="会话开始时段" eyebrow="WHEN YOU BEGIN">
+                    <Panel
+                      title="会话开始时段"
+                      eyebrow="WHEN YOU BEGIN"
+                      hint="按本机时间统计最近返回的会话，用于观察开始工作的高频时段。"
+                    >
                       <SessionHours bins={sessionHourBins} />
-                      <Note>
-                        按本机时间统计最近返回的会话，用于观察开始工作的高频时段。
-                      </Note>
                     </Panel>
                   </div>
                   <Panel
                     className="wide-panel"
                     title="活动时间线"
                     eyebrow="MOMENTS OF INPUT"
+                    hint="连续 5 分钟无输入则划分为新会话。时间边界精确到分钟，活跃时长只累加有输入的秒；不将会话跨度当成专注时间。"
                     action={
                       <span className="panel-tag">
                         最近 {current.activity.sessions.length} 段
@@ -2509,10 +2489,6 @@ export default function App() {
                         detail="采集器收到输入后，会自动生成分钟级活动记录。"
                       />
                     )}
-                    <Note>
-                      连续 5
-                      分钟无输入则划分为新会话。时间边界精确到分钟，活跃时长只累加有输入的秒；不将会话跨度当成专注时间。
-                    </Note>
                   </Panel>
                 </>
               )}

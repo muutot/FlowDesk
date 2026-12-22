@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { DateField } from "./DateField";
 import { DateTimeFields } from "./DateTimeFields";
-import { Note, Panel } from "./components";
+import { Panel } from "./components";
 import * as service from "./service";
 import type { MeetingItem, MeetingRepeat, TodoItem } from "./types";
 import { dateKey, isValidDateKey } from "./lib";
@@ -1667,6 +1667,7 @@ export default function TodoMeetings({
       }
       title="会议日历"
       eyebrow="MEETINGS"
+      hint="点击会议可打开编辑弹窗；周期会议用蓝色、一次性会议用金色区分。每次会议的地点、备注、会议总结和关联待办分别保存、互不共享，主题、时间与周期规则作用于整个系列。弹窗里可以关联清单待办，待办详情也能查看和调整关联。会议只保存在本机 meetings.json，不进入键鼠统计与备份文件。"
       action={
         <button
           type="button"
@@ -1863,12 +1864,6 @@ export default function TodoMeetings({
           </div>
         </div>
       )}
-
-      <Note>
-        点击会议可打开编辑弹窗；周期会议用蓝色、一次性会议用金色区分。每次会议的地点、备注、会议总结和关联待办分别保存、互不共享，主题、时间与周期规则作用于整个系列。弹窗里可以关联清单待办，待办详情也能查看和调整关联。会议只保存在本机{" "}
-        <code>meetings.json</code>
-        ，不进入键鼠统计与备份文件。
-      </Note>
 
       {editor &&
         createPortal(
