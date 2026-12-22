@@ -1,6 +1,6 @@
 ## [Unreleased]
 
-- (todos) 待办日历「我的今天」条目不再叠加淡紫内描边，改用淡紫色左边框与向右渐淡的浅紫渐变，图例改为淡紫竖条；周/月条目新增 ×、日视图卡片旁新增「移出今天」按钮，可直接取消当天选择（含子项、不改截止日期），并弹出「已移出我的今天」提示；最窄月视图格子内按钮收窄为右侧竖条但保持可见可点。 — ([`8cc7cfa`](https://github.com/muutot/keymouse_monitor/commit/8cc7cfa))
+- (todos) 待办日历「我的今天」条目不再叠加淡紫内描边，改用淡紫色左边框与向右渐淡的浅紫渐变，图例改为淡紫竖条；周/月条目新增 ×、日视图卡片旁新增「移出今天」按钮，可直接取消当天选择（含子项、不改截止日期），并弹出「已移出我的今天」提示；最窄月视图格子内按钮收窄为右侧竖条但保持可见可点。 — ([`8cc7cfa`](https://github.com/muutot/keymouse_monitor/commit/8cc7cfa), [`f589735`](https://github.com/muutot/keymouse_monitor/commit/f589735))
 - (todos) 清单行「加入今天」按钮在条目已加入时以淡紫背景与描边高亮并切换为已加入图标，悬停保持高亮，同时通过应用提示条提示可在「日历」查看或已移出；加入/移出仍只写 localStorage，不改截止日期。 — ([`f5c78e6`](https://github.com/muutot/keymouse_monitor/commit/f5c78e6))
 - (todos) 待办详情「子项」页签只列出当前条目的直接子项，不再在页签内展开更深层级；页签计数与「完成」进度同步只统计直接子项，直接子项行仍显示其下一层子项数量、可点击进入该子项详情，并可继续在其下添加、排序与删除子项。 — ([`df29e0d`](https://github.com/muutot/keymouse_monitor/commit/df29e0d))
 - (todos) 工作台移除底部的「开始五步周回顾」按钮，周回顾入口保留在清单页签工具栏（快捷键 R 不变），并移除不再使用的 `.todo-workbench-review` 样式。 — ([`9dcc08d`](https://github.com/muutot/keymouse_monitor/commit/9dcc08d))
