@@ -1,6 +1,6 @@
 ## [Unreleased]
 
-- (todos) 工作台「我的今天」「今天与逾期」的常显说明收进标题旁的信息按钮，悬停标题、聚焦或点击按钮时以自绘悬浮卡片弹出；指标说明、面板标题说明、待办各视图的原生 `title` 气泡全部改用同一套 `data-tip` 悬浮卡片（含柱图与趋势图提示，长说明自动换行并按视口夹取位置），并支持键盘聚焦触发、Esc 关闭与读屏描述；柱图合计行改用 `--muted` 以满足对比度要求。 — ([`e8511c4`](https://github.com/muutot/keymouse_monitor/commit/e8511c4))
+- (todos) 工作台「我的今天」「今天与逾期」的常显说明收进标题旁的信息按钮，悬停标题、聚焦或点击按钮时以自绘悬浮卡片弹出；指标说明、面板标题说明、待办各视图的原生 `title` 气泡全部改用同一套 `data-tip` 悬浮卡片（含柱图与趋势图提示，长说明自动换行并按视口夹取位置），并支持键盘聚焦触发、Esc 关闭与读屏描述；柱图合计行改用 `--muted` 以满足对比度要求。 — ([`e8511c4`](https://github.com/muutot/keymouse_monitor/commit/e8511c4), [`70c7dd7`](https://github.com/muutot/keymouse_monitor/commit/70c7dd7))
 - (todos) 已完成的待办不再出现在清单、日历、四象限等常规视图，也不随常规列表加载，而是集中到新的「归档」页签按需读取和管理：可按标题/备注/标签搜索、打开详情、标记为未完成（恢复）、删除，或在此执行「清空已完成」（仍先确认条数并保存本机快照）；常规视图的「今天完成」、子项进度、归档计数与清空确认条数改由后端摘要提供，会议中已关联的归档待办与详情跳转按需读取对应子树，导出/备份仍包含全部条目；新增 `list_archived_todos`、`get_todo_summary`、`get_todo_subtrees` IPC 命令，`todos.json` schema 与数据格式不变。 — ([`a7a9734`](https://github.com/muutot/keymouse_monitor/commit/a7a9734))
 - (todos) 清单智能视图「今天」现在同时列出截止日期是今天的条目与已加入「我的今天」的条目（含任意层级子项与无截止日期条目），加入/移出「我的今天」后列表即时更新。 — ([`605ac7b`](https://github.com/muutot/keymouse_monitor/commit/605ac7b))
 - (todos) 待办日历「我的今天」条目不再叠加淡紫内描边，改用淡紫色左边框与向右渐淡的浅紫渐变，图例改为淡紫竖条；周/月条目新增 ×、日视图卡片旁新增「移出今天」按钮，可直接取消当天选择（含子项、不改截止日期），并弹出「已移出我的今天」提示；最窄月视图格子内按钮收窄为右侧竖条但保持可见可点。 — ([`8cc7cfa`](https://github.com/muutot/keymouse_monitor/commit/8cc7cfa), [`f589735`](https://github.com/muutot/keymouse_monitor/commit/f589735))
