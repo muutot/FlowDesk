@@ -14,6 +14,7 @@ const calendar = fs.readFileSync(
   "utf8",
 );
 const css = fs.readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+const app = fs.readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 
 describe("我的今天接线", () => {
   it("本地选择只写入 localStorage，演示模式不写", () => {
@@ -26,7 +27,7 @@ describe("我的今天接线", () => {
     );
     expect(page).toContain("if (service.todosDemo) return;");
     expect(page).toContain("reconcileLoadedMyDay(myDay, items, itemsLoaded)");
-    expect(page).toContain("toggleMyDaySelection(myDayView.state, item.id)");
+    expect(page).toContain("toggleMyDaySelection(prev, item.id)");
   });
 
   it("工作台显示今天与昨日待整理，保留原四个页签并新增会议页签", () => {
@@ -105,11 +106,25 @@ describe("我的今天接线", () => {
 
   it("清单子项行与父项共用行操作，可直接加入今天", () => {
     expect(page).toContain("{canJoinMyDay(item) && (");
-    expect(page).toContain("{rowActions(item)}");
+    expect(page).toContain("{rowActions(item, inMyDay)}");
     expect(page).toContain(
       "listRow(node.item, children, expandedParents.includes(node.item.id))",
     );
     expect(page).not.toContain("item.parent_id === null");
+  });
+
+  it("清单行加入今天有可见反馈：按下态按钮与提示", () => {
+    expect(page).toContain('className="todo-my-day-toggle"');
+    expect(page).toContain("aria-pressed={inMyDay}");
+    expect(page).toContain("CalendarCheck");
+    expect(page).toContain("CalendarPlus");
+    expect(page).toContain("已加入我的今天，可在「日历」查看");
+    expect(page).toContain("已移出我的今天");
+    expect(page).toContain("onToast?.(");
+    expect(app).toContain("onToast={setToast}");
+    expect(css).toContain(
+      '.todo-actions button.todo-my-day-toggle[aria-pressed="true"] {',
+    );
   });
 
   it("新功能不引入计时器、订阅或动画", () => {

@@ -411,6 +411,23 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
     }
   });
 
+  it("清单「加入今天」按下态在两种主题下清晰可辨", () => {
+    const toggle = selectorBody(
+      cleanCss,
+      '.todo-actions button.todo-my-day-toggle[aria-pressed="true"]',
+      "color",
+    );
+    expect(declaration(toggle, "color")).toBe("var(--accent-lavender-text)");
+    const toggleFill = parseColor(declaration(toggle, "background"));
+    for (const theme of ["light", "dark"] as const) {
+      const ink = parseColor(effectiveVar(theme, "--accent-lavender-text"));
+      expect(
+        contrast(ink, over(toggleFill, surfaces[theme])),
+        `${theme} My Today toggle`,
+      ).toBeGreaterThanOrEqual(3);
+    }
+  });
+
   it("浮动面板 capture 模式提示在浅色底上达到 4.5:1", () => {
     const capture = selectorBody(
       cleanFloatingCss,

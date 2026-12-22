@@ -1715,7 +1715,10 @@ export default function App() {
               </div>
             </>
           ) : page === "todos" ? (
-            <TodoPage key={demo ? "todos-demo" : "todos-live"} />
+            <TodoPage
+              key={demo ? "todos-demo" : "todos-live"}
+              onToast={setToast}
+            />
           ) : loading && !report ? (
             <div className="loading-state">
               <RefreshCw size={24} className="spinning" />

@@ -9,6 +9,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
+  CalendarCheck,
   CalendarDays,
   CalendarPlus,
   Check,
@@ -264,7 +265,9 @@ const TABS: { key: TodoTab; label: string; icon: typeof LayoutDashboard }[] = [
  * optional sort dropdown reorders a copy in memory only — the file on disk is
  * never rewritten by a sort toggle.
  */
-export default function TodoPage() {
+export default function TodoPage({
+  onToast,
+}: { onToast?: (message: string) => void } = {}) {
   const composeRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const filterNameRef = useRef<HTMLInputElement>(null);
@@ -593,23 +596,35 @@ export default function TodoPage() {
   const toggle = (item: TodoItem) =>
     void run(() => service.setTodoDone(item.id, !item.done));
 
-  const rowActions = (item: TodoItem) => (
+  const toggleMyDayItem = (item: TodoItem) => {
+    const inMyDay = myDayView.state.selectedIds.includes(item.id);
+    storeMyDay((prev) => toggleMyDaySelection(prev, item.id));
+    onToast?.(
+      inMyDay
+        ? `已移出我的今天：${item.title}`
+        : `已加入我的今天，可在「日历」查看：${item.title}`,
+    );
+  };
+
+  const rowActions = (item: TodoItem, inMyDay: boolean) => (
     <div className="todo-actions">
       {canJoinMyDay(item) && (
         <button
           type="button"
+          className="todo-my-day-toggle"
+          aria-pressed={inMyDay}
           aria-label={
-            myDayView.state.selectedIds.includes(item.id)
-              ? `移出今天：${item.title}`
-              : `加入今天：${item.title}`
+            inMyDay ? `移出今天：${item.title}` : `加入今天：${item.title}`
           }
-          title="只加入今天，不改截止日期"
+          title={
+            inMyDay
+              ? "已加入今天，点击移出；不改截止日期"
+              : "只加入今天，不改截止日期"
+          }
           disabled={busy}
-          onClick={() =>
-            storeMyDay(toggleMyDaySelection(myDayView.state, item.id))
-          }
+          onClick={() => toggleMyDayItem(item)}
         >
-          <CalendarPlus size={13} />
+          {inMyDay ? <CalendarCheck size={13} /> : <CalendarPlus size={13} />}
         </button>
       )}
       <button
@@ -651,6 +666,7 @@ export default function TodoPage() {
   ) => {
     const ratio = childProgress(children);
     const state = dueState(item);
+    const inMyDay = myDayView.state.selectedIds.includes(item.id);
     const canExpand = canToggleTodoChildren(item, children, childView);
     const canDoubleExpand = canExpand && editingId !== item.id;
     const expanded = expandedParents.includes(item.id) || groupExpanded;
@@ -785,7 +801,7 @@ export default function TodoPage() {
                 {item.progress.length} 条进展
               </button>
             )}
-            {rowActions(item)}
+            {rowActions(item, inMyDay)}
           </>
         )}
       </li>
