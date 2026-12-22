@@ -84,7 +84,7 @@ describe("待办详情「子项」页签只列出直接子项", () => {
     expect(html).toContain("0/1 子项");
   });
 
-  it("打开直接子项的详情后只显示它的直接子项", () => {
+  it("子项自己的详情页签只显示它的直接子项", () => {
     const childHtml = renderSubsTab(first, items);
     expect(childHtml).toContain("第二层子项丙");
     expect(childHtml).not.toContain("第三层子项丁");

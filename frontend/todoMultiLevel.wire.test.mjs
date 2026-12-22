@@ -57,6 +57,8 @@ describe("多层子项：清单页与详情页", () => {
     );
     expect(detail).toContain("disabled={busy || !canAddBelow}");
     expect(detail).toContain('aria-label="取消指定父项"');
+    expect(detail).toContain('title="打开子项详情"');
+    expect(detail).toContain("onClick={() => onOpenChild(child)}");
     expect(detail).toContain("onClick={() => onDelete(child)}");
   });
 
