@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- (todos) 清单智能视图「今天」现在同时列出截止日期是今天的条目与已加入「我的今天」的条目（含任意层级子项与无截止日期条目），加入/移出「我的今天」后列表即时更新。 — ([`605ac7b`](https://github.com/muutot/keymouse_monitor/commit/605ac7b))
 - (todos) 待办日历「我的今天」条目不再叠加淡紫内描边，改用淡紫色左边框与向右渐淡的浅紫渐变，图例改为淡紫竖条；周/月条目新增 ×、日视图卡片旁新增「移出今天」按钮，可直接取消当天选择（含子项、不改截止日期），并弹出「已移出我的今天」提示；最窄月视图格子内按钮收窄为右侧竖条但保持可见可点。 — ([`8cc7cfa`](https://github.com/muutot/keymouse_monitor/commit/8cc7cfa), [`f589735`](https://github.com/muutot/keymouse_monitor/commit/f589735))
 - (todos) 清单行「加入今天」按钮在条目已加入时以淡紫背景与描边高亮并切换为已加入图标，悬停保持高亮，同时通过应用提示条提示可在「日历」查看或已移出；加入/移出仍只写 localStorage，不改截止日期。 — ([`f5c78e6`](https://github.com/muutot/keymouse_monitor/commit/f5c78e6))
 - (todos) 待办详情「子项」页签只列出当前条目的直接子项，不再在页签内展开更深层级；页签计数与「完成」进度同步只统计直接子项，直接子项行仍显示其下一层子项数量、可点击进入该子项详情，并可继续在其下添加、排序与删除子项。 — ([`df29e0d`](https://github.com/muutot/keymouse_monitor/commit/df29e0d))
