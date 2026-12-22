@@ -179,13 +179,99 @@ describe("待办日历显示「我的今天」与重点", () => {
     expect(html).toContain("本视图 5 条");
   });
 
-  it("图例包含我的今天与重点，并用描边色块表示我的今天", () => {
+  it("图例包含我的今天与重点，并用左侧强调条表示我的今天", () => {
     const { html } = renderWeek();
     expect(html).toContain("todo-legend-myday");
     expect(html).toContain("todo-legend-focus");
-    expect(html).toContain("todo-legend-ring");
+    expect(html).toContain("todo-legend-spine");
+    expect(html).not.toContain("todo-legend-ring");
     expect(html).toContain("我的今天");
     expect(html).toContain("重点");
+  });
+
+  it("我的今天条目带移出按钮，普通条目没有，条目仍只出现一次", () => {
+    const items = weekItems();
+    const today = todayKeyOf(new Date());
+    const start = weekStart(today);
+    const otherDayInWeek = today === start ? shiftDay(today, 1) : start;
+    const html = renderToStaticMarkup(
+      <TodoCalendar
+        items={items}
+        selectedIds={selectedIds}
+        focusIds={focusIds}
+        onOpen={() => {}}
+        onMove={() => {}}
+        onRemoveFromMyDay={() => {}}
+      />,
+    );
+    const todayColumn = columnHtml(html, today);
+    expect(todayColumn).toContain('class="todo-cal-chip-wrap has-unplan"');
+    expect(countOf(todayColumn, 'class="todo-cal-unplan"')).toBe(3);
+    expect(todayColumn).toContain('aria-label="移出今天：未来重点"');
+    expect(todayColumn).toContain('aria-label="移出今天：子项计划"');
+    expect(todayColumn).toContain('aria-label="移出今天：无日期计划"');
+    expect(todayColumn).toContain('data-tip="移出今天，不改截止日期"');
+    expect(html).not.toContain('aria-label="移出今天：今日到期"');
+    expect(countOf(todayColumn, 'data-todo-id="focus-future"')).toBe(1);
+    // 移出按钮是 chip 按钮的兄弟节点，不嵌在打开详情的按钮里。
+    expect(chipMarkup(todayColumn, "selected-child")).not.toContain(
+      "todo-cal-unplan",
+    );
+    // 同时落在截止日期格子的我的今天条目也可直接移出。
+    const otherColumn = columnHtml(html, otherDayInWeek);
+    expect(otherColumn).toContain('aria-label="移出今天：未来重点"');
+  });
+
+  it("月视图我的今天 chip 带移出按钮，普通 chip 没有", () => {
+    const items = weekItems();
+    const today = todayKeyOf(new Date());
+    const html = renderToStaticMarkup(
+      <TodoCalendar
+        items={items}
+        selectedIds={selectedIds}
+        focusIds={focusIds}
+        initialScale="month"
+        onOpen={() => {}}
+        onMove={() => {}}
+        onRemoveFromMyDay={() => {}}
+      />,
+    );
+    const todayCell = columnHtml(html, today);
+    expect(todayCell).toContain('class="todo-cal-chip-wrap has-unplan"');
+    expect(countOf(todayCell, 'class="todo-cal-unplan"')).toBe(3);
+    expect(todayCell).toContain('aria-label="移出今天：未来重点"');
+    expect(todayCell).toContain('aria-label="移出今天：子项计划"');
+    expect(todayCell).toContain('aria-label="移出今天：无日期计划"');
+    expect(html).not.toContain('aria-label="移出今天：今日到期"');
+    expect(chipMarkup(todayCell, "focus-future")).not.toContain(
+      "todo-cal-unplan",
+    );
+  });
+
+  it("未提供移出回调时不渲染移出按钮", () => {
+    const { html, today } = renderWeek();
+    const todayColumn = columnHtml(html, today);
+    expect(todayColumn).not.toContain("todo-cal-unplan");
+    expect(todayColumn).not.toContain("todo-cal-chip-wrap has-unplan");
+  });
+
+  it("日视图我的今天卡片带移出今天按钮，普通卡片没有", () => {
+    const items = weekItems();
+    const html = renderToStaticMarkup(
+      <TodoCalendar
+        items={items}
+        selectedIds={selectedIds}
+        focusIds={focusIds}
+        initialScale="day"
+        onOpen={() => {}}
+        onMove={() => {}}
+        onRemoveFromMyDay={() => {}}
+      />,
+    );
+    expect(countOf(html, 'class="todo-cal-unplan-day"')).toBe(3);
+    expect(html).toContain('aria-label="移出今天：未来重点"');
+    expect(html).toContain("移出今天");
+    expect(html).not.toContain('aria-label="移出今天：今日到期"');
   });
 
   it("日视图在今天显示我的今天（含子项），其他日期只显示当天到期的顶层条目", () => {
@@ -428,6 +514,7 @@ describe("待办日历 chip 与日视图卡片", () => {
     expect(focusHtml).toContain('data-todo-focus="true"');
     expect(focusHtml).toContain('data-todo-my-day="true"');
     expect(focusHtml).toContain("18:00");
+    expect(focusHtml).not.toContain("todo-cal-unplan-day");
 
     const myDayHtml = renderToStaticMarkup(
       <TodoCalendarDayCard
@@ -441,5 +528,51 @@ describe("待办日历 chip 与日视图卡片", () => {
     expect(myDayHtml).toContain("我的今天");
     expect(myDayHtml).not.toContain("todo-cal-focus");
     expect(myDayHtml).not.toContain("重点");
+  });
+
+  it("提供移出回调时，我的今天 chip 与日视图卡片渲染移出按钮", () => {
+    const chipHtml = renderToStaticMarkup(
+      <TodoCalendarChip
+        item={item("focus", { title: "重点任务" })}
+        day="2026-12-22"
+        focus
+        myDay
+        onOpen={() => {}}
+        onRemoveFromMyDay={() => {}}
+      />,
+    );
+    expect(chipHtml).toContain('class="todo-cal-chip-wrap has-unplan"');
+    expect(chipHtml).toContain('class="todo-cal-unplan"');
+    expect(chipHtml).toContain('aria-label="移出今天：重点任务"');
+    expect(chipHtml).toContain('data-tip="移出今天，不改截止日期"');
+    expect(chipHtml).toContain("lucide-x");
+
+    const plainChipHtml = renderToStaticMarkup(
+      <TodoCalendarChip
+        item={item("plain", { title: "普通任务" })}
+        day="2026-12-22"
+        focus={false}
+        myDay={false}
+        onOpen={() => {}}
+        onRemoveFromMyDay={() => {}}
+      />,
+    );
+    expect(plainChipHtml).toContain('class="todo-cal-chip-wrap"');
+    expect(plainChipHtml).not.toContain("todo-cal-unplan");
+
+    const cardHtml = renderToStaticMarkup(
+      <TodoCalendarDayCard
+        item={item("planned", { title: "计划任务" })}
+        focus={false}
+        myDay
+        onOpen={() => {}}
+        onRemoveFromMyDay={() => {}}
+      />,
+    );
+    expect(cardHtml).toContain('class="todo-cal-day-wrap has-unplan"');
+    expect(cardHtml).toContain('class="todo-cal-unplan-day"');
+    expect(cardHtml).toContain('aria-label="移出今天：计划任务"');
+    expect(cardHtml).toContain("移出今天");
+    expect(cardHtml).toContain("lucide-x");
   });
 });

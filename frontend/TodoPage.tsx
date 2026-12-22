@@ -1147,9 +1147,11 @@ export default function TodoPage({
           onMove={(item, day) =>
             run(() => service.updateTodo(item.id, { due_date: day }))
           }
-          onRemoveFromMyDay={(id) =>
-            storeMyDay((prev) => removeMyDaySelection(prev, id))
-          }
+          onRemoveFromMyDay={(id) => {
+            storeMyDay((prev) => removeMyDaySelection(prev, id));
+            const removed = items.find((entry) => entry.id === id);
+            if (removed) onToast?.(`已移出我的今天：${removed.title}`);
+          }}
         />
       ) : tab === "quadrants" ? (
         <TodoQuadrants items={items} onOpen={(item) => openDetail(item.id)} />

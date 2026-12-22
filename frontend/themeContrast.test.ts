@@ -272,6 +272,7 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
       [".todo-stat-grid svg", "var(--accent-blue-text)"],
       [".todo-cal-focus", "var(--gold-text)"],
       [".todo-cal-myday", "var(--accent-lavender-text)"],
+      [".todo-cal-unplan-day", "var(--accent-lavender-text)"],
     ];
     for (const [selector, expected] of expectations) {
       expect(declaration(selectorBody(src, selector, "color"), "color")).toBe(
@@ -279,7 +280,10 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
       );
     }
     expect(
-      declaration(selectorBody(src, ".todo-legend-ring", "border"), "border"),
+      declaration(
+        selectorBody(src, ".todo-legend-spine", "background"),
+        "background",
+      ),
     ).toContain("var(--accent-lavender-text)");
     expect(
       declaration(
@@ -369,6 +373,7 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
       [".todo-cal-priority.p1", "--accent-blue-text"],
       [".todo-cal-focus", "--gold-text"],
       [".todo-cal-myday", "--accent-lavender-text"],
+      [".todo-cal-unplan-day", "--accent-lavender-text"],
     ] as const) {
       const body = selectorBody(cleanCss, selector, "color");
       expect(declaration(body, "color")).toBe(`var(${tokenName})`);
@@ -381,15 +386,19 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
     }
   });
 
-  it("我的今天描边使用 --accent-lavender-text，两种主题下与条目底色对比度 >= 3:1", () => {
-    const ring = selectorBody(
+  it("我的今天用左侧强调条和浅紫渐变代替额外描边，两种主题下与条目底色对比度 >= 3:1", () => {
+    const spine = selectorBody(
       cleanCss,
-      ".todo-cal-chip.my-day:not(:focus-visible), .todo-cal-day-card.my-day:not(:focus-visible)",
-      "outline",
+      ".todo-cal-chip.my-day, .todo-cal-day-card.my-day",
+      "border-left-color",
     );
-    expect(declaration(ring, "outline")).toContain(
+    expect(declaration(spine, "border-left-color")).toBe(
       "var(--accent-lavender-text)",
     );
+    expect(declaration(spine, "background-image")).toContain(
+      "rgba(167,139,250",
+    );
+    expect(spine).not.toContain("outline");
     const soft = parseColor(
       declaration(
         selectorBody(
@@ -401,12 +410,12 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
       ),
     );
     for (const theme of ["light", "dark"] as const) {
-      const ringColor = parseColor(
+      const spineColor = parseColor(
         effectiveVar(theme, "--accent-lavender-text"),
       );
       expect(
-        contrast(ringColor, over(soft, surfaces[theme])),
-        `${theme} My Today outline`,
+        contrast(spineColor, over(soft, surfaces[theme])),
+        `${theme} My Today spine`,
       ).toBeGreaterThanOrEqual(3);
     }
   });

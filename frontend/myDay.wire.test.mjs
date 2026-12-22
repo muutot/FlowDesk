@@ -191,8 +191,19 @@ describe("我的今天接线", () => {
     );
     expect(calendar).toContain("todo-cal-focus");
     expect(calendar).toContain("todo-cal-myday");
-    expect(css).toContain(".todo-cal-chip.my-day:not(:focus-visible),");
-    expect(css).toContain(".todo-legend-ring");
+    expect(calendar).toContain('className="todo-cal-unplan"');
+    expect(calendar).toContain('className="todo-cal-unplan-day"');
+    expect(calendar.match(/onRemoveFromMyDay\?\.\(item\.id\)/g)).toHaveLength(
+      2,
+    );
+    expect(calendar.match(/data-tip="移出今天，不改截止日期"/g)).toHaveLength(
+      2,
+    );
+    expect(calendar).toContain("移出今天：${item.title}");
+    expect(css).toContain(".todo-cal-chip.my-day,");
+    expect(css).toContain(".todo-legend-spine");
+    expect(css).toContain(".todo-cal-unplan {");
+    expect(css).toContain(".todo-cal-unplan-day {");
     expect(css).toContain(".todo-legend-focus");
   });
 });

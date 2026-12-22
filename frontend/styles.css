@@ -5958,17 +5958,66 @@ main:has(> .calendar-fill) {
 .todo-cal-priority.p2 { border-color: rgba(251,146,60,.4); background: rgba(251,146,60,.12); color: var(--accent-peach-text); }
 .todo-cal-priority.p1 { border-color: rgba(56,189,248,.38); background: rgba(56,189,248,.12); color: var(--accent-blue-text); }
 .todo-cal-tag { color: var(--muted); font-size: var(--font-caption); white-space: nowrap; }
-.todo-cal-chip.my-day:not(:focus-visible),
-.todo-cal-day-card.my-day:not(:focus-visible) {
-  outline: 2px solid var(--accent-lavender-text);
-  outline-offset: -2px;
+/* My Today marks a chip with a lavender left spine and a soft wash fading to
+   the right, not an extra outline inside the state border: the chip keeps its
+   single border and the due-state colors stay readable. */
+.todo-cal-chip-wrap { position: relative; min-width: 0; }
+.todo-cal-chip-wrap.has-unplan .todo-cal-chip { padding-right: 26px; }
+.todo-cal-chip.my-day,
+.todo-cal-day-card.my-day {
+  border-left-color: var(--accent-lavender-text);
+  background-image: linear-gradient(90deg, rgba(167,139,250,.28), rgba(167,139,250,.08) 58%, rgba(167,139,250,0));
 }
+.todo-cal-chip.my-day:hover,
+.todo-cal-day-card.my-day:hover {
+  background-image: linear-gradient(90deg, rgba(167,139,250,.36), rgba(167,139,250,.12) 58%, rgba(167,139,250,0));
+}
+/* Cancel the My Today selection without changing the due date. Chips only have
+   room for the icon, sized as a 24px target beside the title; the day view
+   keeps a labelled button beside the card. */
+.todo-cal-unplan {
+  position: absolute; top: 50%; right: 1px; transform: translateY(-50%);
+  display: grid; place-items: center;
+  width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: var(--radius-xs);
+  background: transparent; color: var(--muted);
+  cursor: pointer;
+  transition: color .15s ease, background .15s ease;
+}
+.todo-cal-unplan:hover { color: var(--text); background: rgba(167,139,250,.22); }
+.todo-cal-unplan:focus-visible { outline: 2px solid var(--accent-lavender-text); outline-offset: 1px; }
+.todo-cal-day-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.todo-cal-day-wrap > .todo-cal-day-card { flex: 1 1 320px; width: auto; min-width: 0; }
+.todo-cal-unplan-day {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px; flex: 0 0 auto;
+  min-height: 30px; padding: 0 10px;
+  border: 1px solid rgba(167,139,250,.38); border-radius: 999px;
+  background: rgba(167,139,250,.12); color: var(--accent-lavender-text);
+  font-size: var(--font-caption); font-weight: 500; white-space: nowrap;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease;
+}
+.todo-cal-unplan-day:hover { background: rgba(167,139,250,.22); border-color: rgba(167,139,250,.55); }
+.todo-cal-unplan-day:focus-visible { outline: 2px solid var(--accent-lavender-text); outline-offset: 1px; }
 .todo-cal-chip.focus .meeting-chip-icon { color: var(--gold-text); }
 /* The compact month cell hides the icon to protect the title; for a focused
    item that star is the only cue distinguishing it from a plain My Today
    chip, so keep it visible. */
 @container month-cell (max-width: 78px) {
   .meeting-month-cell .todo-cal-chip.focus .meeting-chip-icon { display: inline-flex; }
+}
+/* At the minimum window width the cell (~70px) is too narrow for the full
+   remove target, so it becomes a narrow strip filling the reserved right
+   padding and the title may drop below 3em. It stays visible and tappable
+   rather than appearing over the title on hover, which would hijack clicks
+   meant to open the item and leave touch users no way to cancel. */
+@container month-cell (max-width: 84px) {
+  .todo-cal-chip-wrap.has-unplan .todo-cal-chip { padding-right: 14px; }
+  .todo-cal-chip-wrap.has-unplan .todo-cal-chip .meeting-chip-title { min-width: 2em; }
+  .todo-cal-chip-wrap.has-unplan .todo-cal-unplan {
+    top: 0; bottom: 0; right: 0;
+    width: 14px; height: auto; transform: none;
+  }
 }
 .todo-cal-focus {
   display: inline-flex; align-items: center; gap: 3px;
@@ -5982,11 +6031,11 @@ main:has(> .calendar-fill) {
   background: rgba(196,181,253,.12); color: var(--accent-lavender-text);
   font-size: var(--font-caption); font-weight: 500; white-space: nowrap;
 }
-.todo-legend-ring {
+.todo-legend-spine {
   display: inline-block; flex: 0 0 auto;
-  width: 11px; height: 11px;
-  border: 2px solid var(--accent-lavender-text);
-  border-radius: var(--radius-xs);
+  width: 4px; height: 12px;
+  border-radius: 2px;
+  background: var(--accent-lavender-text);
 }
 .todo-legend-normal { --meeting-color: var(--accent-blue); --meeting-text: var(--accent-blue-text); }
 .todo-legend-today { --meeting-color: var(--accent-peach); --meeting-text: var(--accent-peach-text); }

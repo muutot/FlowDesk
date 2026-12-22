@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import type { DragEvent } from "react";
-import { Check, ChevronLeft, ChevronRight, Star } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Star, X } from "lucide-react";
 import type { TodoItem } from "./types";
 import { Panel, Note } from "./components";
 import {
@@ -33,8 +33,10 @@ function weekdayLabelOf(day: string): string {
 
 /**
  * Week/month chip. Focus items keep the state border but show a gold star in
- * place of the generic dot; My Today items get a subtle ring. Dragging records
- * the source cell so dropping a planned item elsewhere can move it off today.
+ * place of the generic dot; My Today items carry a lavender left spine and
+ * wash instead of an extra outline, plus a remove button to cancel the today
+ * selection. Dragging records the source cell so dropping a planned item
+ * elsewhere can move it off today.
  */
 export function TodoCalendarChip({
   item,
@@ -42,69 +44,89 @@ export function TodoCalendarChip({
   focus,
   myDay,
   onOpen,
+  onRemoveFromMyDay,
 }: {
   item: TodoItem;
   day: string;
   focus: boolean;
   myDay: boolean;
   onOpen: (item: TodoItem) => void;
+  onRemoveFromMyDay?: (id: string) => void;
 }) {
   const state = dueState(item);
   const time = item.due_time ? item.due_time.slice(0, 5) : "";
+  const removable = myDay && Boolean(onRemoveFromMyDay);
   return (
-    <button
-      type="button"
-      className={
-        "meeting-event-chip todo-cal-chip" +
-        (item.done ? " done" : "") +
-        (item.due_date ? " " + state : "") +
-        (item.priority > 0 ? " p" + item.priority : "") +
-        (myDay ? " my-day" : "") +
-        (focus ? " focus" : "")
-      }
-      data-todo-id={item.id}
-      data-todo-my-day={myDay ? "true" : undefined}
-      data-todo-focus={focus ? "true" : undefined}
-      title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
-      aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${focus ? "，今日重点" : ""}`}
-      draggable={!item.parent_id}
-      onDragStart={(e) => {
-        if (item.parent_id) {
-          e.preventDefault();
-          return;
+    <div className={"todo-cal-chip-wrap" + (removable ? " has-unplan" : "")}>
+      <button
+        type="button"
+        className={
+          "meeting-event-chip todo-cal-chip" +
+          (item.done ? " done" : "") +
+          (item.due_date ? " " + state : "") +
+          (item.priority > 0 ? " p" + item.priority : "") +
+          (myDay ? " my-day" : "") +
+          (focus ? " focus" : "")
         }
-        e.dataTransfer.setData("text/plain", item.id);
-        e.dataTransfer.setData("application/x-todo-day", day);
-        e.dataTransfer.effectAllowed = "move";
-      }}
-      onClick={() => onOpen(item)}
-    >
-      <span className="meeting-chip-icon" aria-hidden="true">
-        {item.done ? (
-          <Check size={10} />
-        ) : focus ? (
-          <Star size={10} fill="currentColor" />
-        ) : (
-          <i className="meeting-kind-dot" />
-        )}
-      </span>
-      {time && <span className="meeting-chip-time">{time}</span>}
-      <span className="meeting-chip-title">{item.title}</span>
-    </button>
+        data-todo-id={item.id}
+        data-todo-my-day={myDay ? "true" : undefined}
+        data-todo-focus={focus ? "true" : undefined}
+        title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
+        aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${focus ? "，今日重点" : ""}`}
+        draggable={!item.parent_id}
+        onDragStart={(e) => {
+          if (item.parent_id) {
+            e.preventDefault();
+            return;
+          }
+          e.dataTransfer.setData("text/plain", item.id);
+          e.dataTransfer.setData("application/x-todo-day", day);
+          e.dataTransfer.effectAllowed = "move";
+        }}
+        onClick={() => onOpen(item)}
+      >
+        <span className="meeting-chip-icon" aria-hidden="true">
+          {item.done ? (
+            <Check size={10} />
+          ) : focus ? (
+            <Star size={10} fill="currentColor" />
+          ) : (
+            <i className="meeting-kind-dot" />
+          )}
+        </span>
+        {time && <span className="meeting-chip-time">{time}</span>}
+        <span className="meeting-chip-title">{item.title}</span>
+      </button>
+      {removable && (
+        <button
+          type="button"
+          className="todo-cal-unplan"
+          aria-label={`移出今天：${item.title}`}
+          data-tip="移出今天，不改截止日期"
+          onClick={() => onRemoveFromMyDay?.(item.id)}
+        >
+          <X size={11} aria-hidden="true" />
+        </button>
+      )}
+    </div>
   );
 }
 
-/** Day view card; My Today and focus markers sit beside the title. */
+/** Day view card; My Today and focus markers sit beside the title. My Today
+ *  cards also get a 移出今天 button beside the card to cancel the selection
+ *  without changing the due date. */
 export function TodoCalendarDayCard({
   item,
   focus,
   myDay,
   onOpen,
+  onRemoveFromMyDay,
 }: {
   item: TodoItem;
   focus: boolean;
   myDay: boolean;
   onOpen: (item: TodoItem) => void;
+  onRemoveFromMyDay?: (id: string) => void;
 }) {
   const state = dueState(item);
   const time = item.due_time ? item.due_time.slice(0, 5) : "";
@@ -119,55 +141,72 @@ export function TodoCalendarDayCard({
           : "无截止";
   const priorityLabel =
     item.priority > 0 ? PRIORITIES[item.priority]?.label : "";
+  const removable = myDay && Boolean(onRemoveFromMyDay);
   return (
-    <button
-      type="button"
-      className={
-        "meeting-day-card todo-cal-day-card" +
-        (item.done ? " done" : "") +
-        (item.due_date ? " " + state : "") +
-        (item.priority > 0 ? " p" + item.priority : "") +
-        (myDay ? " my-day" : "") +
-        (focus ? " focus" : "")
-      }
-      data-todo-id={item.id}
-      data-todo-my-day={myDay ? "true" : undefined}
-      data-todo-focus={focus ? "true" : undefined}
-      title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
-      aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${focus ? "，今日重点" : ""}`}
-      onClick={() => onOpen(item)}
-    >
-      <span className="meeting-day-time">
-        <b>{time || "全天"}</b>
-        <small>{stateLabel}</small>
-      </span>
-      <span className="meeting-day-body">
-        <span className="meeting-day-title-row">
-          <strong>{item.title}</strong>
-          {focus && (
-            <span className="todo-cal-focus">
-              <Star size={10} aria-hidden="true" fill="currentColor" />
-              重点
-            </span>
-          )}
-          {myDay && <span className="todo-cal-myday">我的今天</span>}
-          {!item.done && priorityLabel && (
-            <span className={"todo-cal-priority p" + item.priority}>
-              优先级 {priorityLabel}
-            </span>
-          )}
-          {item.tags.map((tag) => (
-            <span key={tag} className="todo-cal-tag">
-              #{tag}
-            </span>
-          ))}
+    <div className={"todo-cal-day-wrap" + (removable ? " has-unplan" : "")}>
+      <button
+        type="button"
+        className={
+          "meeting-day-card todo-cal-day-card" +
+          (item.done ? " done" : "") +
+          (item.due_date ? " " + state : "") +
+          (item.priority > 0 ? " p" + item.priority : "") +
+          (myDay ? " my-day" : "") +
+          (focus ? " focus" : "")
+        }
+        data-todo-id={item.id}
+        data-todo-my-day={myDay ? "true" : undefined}
+        data-todo-focus={focus ? "true" : undefined}
+        title={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
+        aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${focus ? "，今日重点" : ""}`}
+        onClick={() => onOpen(item)}
+      >
+        <span className="meeting-day-time">
+          <b>{time || "全天"}</b>
+          <small>{stateLabel}</small>
         </span>
-        {/* The left column already carries the time and due state for this
-            day; repeating the deadline label here only added an empty line.
-            The full due text stays in the card's title tooltip. */}
-        {item.notes && <span className="meeting-day-notes">{item.notes}</span>}
-      </span>
-    </button>
+        <span className="meeting-day-body">
+          <span className="meeting-day-title-row">
+            <strong>{item.title}</strong>
+            {focus && (
+              <span className="todo-cal-focus">
+                <Star size={10} aria-hidden="true" fill="currentColor" />
+                重点
+              </span>
+            )}
+            {myDay && <span className="todo-cal-myday">我的今天</span>}
+            {!item.done && priorityLabel && (
+              <span className={"todo-cal-priority p" + item.priority}>
+                优先级 {priorityLabel}
+              </span>
+            )}
+            {item.tags.map((tag) => (
+              <span key={tag} className="todo-cal-tag">
+                #{tag}
+              </span>
+            ))}
+          </span>
+          {/* The left column already carries the time and due state for this
+              day; repeating the deadline label here only added an empty line.
+              The full due text stays in the card's hover tooltip. */}
+          {item.notes && (
+            <span className="meeting-day-notes">{item.notes}</span>
+          )}
+        </span>
+      </button>
+      {removable && (
+        <button
+          type="button"
+          className="todo-cal-unplan-day"
+          aria-label={`移出今天：${item.title}`}
+          data-tip="移出今天，不改截止日期"
+          onClick={() => onRemoveFromMyDay?.(item.id)}
+        >
+          <X size={12} aria-hidden="true" />
+          移出今天
+        </button>
+      )}
+    </div>
   );
 }
 
@@ -347,7 +386,7 @@ export default function TodoCalendar({
           已完成
         </span>
         <span className="meeting-legend-item todo-legend-myday">
-          <i className="todo-legend-ring" aria-hidden="true" />
+          <i className="todo-legend-spine" aria-hidden="true" />
           我的今天
         </span>
         <span className="meeting-legend-item todo-legend-focus">
@@ -392,6 +431,7 @@ export default function TodoCalendar({
                   focus={focusSet.has(item.id)}
                   myDay={myDayIds.has(item.id)}
                   onOpen={onOpen}
+                  onRemoveFromMyDay={onRemoveFromMyDay}
                 />
               ))}
             </div>
@@ -454,6 +494,7 @@ export default function TodoCalendar({
                             focus={focusSet.has(item.id)}
                             myDay={myDayIds.has(item.id)}
                             onOpen={onOpen}
+                            onRemoveFromMyDay={onRemoveFromMyDay}
                           />
                         ))
                       )}
@@ -507,6 +548,7 @@ export default function TodoCalendar({
                         focus={focusSet.has(item.id)}
                         myDay={myDayIds.has(item.id)}
                         onOpen={onOpen}
+                        onRemoveFromMyDay={onRemoveFromMyDay}
                       />
                     ))}
                     {list.length > 3 && (
@@ -531,8 +573,9 @@ export default function TodoCalendar({
       )}
 
       <Note>
-        拖动顶层条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。“我的今天”选中的条目（含子项）显示在今天的格子里并排在最前，★
-        为今日重点；从今天的格子拖到其他日期会同时移出“我的今天”。子项请在详情中改期，点击条目打开详情。
+        拖动顶层条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。“我的今天”选中的条目（含子项）显示在今天的格子里并排在最前，以淡紫色左侧标记区分，★
+        为今日重点；点条目上的 ×
+        或「移出今天」只取消当天选择，不改截止日期；从今天的格子拖到其他日期会在改期成功后同时移出“我的今天”。子项请在详情中改期，点击条目打开详情。
       </Note>
     </Panel>
   );
