@@ -5960,17 +5960,19 @@ main:has(> .calendar-fill) {
 .todo-cal-tag { color: var(--muted); font-size: var(--font-caption); white-space: nowrap; }
 /* My Today marks a chip with a lavender left spine and a soft wash fading to
    the right, not an extra outline inside the state border: the chip keeps its
-   single border and the due-state colors stay readable. */
+   single border and the due-state colors stay readable. The wash is strongest
+   in the first 18px beside the spine and drops before the 12px time/state
+   labels, so their 4.5:1 contrast holds in both themes. */
 .todo-cal-chip-wrap { position: relative; min-width: 0; }
 .todo-cal-chip-wrap.has-unplan .todo-cal-chip { padding-right: 26px; }
 .todo-cal-chip.my-day,
 .todo-cal-day-card.my-day {
   border-left-color: var(--accent-lavender-text);
-  background-image: linear-gradient(90deg, rgba(167,139,250,.28), rgba(167,139,250,.08) 58%, rgba(167,139,250,0));
+  background-image: linear-gradient(90deg, rgba(167,139,250,.22) 0, rgba(167,139,250,.08) 18px, rgba(167,139,250,.06) 58%, rgba(167,139,250,0));
 }
 .todo-cal-chip.my-day:hover,
 .todo-cal-day-card.my-day:hover {
-  background-image: linear-gradient(90deg, rgba(167,139,250,.36), rgba(167,139,250,.12) 58%, rgba(167,139,250,0));
+  background-image: linear-gradient(90deg, rgba(167,139,250,.28) 0, rgba(167,139,250,.10) 18px, rgba(167,139,250,.07) 58%, rgba(167,139,250,0));
 }
 /* Cancel the My Today selection without changing the due date. Chips only have
    room for the icon, sized as a 24px target beside the title; the day view

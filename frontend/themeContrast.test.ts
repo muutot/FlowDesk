@@ -420,6 +420,58 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
     }
   });
 
+  it("我的今天渐变在 12px 时间/状态文字处仍保持两种主题 4.5:1", () => {
+    const rest = declaration(
+      selectorBody(
+        cleanCss,
+        ".todo-cal-chip.my-day, .todo-cal-day-card.my-day",
+        "background-image",
+      ),
+      "background-image",
+    );
+    const hover = declaration(
+      selectorBody(
+        cleanCss,
+        ".todo-cal-chip.my-day:hover, .todo-cal-day-card.my-day:hover",
+        "background-image",
+      ),
+      "background-image",
+    );
+    // 浅紫叠加在强调条旁的 18px 内落下，文字区域不再加深。
+    expect(rest).toContain("rgba(167,139,250,.22) 0");
+    expect(rest).toContain("rgba(167,139,250,.08) 18px");
+    expect(hover).toContain("rgba(167,139,250,.28) 0");
+    expect(hover).toContain("rgba(167,139,250,.10) 18px");
+    // 日视图卡片悬停时状态文字起点（约 16px）的叠加不超过 0.12。
+    const wash: Rgba = { r: 167, g: 139, b: 250, a: 0.12 };
+    for (const theme of ["light", "dark"] as const) {
+      for (const [selector, token] of [
+        [".todo-cal-chip, .todo-cal-day-card", "--accent-blue-text"],
+        [
+          ".todo-cal-chip.today, .todo-cal-day-card.today",
+          "--accent-peach-text",
+        ],
+        [
+          ".todo-cal-chip.overdue, .todo-cal-day-card.overdue",
+          "--accent-rose-text",
+        ],
+      ] as const) {
+        const body = selectorBody(cleanCss, selector, "--meeting-soft");
+        const soft = parseColor(declaration(body, "--meeting-soft"));
+        const strong = parseColor(declaration(body, "--meeting-strong"));
+        const text = parseColor(effectiveVar(theme, token));
+        expect(
+          contrast(text, over(wash, over(soft, surfaces[theme]))),
+          `${theme} ${selector} rest`,
+        ).toBeGreaterThanOrEqual(4.5);
+        expect(
+          contrast(text, over(wash, over(strong, surfaces[theme]))),
+          `${theme} ${selector} hover`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+
   it("清单「加入今天」按下态在两种主题下清晰可辨", () => {
     const toggle = selectorBody(
       cleanCss,
