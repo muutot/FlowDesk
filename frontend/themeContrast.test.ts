@@ -442,8 +442,13 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
     expect(rest).toContain("rgba(167,139,250,.08) 18px");
     expect(hover).toContain("rgba(167,139,250,.28) 0");
     expect(hover).toContain("rgba(167,139,250,.10) 18px");
-    // 日视图卡片悬停时状态文字起点（约 16px）的叠加不超过 0.12。
-    const wash: Rgba = { r: 167, g: 139, b: 250, a: 0.12 };
+    // 渐变起点在边框内侧：日视图卡片状态文字距起点约 12px，悬停叠加约 0.16，
+    // 底色仍为 soft；周/月 chip 的时间文字距起点约 18–20px，悬停叠加约 0.10，
+    // 底色为 strong。按这两处上限分别校验，均不低于 4.5:1。
+    const washes: Array<[string, Rgba]> = [
+      ["soft", { r: 167, g: 139, b: 250, a: 0.16 }],
+      ["strong", { r: 167, g: 139, b: 250, a: 0.1 }],
+    ];
     for (const theme of ["light", "dark"] as const) {
       for (const [selector, token] of [
         [".todo-cal-chip, .todo-cal-day-card", "--accent-blue-text"],
@@ -457,17 +462,17 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
         ],
       ] as const) {
         const body = selectorBody(cleanCss, selector, "--meeting-soft");
-        const soft = parseColor(declaration(body, "--meeting-soft"));
-        const strong = parseColor(declaration(body, "--meeting-strong"));
+        const fills: Record<string, Rgba> = {
+          soft: parseColor(declaration(body, "--meeting-soft")),
+          strong: parseColor(declaration(body, "--meeting-strong")),
+        };
         const text = parseColor(effectiveVar(theme, token));
-        expect(
-          contrast(text, over(wash, over(soft, surfaces[theme]))),
-          `${theme} ${selector} rest`,
-        ).toBeGreaterThanOrEqual(4.5);
-        expect(
-          contrast(text, over(wash, over(strong, surfaces[theme]))),
-          `${theme} ${selector} hover`,
-        ).toBeGreaterThanOrEqual(4.5);
+        for (const [fillName, wash] of washes) {
+          expect(
+            contrast(text, over(wash, over(fills[fillName], surfaces[theme]))),
+            `${theme} ${selector} ${fillName}`,
+          ).toBeGreaterThanOrEqual(4.5);
+        }
       }
     }
   });
