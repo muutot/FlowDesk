@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- (todos) 待办详情「子项」页签只列出当前条目的直接子项，不再在页签内展开更深层级；页签计数与「完成」进度同步只统计直接子项，直接子项行仍显示其下一层子项数量、可点击进入该子项详情，并可继续在其下添加、排序与删除子项。 — ([`df29e0d`](https://github.com/muutot/keymouse_monitor/commit/df29e0d))
 - (todos) 工作台移除底部的「开始五步周回顾」按钮，周回顾入口保留在清单页签工具栏（快捷键 R 不变），并移除不再使用的 `.todo-workbench-review` 样式。 — ([`9dcc08d`](https://github.com/muutot/keymouse_monitor/commit/9dcc08d))
 - (meetings) 周期会议编辑弹窗把当前编辑的日程与时间收进标题栏类型标签旁的紧凑标签，不再在页签下方单独占一行；修改范围说明收在标签内的信息按钮中按需展开，展开后的说明以及孤立记录、改为一次性会议等提醒显示在标题栏下方，说明按钮支持键盘展开/收起。 — ([`59f58d1`](https://github.com/muutot/keymouse_monitor/commit/59f58d1), [`9b22c48`](https://github.com/muutot/keymouse_monitor/commit/9b22c48))
 - (todos) 清单页签移除内联快速添加框，在智能视图与排序同一行右侧新增「新增」按钮（默认可用，快捷键 A）；点击打开根层「新建待办」弹窗，保留快速添加自然语言解析、识别字段逐项取消、「保存并加入我的今天」、错误提示与取消/添加操作，保存成功后清空输入并关闭弹窗，保存中不可关闭；弹窗错误使用独立状态与主题色，窄屏旧规则仅作用于详情面板；schema 与 IPC 不变。 — ([`fda6b08`](https://github.com/muutot/keymouse_monitor/commit/fda6b08))
