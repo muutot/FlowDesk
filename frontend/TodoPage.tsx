@@ -48,6 +48,7 @@ import {
   dismissMyDayLeftover,
   emptyMyDayState,
   formatMyDayState,
+  matchesTodaySmartView,
   myDaySelectedItems,
   parseMyDayState,
   promoteMyDayLeftover,
@@ -353,6 +354,10 @@ export default function TodoPage({
       leftovers: myDaySelectedItems(items, myDayView.state.leftoverIds),
     }),
     [items, myDayView.state],
+  );
+  const myDaySelectedIds = useMemo(
+    () => new Set(myDayView.state.selectedIds),
+    [myDayView.state.selectedIds],
   );
   const [filterEditorError, setFilterEditorError] = useState("");
   const [reviewStep, setReviewStep] = useState<WeeklyReviewStep>("inbox");
@@ -864,7 +869,9 @@ export default function TodoPage({
       : searched;
     switch (smartView) {
       case "today":
-        return base.filter((i) => i.due_date === today);
+        return base.filter((i) =>
+          matchesTodaySmartView(i, today, myDaySelectedIds),
+        );
       case "important":
         return base.filter(isImportantTodo);
       case "planned":
@@ -874,7 +881,7 @@ export default function TodoPage({
       default:
         return base;
     }
-  }, [searched, smartView, activeFilter]);
+  }, [searched, smartView, activeFilter, myDaySelectedIds]);
   const ordered = useMemo(() => {
     const copy = [...visible];
     if (sortBy === "date") {

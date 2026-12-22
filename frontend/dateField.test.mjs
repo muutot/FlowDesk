@@ -160,6 +160,8 @@ describe("四项竞品能力接线", () => {
     expect(page).toContain('case "planned"');
     expect(page).toContain('case "completed"');
     expect(page).toContain("base.filter(isImportantTodo)");
+    expect(page).toContain("new Set(myDayView.state.selectedIds)");
+    expect(page).toContain("matchesTodaySmartView(i, today, myDaySelectedIds)");
     expect(quadrants).toContain("isImportantTodo(parent)");
     expect(quadrants).not.toContain("priority >= 2");
   });

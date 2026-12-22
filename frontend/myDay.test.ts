@@ -9,6 +9,7 @@ import {
   dismissMyDayLeftover,
   emptyMyDayState,
   formatMyDayState,
+  matchesTodaySmartView,
   mergeMyDayIntoDay,
   myDayEstimatedMinutes,
   myDaySelectedItems,
@@ -294,6 +295,26 @@ describe("我的今天本地选择状态", () => {
       ),
     ).toEqual([grand, child, root]);
     expect(myDaySelectedItems([root], [])).toEqual([]);
+  });
+
+  it("今天智能视图同时包含今天到期与已加入「我的今天」的条目（含子项）", () => {
+    const today = "2026-12-31";
+    const dueToday = item("due-today", { due_date: today });
+    const future = item("future", { due_date: "2027-01-02" });
+    const undated = item("undated");
+    const child = item("child", {
+      parent_id: "root",
+      due_date: "2027-01-01",
+    });
+    const other = item("other", { due_date: "2027-01-01" });
+    const selected = new Set(["future", "undated", "child"]);
+    expect(
+      [dueToday, future, undated, child, other].filter((entry) =>
+        matchesTodaySmartView(entry, today, selected),
+      ),
+    ).toEqual([dueToday, future, undated, child]);
+    expect(matchesTodaySmartView(dueToday, today, new Set())).toBe(true);
+    expect(matchesTodaySmartView(other, today, selected)).toBe(false);
   });
 
   it("日历把「我的今天」按手动顺序放到今天最前，不重复当天到期项，其他日期不变", () => {

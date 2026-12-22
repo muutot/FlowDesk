@@ -181,6 +181,19 @@ export function myDaySelectedItems(
 }
 
 /**
+ * Whether a todo belongs in the list tab's 今天 smart view: it is due today or
+ * the user explicitly added it to My Today, whatever its due date or nesting
+ * level. My Today ids are already reconciled to unfinished items.
+ */
+export function matchesTodaySmartView(
+  item: TodoItem,
+  today: string,
+  myDayIds: ReadonlySet<string>,
+): boolean {
+  return item.due_date === today || myDayIds.has(item.id);
+}
+
+/**
  * Place My Today selections on today's calendar cell ahead of the day's
  * regular bucket, in manual order. Sub-items are included because joining
  * My Today is an explicit choice; items already bucketed there are not
