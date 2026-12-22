@@ -180,13 +180,15 @@ describe("会议页签与日历视图接线", () => {
     expect(component).toContain('if (message.includes("总结")) return "summary";');
     expect(css).toContain(".meeting-editor-tabs {");
     expect(css).toContain(".meeting-editor-tab-panel {");
-    expect(css).toContain(".meeting-occurrence-bar {");
-    expect(css).toContain(".meeting-occurrence-bar-warn {");
+    expect(css).toContain(".meeting-occurrence-chip {");
+    expect(css).toContain(".meeting-occurrence-warn {");
     expect(css).toContain(".todo-field textarea.meeting-summary-input {");
   });
 
   it("周期会议编辑弹窗展示单次上下文与提醒，并为每段日程分别保存内容", () => {
-    expect(component).toContain("meeting-occurrence-bar");
+    expect(component).toContain("meeting-editor-head");
+    expect(component).toContain("meeting-occurrence-chip");
+    expect(component).toContain("meeting-occurrence-notes");
     expect(component).toContain("本次：");
     expect(component).toContain("首次会议：");
     expect(component).toContain("不会与其他周期共享");
@@ -331,12 +333,14 @@ describe("会议持久化与 IPC 接线", () => {
     expect(css).toContain(".meeting-link-card {");
     expect(css).toContain(".meeting-link-row.selected {");
     expect(css).toContain(".meeting-editor-tabs {");
-    expect(css).toContain(".meeting-occurrence-bar {");
-    expect(css).toContain(".meeting-occurrence-bar-main {");
+    expect(css).toContain(".meeting-editor-head {");
+    expect(css).toContain(".meeting-occurrence-chip {");
+    expect(css).toContain(".meeting-occurrence-chip-text {");
     expect(css).toContain(".meeting-occurrence-help {");
     expect(css).toContain(".meeting-occurrence-help:focus-visible {");
-    expect(css).toContain(".meeting-occurrence-bar-hint {");
-    expect(css).toContain(".meeting-occurrence-bar-warn {");
+    expect(css).toContain(".meeting-occurrence-notes {");
+    expect(css).toContain(".meeting-occurrence-hint {");
+    expect(css).toContain(".meeting-occurrence-warn {");
     expect(css).toContain(".meeting-summary-input {");
     expect(css).toContain(".meeting-orphan-tag {");
     expect(css).toContain(".meeting-link-dialog {");
