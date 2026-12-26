@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- (todos) 支持修改待办父项与拖动调整层级：详情页新增可搜索的「父项」选择器（选「无（顶层）」移回顶层，已完成/已归档条目只读），清单页每条未完成条目行首新增拖动手柄，拖到另一条待办上设为它的子项，拖到顶部「拖到此处设为顶层」区域移回顶层；移动时整棵子树随行并按新父项顶部插入，沿用 5 层上限、每父项 100 个子项、禁止循环/自指、重复任务需先取消重复等校验，桌面端、浏览器演示模式与 Rust 存储一致，IPC 仍复用 `update_todo` 的 `parent_id` 稀疏补丁（schema 不变）。 — ([`c2becc5`](https://github.com/muutot/keymouse_monitor/commit/c2becc5))
 - (todos) 工作台「我的今天」的手动排序由上移/下移按钮改为行首拖动手柄：按住拖动时预览并高亮目标行，松开后按目标位置提交顺序，也可聚焦手柄后按 ↑ / ↓ 调整；单条或保存中禁用手柄，窄屏下操作按钮换行而手柄与标题保持同行，顺序仍只保存在 localStorage，不改动截止日期、todos.json 或 IPC。 — ([`21060da`](https://github.com/muutot/keymouse_monitor/commit/21060da))
 - (todos) 待办详情「子项」页签的新增子项输入框移到子项列表上方，新添加的子项排在同级最前（已有子项顺序顺延不变，手动拖动排序照常保存），桌面端与浏览器演示模式一致。 — ([`55202be`](https://github.com/muutot/keymouse_monitor/commit/55202be))
 - (todos) 已完成不再自动归档，而是保留在清单的「已完成」智能视图中（仅在打开时按需读取），点击「已完成」旁的「归档」按钮后才移入「归档」页签；归档页签支持搜索、打开详情、移回已完成、标记为未完成（恢复）、删除与「清空归档」，「清空已完成」只删除未归档的已完成条目，两者都先确认条数并保存本机快照；新增 `list_completed_todos`、`archive_completed_todos`、`set_todo_archived`、`clear_archived_todos`、`clear_archived_todos_with_snapshot` IPC 命令，`todos.json` 升到 schema v9 新增 `archived` 字段（旧文件中的已完成条目读取为未归档），常规视图仍不加载已完成与归档条目，导出/备份包含全部条目。 — ([`5741653`](https://github.com/muutot/keymouse_monitor/commit/5741653))
