@@ -1152,17 +1152,24 @@ export async function createTodo(input: TodoInput): Promise<TodoItem> {
       id = `${idBase}-${suffix}`;
     }
     const item = demoItem(id, input.title, input as Partial<TodoItem>);
+    const store = demoItems!;
     if (item.parent_id) {
-      const siblings = fixtures.filter(
-        (entry) => entry.parent_id === item.parent_id,
-      );
-      item.sort_order =
-        siblings.reduce(
-          (max, entry) => Math.max(max, entry.sort_order ?? -1),
-          -1,
-        ) + 1;
+      // New sub-items go to the top of their sibling group, mirroring the
+      // Rust store: existing siblings shift down one slot. Replace the array
+      // entries instead of mutating them so a caller-owned fixture object is
+      // never modified in place.
+      for (let index = 0; index < store.length; index++) {
+        const sibling = store[index];
+        if (sibling.parent_id === item.parent_id) {
+          store[index] = {
+            ...sibling,
+            sort_order: (sibling.sort_order ?? 0) + 1,
+          };
+        }
+      }
+      item.sort_order = 0;
     }
-    demoItems!.push(item);
+    store.push(item);
     return item;
   }
   return invoke<TodoItem>("create_todo", { input });

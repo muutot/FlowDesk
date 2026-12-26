@@ -341,6 +341,30 @@ describe("演示模式：待办与会议演示数据", () => {
     expect((todayEntries ?? []).length).toBeGreaterThanOrEqual(2);
   }, 30000);
 
+  it("演示模式新增子项排在同级最前，已有子项顺延", async () => {
+    const service = await loadService("?demo=1");
+    const parent = await service.createTodo({ title: "演示父项" });
+    const first = await service.createTodo({
+      title: "先加子项",
+      parent_id: parent.id,
+    });
+    const second = await service.createTodo({
+      title: "后加子项",
+      parent_id: parent.id,
+    });
+    const tree = buildTodoTreeNested(await service.listTodos());
+    const node = findTodoNode(tree, parent.id);
+    expect(node?.children.map((child) => child.item.id)).toEqual([
+      second.id,
+      first.id,
+    ]);
+    expect(second.sort_order).toBe(0);
+    const storedFirst = (await service.listTodos()).find(
+      (item) => item.id === first.id,
+    );
+    expect(storedFirst?.sort_order).toBe(1);
+  });
+
   it("演示模式支持内存中新增/修改/删除待办与会议，退出后不再可见", async () => {
     const service = await loadService("?demo=1");
     const before = await service.listTodos();

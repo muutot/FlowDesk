@@ -85,6 +85,17 @@ describe("待办详情「子项」页签只列出直接子项", () => {
     expect(html).toContain("0/1 子项");
   });
 
+  it("新增子项输入框位于子项列表上方", () => {
+    // New sub-items are inserted at the top of the sibling group, so the
+    // compose form sits directly above the list instead of below it.
+    const composeAt = html.indexOf('class="todo-compose"');
+    const listAt = html.indexOf('class="todo-list"');
+    const firstRowAt = html.indexOf("第一层子项甲");
+    expect(composeAt).toBeGreaterThan(-1);
+    expect(listAt).toBeGreaterThan(composeAt);
+    expect(firstRowAt).toBeGreaterThan(listAt);
+  });
+
   it("子项自己的详情页签只显示它的直接子项", () => {
     const childHtml = renderSubsTab(first, items);
     expect(childHtml).toContain("第二层子项丙");

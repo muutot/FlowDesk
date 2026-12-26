@@ -130,8 +130,10 @@ pub struct TodoItem {
     pub tags: Vec<String>,
     #[serde(default)]
     pub parent_id: Option<String>,
-    /// Position among siblings. Defaults to creation order for existing files;
-    /// only child rows use it, and the UI writes the full sibling order at once.
+    /// Position among siblings. New children take slot 0 and shift the existing
+    /// siblings down, so the newest sub-item sits at the top of the group;
+    /// existing files default to their array order. Only child rows use it, and
+    /// the UI writes the full sibling order at once.
     #[serde(default)]
     pub sort_order: Option<usize>,
     /// When true, finishing every child leaves this item open: the upward
@@ -571,7 +573,8 @@ impl TodoStore {
         let recurrence_anchor_day = monthly_anchor(&repeat_rule, due_date.as_deref());
         check_priority(input.priority)?;
         let tags = clean_tags(input.tags)?;
-        // Children are ordered explicitly; top-level rows keep sort_items' view.
+        // Children are ordered explicitly and a new child goes to the top of
+        // its sibling group; top-level rows keep sort_items' view.
         let mut sort_order = None;
         let mut items = self.items.lock();
 
@@ -590,13 +593,9 @@ impl TodoStore {
             if siblings >= MAX_CHILDREN {
                 return Err(ERR_TOO_MANY_CHILDREN.to_string());
             }
-            sort_order = items
-                .iter()
-                .filter(|item| item.parent_id.as_deref() == Some(parent_id))
-                .filter_map(|item| item.sort_order)
-                .max()
-                .map_or(0, |max| max.saturating_add(1))
-                .into();
+            // Slot 0 is the top of the group; existing siblings shift down one
+            // slot below once the new row is built.
+            sort_order = Some(0);
         } else if items.iter().filter(|item| !item.is_child()).count() >= MAX_ITEMS {
             return Err(ERR_FULL.to_string());
         }
@@ -633,6 +632,17 @@ impl TodoStore {
             progress: Vec::new(),
         };
         let mut next = items.clone();
+        // Keep the new child at the top of its sibling group: every existing
+        // sibling moves down one slot. Only the clone is touched, so a failed
+        // limit check below leaves the live list unchanged.
+        if let Some(parent_id) = item.parent_id.as_deref() {
+            for sibling in next.iter_mut() {
+                if sibling.parent_id.as_deref() == Some(parent_id) {
+                    let order = sibling.sort_order.unwrap_or(0).saturating_add(1);
+                    sibling.sort_order = Some(order);
+                }
+            }
+        }
         next.push(item.clone());
         check_limits(&next)?;
         sort_items(&mut next);
@@ -2162,7 +2172,9 @@ mod tests {
         let mid = child(&s, &root, "中");
         let leaf_a = child(&s, &mid, "叶 A");
         let leaf_b = child(&s, &mid, "叶 B");
-        let wanted = vec![leaf_b.id.clone(), leaf_a.id.clone()];
+        // Creation prepends to [leaf_b, leaf_a]; reorder to the reverse so the
+        // export/import check below proves an explicit order round-trips.
+        let wanted = vec![leaf_a.id.clone(), leaf_b.id.clone()];
         s.reorder_children(&mid.id, &wanted).unwrap();
 
         let text = s.export_json().unwrap();
@@ -2200,11 +2212,25 @@ mod tests {
         for i in 0..MAX_CHILDREN {
             child(&s, &parent, &format!("子 {i}"));
         }
+        let before: Vec<(String, Option<usize>)> = s
+            .list()
+            .into_iter()
+            .filter(|item| item.parent_id.as_deref() == Some(parent.id.as_str()))
+            .map(|item| (item.id, item.sort_order))
+            .collect();
         assert_eq!(
             s.create(TodoInput { title: "多一个".into(), parent_id: Some(parent.id.clone()), ..Default::default() })
                 .unwrap_err(),
             ERR_TOO_MANY_CHILDREN
         );
+        // A rejected create must not shift the existing siblings.
+        let after: Vec<(String, Option<usize>)> = s
+            .list()
+            .into_iter()
+            .filter(|item| item.parent_id.as_deref() == Some(parent.id.as_str()))
+            .map(|item| (item.id, item.sort_order))
+            .collect();
+        assert_eq!(after, before);
     }
 
     #[test]
@@ -2233,7 +2259,9 @@ mod tests {
         let b = child(&s, &root, "B");
         let a1 = child(&s, &a, "A1");
         let a2 = child(&s, &a, "A2");
-        let wanted = vec![a2.id.clone(), a1.id.clone()];
+        // Creation prepends, so the stored order is [a2, a1]; reorder to the
+        // reverse so the call below is a real change, not a no-op.
+        let wanted = vec![a1.id.clone(), a2.id.clone()];
         assert_eq!(s.reorder_children(&a.id, &wanted).unwrap().len(), 2);
         assert_eq!(
             s.reorder_children(&a.id, &[a1.id.clone()]).unwrap_err(),
@@ -2257,7 +2285,62 @@ mod tests {
             .filter(|item| item.parent_id.as_deref() == Some(root.id.as_str()))
             .map(|item| item.id.clone())
             .collect();
-        assert_eq!(top, vec![a.id.clone(), b.id.clone()]);
+        // New children prepend, so the later-created B now sits above A.
+        assert_eq!(top, vec![b.id.clone(), a.id.clone()]);
+    }
+
+    #[test]
+    fn new_children_are_inserted_at_the_top() {
+        let dir = TempDir::new("child-prepend");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let a = child(&s, &parent, "A");
+        let b = child(&s, &parent, "B");
+        let c = child(&s, &parent, "C");
+        let order = |items: &[TodoItem], parent_id: &str| -> Vec<String> {
+            items
+                .iter()
+                .filter(|item| item.parent_id.as_deref() == Some(parent_id))
+                .map(|item| item.id.clone())
+                .collect()
+        };
+        assert_eq!(
+            order(&s.list(), &parent.id),
+            vec![c.id.clone(), b.id.clone(), a.id.clone()]
+        );
+        // The slots stay dense so a later drag reorder starts from a clean list.
+        let slots: Vec<Option<usize>> = s
+            .list()
+            .into_iter()
+            .filter(|item| item.parent_id.as_deref() == Some(parent.id.as_str()))
+            .map(|item| item.sort_order)
+            .collect();
+        assert_eq!(slots, vec![Some(0), Some(1), Some(2)]);
+
+        // A user-chosen order survives: the next new child still lands first
+        // and the reordered siblings shift down one slot together.
+        let wanted = vec![a.id.clone(), b.id.clone(), c.id.clone()];
+        s.reorder_children(&parent.id, &wanted).unwrap();
+        let d = child(&s, &parent, "D");
+        assert_eq!(
+            order(&s.list(), &parent.id),
+            vec![d.id.clone(), a.id.clone(), b.id.clone(), c.id.clone()]
+        );
+        // Nested levels prepend independently of their parent's siblings.
+        let a1 = child(&s, &a, "A1");
+        let a2 = child(&s, &a, "A2");
+        assert_eq!(
+            order(&s.list(), &a.id),
+            vec![a2.id.clone(), a1.id.clone()]
+        );
+        // And the order survives a reload from disk.
+        drop(s);
+        let reopened = store(&dir);
+        assert_eq!(
+            order(&reopened.list(), &parent.id),
+            vec![d.id.clone(), a.id.clone(), b.id.clone(), c.id.clone()]
+        );
+        assert_eq!(order(&reopened.list(), &a.id), vec![a2.id, a1.id]);
     }
 
     #[test]

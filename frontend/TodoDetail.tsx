@@ -1158,11 +1158,9 @@ export default function TodoDetail({
               另有 {hiddenChildCount} 个已完成或已归档子项在「已完成」/「归档」中管理，不在这里加载。
             </p>
           )}
-          <ul className="todo-list" ref={listRef}>
-            {orderedNodes(rootChildren, item.id).map((childNode) =>
-              renderChildBranch(childNode, item.id, rootChildren.length),
-            )}
-          </ul>
+          {/* The add form sits above the list: new sub-items are inserted at
+              the top of their sibling group, so the new row lands right under
+              the input instead of at the bottom of a long list. */}
           {subTargetTitle && (
             <div className="todo-sub-target">
               <span>
@@ -1210,6 +1208,11 @@ export default function TodoDetail({
               {subTargetTitle ? "下级子项" : "子项"}
             </button>
           </form>
+          <ul className="todo-list" ref={listRef}>
+            {orderedNodes(rootChildren, item.id).map((childNode) =>
+              renderChildBranch(childNode, item.id, rootChildren.length),
+            )}
+          </ul>
         </section>
       ) : tab === "progress" ? (
         <section className="todo-subsection">
