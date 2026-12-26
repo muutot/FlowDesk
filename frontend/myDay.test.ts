@@ -20,7 +20,9 @@ import {
   reconcileMyDay,
   removeMyDaySelection,
   reorderMyDaySelection,
+  reorderTargetForKey,
   resolveCalendarDrop,
+  sameIdOrder,
   shouldUnplanOnDrop,
   toggleMyDayFocus,
   toggleMyDaySelection,
@@ -266,6 +268,28 @@ describe("我的今天本地选择状态", () => {
     );
     expect(reorderMyDaySelection(selected, 4, "a")).toBe(selected);
     expect(reorderMyDaySelection(selected, 1, "missing")).toBe(selected);
+  });
+
+  it("键盘排序方向键只在列表内部给出目标索引，边界与其他按键返回 null", () => {
+    expect(reorderTargetForKey(0, "ArrowDown", 3)).toBe(1);
+    expect(reorderTargetForKey(1, "ArrowUp", 3)).toBe(0);
+    expect(reorderTargetForKey(1, "ArrowDown", 3)).toBe(2);
+    expect(reorderTargetForKey(2, "ArrowUp", 3)).toBe(1);
+    expect(reorderTargetForKey(0, "ArrowUp", 3)).toBeNull();
+    expect(reorderTargetForKey(2, "ArrowDown", 3)).toBeNull();
+    expect(reorderTargetForKey(0, "ArrowDown", 1)).toBeNull();
+    expect(reorderTargetForKey(0, "ArrowDown", 0)).toBeNull();
+    expect(reorderTargetForKey(1, "Home", 3)).toBeNull();
+    expect(reorderTargetForKey(1, "Enter", 3)).toBeNull();
+  });
+
+  it("拖动基线比较同时检查长度与顺序", () => {
+    expect(sameIdOrder(["a", "b", "c"], ["a", "b", "c"])).toBe(true);
+    expect(sameIdOrder([], [])).toBe(true);
+    expect(sameIdOrder(["a", "b"], ["b", "a"])).toBe(false);
+    expect(sameIdOrder(["a", "b"], ["a", "b", "c"])).toBe(false);
+    expect(sameIdOrder(["a", "b", "c"], ["a", "b"])).toBe(false);
+    expect(sameIdOrder(["a"], ["b"])).toBe(false);
   });
 
   it("排序后的选择经跨天重算不误判为变化", () => {

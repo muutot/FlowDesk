@@ -116,6 +116,23 @@ export function showTipFor(target: Element | null): void {
     show(text, el.getBoundingClientRect(), target, "click", el);
 }
 
+/** Re-anchor a focus-opened bubble whose trigger moved without scrolling
+ *  (for example after a keyboard reorder moved the focused row). */
+export function refreshTip(): void {
+  if (source !== "focus" || !activeAnchor?.isConnected) return;
+  const active = document.activeElement;
+  const text = activeAnchor.dataset.tip;
+  if (active && activeAnchor.contains(active) && text)
+    show(
+      text,
+      activeAnchor.getBoundingClientRect(),
+      active,
+      "focus",
+      activeAnchor,
+    );
+  else hide();
+}
+
 function disabledTipAt(x: number, y: number): HTMLElement | null {
   for (const el of document.querySelectorAll<HTMLElement>(
     DISABLED_TIP_SELECTOR,

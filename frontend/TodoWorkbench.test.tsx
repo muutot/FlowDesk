@@ -63,9 +63,9 @@ describe("工作台「我的今天」单行行", () => {
 
   it("选中行在行首渲染拖动手柄，昨日待整理行没有手柄", () => {
     expect(html.match(/class="todo-drag-handle"/g) ?? []).toHaveLength(2);
-    expect(html).toContain('aria-label="拖动排序：重点任务"');
-    expect(html).toContain('aria-label="拖动排序：普通任务"');
-    expect(html).not.toContain('aria-label="拖动排序：昨日任务"');
+    expect(html).toContain('aria-label="拖动排序：重点任务，第 1 项，共 2 项"');
+    expect(html).toContain('aria-label="拖动排序：普通任务，第 2 项，共 2 项"');
+    expect(html).not.toContain('aria-label="拖动排序：昨日任务');
     expect(html).toContain('data-todo-id="focus"');
     expect(html).not.toContain('data-todo-id="leftover"');
     const firstHandle = html.indexOf('class="todo-drag-handle"');
@@ -75,6 +75,19 @@ describe("工作台「我的今天」单行行", () => {
     expect(html).toMatch(
       /<button[^>]*class="todo-drag-handle"[^>]*draggable="false"[^>]*>/,
     );
+  });
+
+  it("手柄声明方向键快捷键，静止时不带拖动指针标记，并提供读屏播报区域", () => {
+    const handles = html.match(/<button[^>]*class="todo-drag-handle"[^>]*>/g);
+    expect(handles).toHaveLength(2);
+    for (const handle of handles ?? []) {
+      expect(handle).toContain('aria-keyshortcuts="ArrowUp ArrowDown"');
+      expect(handle).not.toContain("data-todo-drag-pointer");
+    }
+    expect(html).toContain(
+      '<p class="todo-reorder-status" role="status" aria-live="polite"></p>',
+    );
+    expect(html).not.toContain("todo-list-dragging");
   });
 
   it("只有一个选中条目或忙碌时禁用手柄", () => {

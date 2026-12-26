@@ -1,7 +1,12 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { GripVertical, Star } from "lucide-react";
-import { myDayEstimatedMinutes } from "./myDay";
+import {
+  myDayEstimatedMinutes,
+  reorderTargetForKey,
+  sameIdOrder,
+} from "./myDay";
+import { refreshTip } from "./tip";
 import type { TodoChildStat, TodoItem } from "./types";
 import { Panel, Note } from "./components";
 import {
@@ -91,6 +96,8 @@ export default function TodoWorkbench({
   // and commit one target index on release.
   const [dragOrder, setDragOrder] = useState<string[] | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [draggingHandleId, setDraggingHandleId] = useState<string | null>(null);
+  const [reorderStatus, setReorderStatus] = useState("");
   const draggingId = useRef<string | null>(null);
   const dragOrderRef = useRef<string[] | null>(null);
   const dragPointerId = useRef<number | null>(null);
@@ -98,8 +105,16 @@ export default function TodoWorkbench({
   const dragActive = useRef(false);
   const savedOrderRef = useRef<string[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
+  const tipSyncRef = useRef(false);
+  const currentIds = selectedItems.map((entry) => entry.id);
+  const currentIdsRef = useRef<string[]>(currentIds);
+  currentIdsRef.current = currentIds;
 
-  const finishDrag = () => {
+  const announceReorder = (title: string, index: number, total: number) => {
+    setReorderStatus(`已将「${title}」移到第 ${index + 1} 项，共 ${total} 项`);
+  };
+
+  const finishDrag = (cancel = false) => {
     const dragged = draggingId.current;
     const next = dragOrderRef.current;
     const list = listRef.current;
@@ -109,6 +124,7 @@ export default function TodoWorkbench({
     dragOrderRef.current = null;
     dragPointerId.current = null;
     dragActive.current = false;
+    setDraggingHandleId(null);
     setDropTargetId(null);
     setDragOrder(null);
     if (list && pointerId !== null) {
@@ -119,12 +135,18 @@ export default function TodoWorkbench({
         // Capture may already be released by the browser.
       }
     }
-    if (!dragged || !next || next.length !== savedOrderRef.current.length)
-      return;
+    if (cancel || !dragged || !next) return;
+    // A mid-drag selection change (for example a second touch removing a row)
+    // invalidates the pointer-down baseline; its target index would land
+    // somewhere else, so drop the gesture instead of committing it.
+    if (!sameIdOrder(currentIdsRef.current, savedOrderRef.current)) return;
     const before = savedOrderRef.current;
-    if (next.every((id, index) => id === before[index])) return;
+    if (sameIdOrder(next, before)) return;
     const targetIndex = next.indexOf(dragged);
-    if (targetIndex < 0) return;
+    if (targetIndex < 0 || targetIndex >= currentIdsRef.current.length) return;
+    const title =
+      selectedItems.find((entry) => entry.id === dragged)?.title ?? dragged;
+    announceReorder(title, targetIndex, currentIdsRef.current.length);
     onReorder?.(dragged, targetIndex);
   };
 
@@ -156,8 +178,9 @@ export default function TodoWorkbench({
     dragStartY.current = event.clientY;
     dragActive.current = false;
     draggingId.current = item.id;
-    savedOrderRef.current = selectedItems.map((entry) => entry.id);
+    savedOrderRef.current = currentIdsRef.current;
     dragOrderRef.current = null;
+    setDraggingHandleId(item.id);
     setDragOrder(null);
     setDropTargetId(null);
   };
@@ -170,6 +193,10 @@ export default function TodoWorkbench({
       const list = listRef.current;
       if (!dragged || !list || dragPointerId.current !== event.pointerId)
         return;
+      if (!sameIdOrder(currentIdsRef.current, savedOrderRef.current)) {
+        finishDrag(true);
+        return;
+      }
       if (
         !dragActive.current &&
         Math.abs(event.clientY - dragStartY.current) < 4
@@ -186,7 +213,10 @@ export default function TodoWorkbench({
         dragged,
         targetIndex,
       );
-      setDropTargetId(rows[targetIndex].dataset.todoId ?? null);
+      // Highlight the row at the new slot (the dragged row after the preview
+      // re-renders) instead of the pre-reorder row under the pointer, which
+      // would flip the highlight on the next move.
+      setDropTargetId(next[targetIndex] ?? null);
       if (next.some((id, index) => id !== dragOrderRef.current?.[index])) {
         dragOrderRef.current = next;
         setDragOrder(next);
@@ -215,6 +245,14 @@ export default function TodoWorkbench({
       window.removeEventListener("blur", onBlur);
     };
   }, [selectedItems, busy, onReorder]);
+
+  // A keyboard reorder moves the focused handle; once the new row order is in
+  // the DOM, re-anchor the focus tooltip to the handle's new position.
+  useLayoutEffect(() => {
+    if (!tipSyncRef.current) return;
+    tipSyncRef.current = false;
+    refreshTip();
+  }, [selectedItems]);
 
   const dragRank = dragOrder
     ? new Map(dragOrder.map((id, index) => [id, index]))
@@ -327,19 +365,30 @@ export default function TodoWorkbench({
         <button
           type="button"
           className="todo-drag-handle"
-          aria-label={`拖动排序：${item.title}`}
+          aria-label={`拖动排序：${item.title}，第 ${index + 1} 项，共 ${total} 项`}
+          aria-keyshortcuts="ArrowUp ArrowDown"
           data-tip="按住拖动排序，或聚焦后按 ↑ / ↓ 调整"
           data-window-drag-block
+          data-todo-drag-pointer={
+            draggingHandleId === item.id ? "true" : undefined
+          }
           draggable={false}
           disabled={busy || total < 2}
           onPointerDown={(e) => onDragHandlePointerDown(e, item)}
           onKeyDown={(e) => {
             if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
             e.preventDefault();
-            if (busy || total < 2) return;
-            const targetIndex = index + (e.key === "ArrowUp" ? -1 : 1);
-            if (targetIndex < 0 || targetIndex >= total) return;
-            onReorder?.(item.id, targetIndex);
+            if (draggingId.current || busy || total < 2 || !onReorder) return;
+            const targetIndex = reorderTargetForKey(index, e.key, total);
+            if (targetIndex === null) {
+              setReorderStatus(
+                `「${item.title}」已在${e.key === "ArrowUp" ? "最前" : "最后"}`,
+              );
+              return;
+            }
+            tipSyncRef.current = true;
+            announceReorder(item.title, targetIndex, total);
+            onReorder(item.id, targetIndex);
           }}
         >
           <GripVertical size={13} aria-hidden="true" />
@@ -459,12 +508,20 @@ export default function TodoWorkbench({
           {selectedItems.length === 0 ? (
             <p className="todo-hint">从清单或下方到期条目挑选今天要做的事。</p>
           ) : (
-            <ul className="todo-list" ref={listRef}>
+            <ul
+              className={
+                "todo-list" + (draggingHandleId ? " todo-list-dragging" : "")
+              }
+              ref={listRef}
+            >
               {orderedSelected.map((item, index) =>
                 choiceRow(item, "selected", index, orderedSelected.length),
               )}
             </ul>
           )}
+          <p className="todo-reorder-status" role="status" aria-live="polite">
+            {reorderStatus}
+          </p>
           {clockBack && (
             <Note>
               系统日期早于上次选择日期，已保留原选择；请检查日期设置。

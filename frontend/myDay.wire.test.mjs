@@ -52,7 +52,10 @@ describe("我的今天接线", () => {
     );
     expect(workbench).toContain("GripVertical");
     expect(workbench).toContain('className="todo-drag-handle"');
-    expect(workbench).toContain("aria-label={`拖动排序：${item.title}`}");
+    expect(workbench).toContain(
+      "aria-label={`拖动排序：${item.title}，第 ${index + 1} 项，共 ${total} 项`}",
+    );
+    expect(workbench).toContain('aria-keyshortcuts="ArrowUp ArrowDown"');
     expect(workbench).toContain(
       "onPointerDown={(e) => onDragHandlePointerDown(e, item)}",
     );
@@ -62,7 +65,13 @@ describe("我的今天接线", () => {
       'list.querySelectorAll<HTMLElement>("li.todo-my-day-row[data-todo-id]")',
     );
     expect(workbench).toContain("onReorder?.(dragged, targetIndex)");
-    expect(workbench).toContain("onReorder?.(item.id, targetIndex)");
+    // 键盘排序路径直接调用（不做可选链短路），并由纯函数决定目标索引与边界。
+    expect(workbench).toContain("onReorder(item.id, targetIndex)");
+    expect(workbench).not.toContain("onReorder?.(item.id, targetIndex)");
+    expect(workbench).toContain("reorderTargetForKey(index, e.key, total)");
+    expect(workbench).toContain(
+      "if (draggingId.current || busy || total < 2 || !onReorder) return;",
+    );
     expect(workbench).not.toContain("上移");
     expect(workbench).not.toContain("下移");
     expect(workbench).not.toContain("在今天的清单中上移");
@@ -75,6 +84,66 @@ describe("我的今天接线", () => {
     );
     expect(workbench).not.toContain("sort_order");
     expect(page).not.toContain("setTodoSortOrder");
+  });
+
+  it("拖动中途选择变化会取消提交，高亮跟随预览槽位，指针态与读屏反馈有样式与接线", () => {
+    // 按下时记录基线；移动中若选择集合已变（如第二根手指移出一行），取消手势而不是按旧快照提交。
+    expect(workbench).toContain(
+      "savedOrderRef.current = currentIdsRef.current;",
+    );
+    expect(workbench).toContain(
+      "if (!sameIdOrder(currentIdsRef.current, savedOrderRef.current)) {",
+    );
+    expect(workbench).toContain("finishDrag(true);");
+    expect(workbench).toContain("const finishDrag = (cancel = false) => {");
+    expect(workbench).toContain("if (cancel || !dragged || !next) return;");
+    expect(workbench).toContain(
+      "if (!sameIdOrder(currentIdsRef.current, savedOrderRef.current)) return;",
+    );
+    expect(workbench).not.toContain(
+      "next.length !== savedOrderRef.current.length",
+    );
+    expect(workbench).toContain(
+      "if (targetIndex < 0 || targetIndex >= currentIdsRef.current.length) return;",
+    );
+    // 高亮按预览后的目标槽位 id 计算，避免切到被拖行自身后反复翻转。
+    expect(workbench).toContain("setDropTargetId(next[targetIndex] ?? null);");
+    expect(workbench).not.toContain("rows[targetIndex].dataset.todoId");
+    // 拖动时给手柄和整张列表加 grabbing 指针态，结束时清除。
+    expect(workbench).toContain("setDraggingHandleId(item.id);");
+    expect(workbench).toContain("setDraggingHandleId(null);");
+    expect(workbench).toMatch(
+      /data-todo-drag-pointer=\{\s*draggingHandleId === item\.id \? "true" : undefined\s*\}/,
+    );
+    expect(workbench).toMatch(
+      /"todo-list" \+ \(draggingHandleId \? " todo-list-dragging" : ""\)/,
+    );
+    expect(css).toContain(
+      ".todo-list.todo-list-dragging, .todo-list.todo-list-dragging * { cursor: grabbing; }",
+    );
+    // 键盘排序后在新 DOM 顺序上重新锚定聚焦提示。
+    expect(workbench).toContain('import { refreshTip } from "./tip";');
+    expect(workbench).toContain("tipSyncRef.current = true;");
+    expect(workbench).toMatch(
+      /useLayoutEffect\(\(\) => \{\s*if \(!tipSyncRef\.current\) return;\s*tipSyncRef\.current = false;\s*refreshTip\(\);\s*\}, \[selectedItems\]\);/,
+    );
+    // 排序结果与边界无操作通过 polite 状态区播报，播报区视觉隐藏。
+    expect(workbench).toContain('role="status"');
+    expect(workbench).toContain('aria-live="polite"');
+    expect(workbench).toContain(
+      "已将「${title}」移到第 ${index + 1} 项，共 ${total} 项",
+    );
+    expect(workbench).toContain(
+      '`「${item.title}」已在${e.key === "ArrowUp" ? "最前" : "最后"}`',
+    );
+    expect(css).toContain(".todo-reorder-status {");
+    expect(css).toMatch(
+      /\.todo-reorder-status \{[^}]*clip-path:\s*inset\(50%\)/,
+    );
+    // 浅色主题的拖放目标保留边框高亮。
+    expect(css).toContain(
+      ':root[data-theme="light"] .todo-row.drop-target { border-color: var(--accent-blue); background: rgba(86,156,214,.14); }',
+    );
   });
 
   it("我的今天显示预估负荷但不设置任意容量阈值", () => {

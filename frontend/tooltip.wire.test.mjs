@@ -157,6 +157,12 @@ describe("统一的自绘悬浮提示", () => {
     expect(tip).toContain('removeAttribute("aria-describedby")');
     expect(tip).toContain('hasAttribute("aria-describedby")');
     expect(tip).toContain("export function showTipFor(");
+    // 触发元素在 DOM 中移动后（如键盘重排）按新位置重新锚定聚焦提示。
+    expect(tip).toContain("export function refreshTip(");
+    expect(tip).toContain(
+      'if (source !== "focus" || !activeAnchor?.isConnected) return;',
+    );
+    expect(tip).toContain("activeAnchor.getBoundingClientRect()");
     expect(components).toContain('className="fg-tip"');
     // 先清空坐标、写入文本并量出宽高，再夹取 x / 翻转上下位置，最后显示。
     const order = [

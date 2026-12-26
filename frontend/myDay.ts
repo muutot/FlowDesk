@@ -355,3 +355,23 @@ export function reorderMyDaySelection(
   const next = reorderByTargetIndex(state.selectedIds, id, targetIndex);
   return next === state.selectedIds ? state : { ...state, selectedIds: next };
 }
+
+/** Target index for an ArrowUp/ArrowDown reorder; null at the edges or for
+ *  other keys so the caller can announce a boundary no-op. */
+export function reorderTargetForKey(
+  index: number,
+  key: string,
+  total: number,
+): number | null {
+  if (key !== "ArrowUp" && key !== "ArrowDown") return null;
+  const target = index + (key === "ArrowUp" ? -1 : 1);
+  return target < 0 || target >= total ? null : target;
+}
+
+/** True when two id lists match in length and order (drag baseline check). */
+export function sameIdOrder(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index]);
+}

@@ -4640,6 +4640,10 @@ textarea { font-size: inherit; }
 .todo-drag-handle:hover { color: var(--text); background: rgba(255,255,255,.08); }
 .todo-drag-handle[data-todo-drag-pointer] { cursor: grabbing; color: var(--accent-blue-text); }
 .todo-drag-handle:disabled { opacity: .35; cursor: default; }
+.todo-reorder-status {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
 .todo-row.drop-target { border-color: var(--accent-blue); background: rgba(86,156,214,.12); }
 .todo-row[data-todo-drop="child"] { border-color: var(--accent-blue); background: rgba(86,156,214,.12); }
 .todo-row[data-todo-dragging="true"] { opacity: .5; }
@@ -4718,7 +4722,7 @@ textarea { font-size: inherit; }
 :root[data-theme="light"] .todo-drag-handle:hover { background: rgba(39,43,48,.07); }
 :root[data-theme="light"] .todo-check { border-color: rgba(39,43,48,.28); }
 :root[data-theme="light"] .todo-row.done .todo-check { color: #fff; }
-:root[data-theme="light"] .todo-row.drop-target { background: rgba(86,156,214,.14); }
+:root[data-theme="light"] .todo-row.drop-target { border-color: var(--accent-blue); background: rgba(86,156,214,.14); }
 :root[data-theme="light"] .todo-row[data-todo-drop="child"] { background: rgba(86,156,214,.14); }
 :root[data-theme="light"] .todo-root-drop { box-shadow: 0 10px 30px rgba(35,72,66,.16); }
 :root[data-theme="light"] .todo-root-drop.over { background: rgba(86,156,214,.16); }
@@ -4751,6 +4755,9 @@ textarea { font-size: inherit; }
 .todo-due.soon { color: var(--accent-blue-text); }
 .todo-row { cursor: default; }
 .todo-row > .todo-body { cursor: pointer; }
+/* While a My Today drag is active, keep the grabbing cursor over the whole
+   list; placed after the row/body cursor rules so it wins at equal specificity. */
+.todo-list.todo-list-dragging, .todo-list.todo-list-dragging * { cursor: grabbing; }
 .todo-body small { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 /* My Today rows keep the title, due date and actions on one line: the title
    shrinks with an ellipsis, while the date and action buttons never wrap. */
