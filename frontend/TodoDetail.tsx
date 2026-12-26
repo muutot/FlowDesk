@@ -369,21 +369,27 @@ export default function TodoDetail({
       value: option.id,
       label: `${"\u3000".repeat(Math.max(0, option.depth - 1))}${option.title}`,
     }));
-    const currentParentId = item.parent_id;
+    const selectedParentId = draft.parent_id;
     if (
-      currentParentId &&
-      !options.some((option) => option.value === currentParentId)
+      selectedParentId &&
+      !options.some((option) => option.value === selectedParentId)
     ) {
-      const currentParent = items.find(
-        (entry) => entry.id === currentParentId,
+      const selectedParent = items.find(
+        (entry) => entry.id === selectedParentId,
       );
       options.unshift({
-        value: currentParentId,
-        label: `当前父项：${currentParent?.title ?? parent?.title ?? "未知父项"}`,
+        value: selectedParentId,
+        label: `当前选择：${selectedParent?.title ?? parent?.title ?? "未知父项"}`,
       });
     }
     return [{ value: "", label: "无（顶层）" }, ...options];
-  }, [items, item.id, item.parent_id, parent?.title, draft.repeat_rule]);
+  }, [
+    items,
+    item.id,
+    parent?.title,
+    draft.parent_id,
+    draft.repeat_rule,
+  ]);
   const parentLabel = item.parent_id
     ? (parent?.title ??
       items.find((entry) => entry.id === item.parent_id)?.title ??
