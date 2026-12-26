@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- (todos) 待办详情「子项」页签的新增子项输入框移到子项列表上方，新添加的子项排在同级最前（已有子项顺序顺延不变，手动拖动排序照常保存），桌面端与浏览器演示模式一致。 — ([`55202be`](https://github.com/muutot/keymouse_monitor/commit/55202be))
 - (todos) 已完成不再自动归档，而是保留在清单的「已完成」智能视图中（仅在打开时按需读取），点击「已完成」旁的「归档」按钮后才移入「归档」页签；归档页签支持搜索、打开详情、移回已完成、标记为未完成（恢复）、删除与「清空归档」，「清空已完成」只删除未归档的已完成条目，两者都先确认条数并保存本机快照；新增 `list_completed_todos`、`archive_completed_todos`、`set_todo_archived`、`clear_archived_todos`、`clear_archived_todos_with_snapshot` IPC 命令，`todos.json` 升到 schema v9 新增 `archived` 字段（旧文件中的已完成条目读取为未归档），常规视图仍不加载已完成与归档条目，导出/备份包含全部条目。 — ([`5741653`](https://github.com/muutot/keymouse_monitor/commit/5741653))
 - (ui) 分析、会话、设置与待办各面板的常显说明（每日趋势与时段对比、统计方法与覆盖、完整键鼠热力分布、应用输入排行、前台时长、会话时长分布、会话开始时段、活动时间线、待办提醒、数据备份、隐私边界、归档、待办日历、会议日历、全部待办与四象限）统一收进标题旁的信息按钮，悬停标题、聚焦或点击按钮时以自绘悬浮卡片弹出；随状态出现的提示（浏览器预览、日期回拨）与破坏性操作弹窗里的确认警告仍直接显示。 — ([`bf35751`](https://github.com/muutot/keymouse_monitor/commit/bf35751))
 - (todos) 工作台「我的今天」「今天与逾期」的常显说明收进标题旁的信息按钮，悬停标题、聚焦或点击按钮时以自绘悬浮卡片弹出；指标说明、面板标题说明、待办各视图的原生 `title` 气泡全部改用同一套 `data-tip` 悬浮卡片（含柱图与趋势图提示，长说明自动换行并按视口夹取位置），并支持键盘聚焦触发、Esc 关闭与读屏描述；柱图合计行改用 `--muted` 以满足对比度要求。 — ([`e8511c4`](https://github.com/muutot/keymouse_monitor/commit/e8511c4), [`70c7dd7`](https://github.com/muutot/keymouse_monitor/commit/70c7dd7))
