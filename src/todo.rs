@@ -1634,20 +1634,105 @@ fn clean_tags(tags: Vec<String>) -> Result<Vec<String>, String> {
 /// Finished items after, newest finish first.
 fn sort_items(items: &mut [TodoItem]) {
     // Sub-items are stored flat with their parent id, but their deliberate
-    // order must survive every save. Keep the top-level group in view order and
-    // each child group in sort_order, then place children next to their parent.
-    items.sort_by(|a, b| match (&a.parent_id, &b.parent_id) {
-        (None, None) => compare_todo_view(a, b),
-        (Some(a_parent), Some(b_parent)) if a_parent == b_parent => a
-            .sort_order
-            .unwrap_or(usize::MAX)
-            .cmp(&b.sort_order.unwrap_or(usize::MAX))
-            .then_with(|| compare_todo_view(a, b)),
-        (Some(_), None) => Ordering::Greater,
-        (None, Some(_)) => Ordering::Less,
-        (Some(a_parent), Some(b_parent)) => compare_todo_view(a, b)
-            .then_with(|| a_parent.cmp(b_parent)),
-    });
+    // order must survive every save. Sort the top-level group in view order and
+    // each sibling group in `sort_order`, then emit every parent directly
+    // before its descendants (depth first). Building the order explicitly
+    // instead of comparing pairs keeps the relation transitive: ordering a
+    // same-parent pair by `sort_order` but a cross-parent pair by view order
+    // can form cycles (a < b < c < a), which makes Rust's sort panic and abort
+    // the process. Rows whose parent is missing from this slice (`list_active`
+    // and friends drop finished rows) or whose parent links form a loop are
+    // treated as roots so every row is emitted exactly once.
+    let len = items.len();
+    if len < 2 {
+        return;
+    }
+    let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(len);
+    for (index, item) in items.iter().enumerate() {
+        // First row wins on a duplicate id so a hand-edited file cannot point
+        // two rows at each other through the same id.
+        by_id.entry(item.id.as_str()).or_insert(index);
+    }
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); len];
+    let mut roots: Vec<usize> = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let parent = item
+            .parent_id
+            .as_deref()
+            .and_then(|parent_id| by_id.get(parent_id).copied())
+            .filter(|&parent| parent != index);
+        match parent {
+            Some(parent) => children[parent].push(index),
+            None => roots.push(index),
+        }
+    }
+    // Both comparators end on the row's own position, so rows that tie on
+    // every visible field (duplicate ids in a hand-edited file) still have a
+    // strict total order.
+    let view = |a: usize, b: usize| compare_todo_view(&items[a], &items[b]).then_with(|| a.cmp(&b));
+    roots.sort_by(|&a, &b| view(a, b));
+    for siblings in children.iter_mut() {
+        siblings.sort_by(|&a, &b| {
+            let a_order = items[a].sort_order.unwrap_or(usize::MAX);
+            let b_order = items[b].sort_order.unwrap_or(usize::MAX);
+            a_order.cmp(&b_order).then_with(|| view(a, b))
+        });
+    }
+
+    fn emit(
+        start: usize,
+        children: &[Vec<usize>],
+        emitted: &mut [bool],
+        order: &mut Vec<usize>,
+    ) {
+        // Iterative descent: a hand-edited file may nest deeper than the UI cap.
+        let mut stack = vec![start];
+        while let Some(index) = stack.pop() {
+            if emitted[index] {
+                continue;
+            }
+            emitted[index] = true;
+            order.push(index);
+            for &child in children[index].iter().rev() {
+                if !emitted[child] {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+
+    let mut order: Vec<usize> = Vec::with_capacity(len);
+    let mut emitted = vec![false; len];
+    for &root in &roots {
+        emit(root, &children, &mut emitted, &mut order);
+    }
+    // Rows left over sit only inside a parent loop (a hand-edited file still
+    // opens for inspection): promote the first remaining row of each loop to a
+    // root so every row is emitted exactly once.
+    let mut leftovers: Vec<usize> = (0..len).filter(|&index| !emitted[index]).collect();
+    leftovers.sort_by(|&a, &b| view(a, b));
+    for index in leftovers {
+        if !emitted[index] {
+            emit(index, &children, &mut emitted, &mut order);
+        }
+    }
+
+    // Reorder in place: `order[position]` is the original index that belongs at
+    // `position`. Each position is fixed with at most one swap.
+    let mut current: Vec<usize> = (0..len).collect();
+    let mut position_of: Vec<usize> = (0..len).collect();
+    for position in 0..len {
+        let wanted = order[position];
+        let from = position_of[wanted];
+        if from == position {
+            continue;
+        }
+        items.swap(position, from);
+        let moved = current[position];
+        current.swap(position, from);
+        position_of[wanted] = position;
+        position_of[moved] = from;
+    }
 }
 
 fn compare_todo_view(a: &TodoItem, b: &TodoItem) -> Ordering {
@@ -3285,6 +3370,167 @@ mod tests {
         let reloaded: Vec<String> = store(&dir).list().into_iter().map(|i| i.title).collect();
         assert_eq!(memory, reloaded);
         assert_eq!(memory, vec!["b".to_string(), "a".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn sort_items_puts_children_under_their_parent_even_when_view_order_differs() {
+        let mut a = row("a", "子 A", Some("p1"));
+        a.sort_order = Some(0);
+        a.created_at = "2026-12-14T09:28:54+08:00".into();
+        a.done = true;
+        a.done_at = Some("2026-12-26T17:49:00+08:00".into());
+        let mut b = row("b", "子 B", Some("p1"));
+        b.sort_order = Some(1);
+        b.due_date = Some("2026-12-23".into());
+        b.created_at = "2026-12-14T16:50:03+08:00".into();
+        let mut c = row("c", "子 C", Some("p2"));
+        c.sort_order = Some(0);
+        c.created_at = "2026-12-11T08:54:45+08:00".into();
+        let mut p1 = row("p1", "父一", None);
+        p1.created_at = "2026-12-14T09:00:00+08:00".into();
+        let mut p2 = row("p2", "父二", None);
+        p2.created_at = "2026-12-11T08:00:00+08:00".into();
+        // Same-parent siblings follow sort_order even when their view order is
+        // the opposite; roots follow the view order; each parent sits directly
+        // before its children.
+        let mut items = vec![a, b, c, p1, p2];
+        sort_items(&mut items);
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["p2", "c", "p1", "a", "b"]);
+    }
+
+    #[test]
+    fn sort_items_keeps_partial_slices_and_parent_loops_deterministic() {
+        let mut orphan = row("o", "孤儿子项", Some("gone"));
+        orphan.due_date = Some("2026-12-10".into());
+        let mut root = row("r", "顶层", None);
+        root.created_at = "2026-12-12T09:00:00+08:00".into();
+        let mut a = row("a", "环 A", Some("b"));
+        a.sort_order = Some(0);
+        let mut b = row("b", "环 B", Some("a"));
+        b.sort_order = Some(0);
+        let mut items = vec![orphan, root, a, b];
+        sort_items(&mut items);
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        // A parent missing from a filtered slice behaves like a root in view
+        // order, and a parent loop still emits every row exactly once.
+        assert_eq!(ids, vec!["o", "r", "a", "b"]);
+    }
+
+    #[test]
+    fn completing_a_child_does_not_panic_when_sibling_and_view_order_conflict() {
+        // Mirrors the reported crash: several parents whose children are ordered
+        // by sort_order while their due dates (and the children of other
+        // parents) put them in a different view order. Completing a child used
+        // to feed a cyclic comparator to Rust's sort, which panicked with
+        // "comparison function does not correctly implement a total order" and
+        // aborted the app.
+        let dir = TempDir::new("toggle-conflict-order");
+        let s = store(&dir);
+        fn add(
+            items: &mut Vec<TodoItem>,
+            id: &str,
+            parent: Option<&str>,
+            order: Option<usize>,
+            created: &str,
+        ) {
+            let mut item = row(id, id, parent);
+            item.sort_order = order;
+            item.created_at = created.into();
+            items.push(item);
+        }
+        let mut items: Vec<TodoItem> = Vec::new();
+        add(&mut items, "p1", None, None, "2026-12-14T09:00:00+08:00");
+        add(&mut items, "a", Some("p1"), Some(0), "2026-12-14T09:28:54+08:00");
+        add(&mut items, "b", Some("p1"), Some(1), "2026-12-14T16:50:03+08:00");
+        items.iter_mut().find(|item| item.id == "b").unwrap().due_date = Some("2026-12-23".into());
+        add(&mut items, "p1c", Some("p1"), Some(2), "2026-12-16T14:47:39+08:00");
+        add(&mut items, "p1d", Some("p1"), Some(3), "2026-12-16T14:47:52+08:00");
+        add(&mut items, "p1e", Some("p1"), Some(4), "2026-12-21T11:21:04+08:00");
+        add(&mut items, "p1f", Some("p1"), Some(5), "2026-12-21T11:21:08+08:00");
+        add(&mut items, "p2", None, None, "2026-12-11T08:00:00+08:00");
+        add(&mut items, "c", Some("p2"), Some(0), "2026-12-11T08:54:45+08:00");
+        add(&mut items, "p2b", Some("p2"), Some(1), "2026-12-11T08:54:49+08:00");
+        add(&mut items, "p2c", Some("p2"), Some(2), "2026-12-11T08:56:41+08:00");
+        add(&mut items, "p2d", Some("p2"), Some(3), "2026-12-11T09:04:21+08:00");
+        for r in 3..=6 {
+            let parent = format!("p{r}");
+            add(&mut items, &parent, None, None, &format!("2026-12-1{r}T08:00:00+08:00"));
+            for k in 0..3 {
+                let id = format!("p{r}c{k}");
+                add(
+                    &mut items,
+                    &id,
+                    Some(&parent),
+                    Some(k),
+                    &format!("2026-12-1{r}T0{}:00:00+08:00", k + 1),
+                );
+                if k == 1 {
+                    let done = items.iter_mut().find(|item| item.id == id).unwrap();
+                    done.done = true;
+                    done.done_at = Some(format!("2026-12-2{r}T10:00:00+08:00"));
+                }
+            }
+        }
+        let payload =
+            serde_json::json!({ "version": TODO_SCHEMA_VERSION, "items": &items }).to_string();
+        assert_eq!(s.import_json(&payload).unwrap(), items.len());
+        assert_eq!(s.list().len(), items.len());
+
+        let result = s.set_done("a", true).unwrap();
+        assert!(result.item.done);
+        let listed = s.list();
+        let ids: Vec<&str> = listed.iter().map(|item| item.id.as_str()).collect();
+        let root_ids: Vec<&str> = listed
+            .iter()
+            .filter(|item| item.parent_id.is_none())
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(
+            root_ids,
+            vec!["p2", "p3", "p4", "p1", "p5", "p6"],
+            "顶层仍按视图顺序"
+        );
+        let expected_groups: [(&str, Vec<&str>); 6] = [
+            ("p1", vec!["a", "b", "p1c", "p1d", "p1e", "p1f"]),
+            ("p2", vec!["c", "p2b", "p2c", "p2d"]),
+            ("p3", vec!["p3c0", "p3c1", "p3c2"]),
+            ("p4", vec!["p4c0", "p4c1", "p4c2"]),
+            ("p5", vec!["p5c0", "p5c1", "p5c2"]),
+            ("p6", vec!["p6c0", "p6c1", "p6c2"]),
+        ];
+        for (parent, children) in expected_groups {
+            let start = ids.iter().position(|id| *id == parent).unwrap();
+            assert_eq!(
+                &ids[start + 1..start + 1 + children.len()],
+                children.as_slice(),
+                "子项紧跟父项并按保存顺序排列: {parent}"
+            );
+        }
+
+        let active = s.list_active();
+        let completed = s.list_completed();
+        assert!(active.iter().all(|item| !item.done && !item.archived));
+        assert!(completed.iter().all(|item| item.done && !item.archived));
+        assert_eq!(active.len() + completed.len(), items.len());
+        assert!(s.list_archived().is_empty());
+        let active_p1: Vec<&str> = active
+            .iter()
+            .filter(|item| item.parent_id.as_deref() == Some("p1"))
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(
+            active_p1,
+            vec!["b", "p1c", "p1d", "p1e", "p1f"],
+            "过滤掉已完成子项后其余兄弟顺序不变"
+        );
+        assert_eq!(completed.iter().filter(|item| item.id == "a").count(), 1);
+        let reloaded: Vec<String> = store(&dir).list().into_iter().map(|item| item.id).collect();
+        assert_eq!(
+            reloaded,
+            ids.iter().map(|id| id.to_string()).collect::<Vec<_>>(),
+            "写回磁盘的顺序与列表一致"
+        );
     }
 
     #[test]
