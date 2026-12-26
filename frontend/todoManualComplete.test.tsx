@@ -91,6 +91,7 @@ describe("详情页稀疏补丁", () => {
     extra: Partial<TodoDetailDraft> = {},
   ): TodoDetailDraft => ({
     title: item.title,
+    parent_id: item.parent_id ?? "",
     notes: item.notes,
     due_date: item.due_date ?? "",
     due_time: item.due_time ?? "",
@@ -115,6 +116,18 @@ describe("详情页稀疏补丁", () => {
       buildTodoPatch(off, draftFor(off, { manual_complete: true })),
     ).toEqual({ manual_complete: true });
     expect(buildTodoPatch(off, draftFor(off))).toEqual({});
+  });
+
+  it("只修改父项时只提交 parent_id，清空父项提交 null", () => {
+    const parent = todo("p");
+    const child = todo("c", { parent_id: "p" });
+    expect(
+      buildTodoPatch(parent, draftFor(parent, { parent_id: "q" })),
+    ).toEqual({ parent_id: "q" });
+    expect(buildTodoPatch(child, draftFor(child, { parent_id: "" }))).toEqual({
+      parent_id: null,
+    });
+    expect(buildTodoPatch(child, draftFor(child))).toEqual({});
   });
 });
 

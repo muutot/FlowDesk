@@ -104,3 +104,64 @@ describe("待办详情「子项」页签只列出直接子项", () => {
     expect(childHtml).toContain("0/1 完成 · 0%");
   });
 });
+
+function renderDetailTab(
+  item: TodoItem,
+  items: TodoItem[],
+  parent: TodoItem | null = null,
+) {
+  return renderToStaticMarkup(
+    <TodoDetail
+      item={item}
+      items={items}
+      meetings={[]}
+      parent={parent}
+      children={items.filter((entry) => entry.parent_id === item.id)}
+      onClose={() => {}}
+      onChanged={async () => {}}
+      onOpenMeeting={() => {}}
+      onOpenParent={() => {}}
+      onOpenChild={() => {}}
+      onDelete={() => {}}
+      onNavigate={() => {}}
+      canNavigatePrev={false}
+      canNavigateNext={false}
+      initialTab="detail"
+    />,
+  );
+}
+
+describe("待办详情修改父项", () => {
+  const root = todo("root", { title: "根任务" });
+  const first = todo("first", { title: "甲", parent_id: "root" });
+  const second = todo("second", { title: "乙", parent_id: "root" });
+  const items = [root, first, second];
+
+  it("未完成条目显示可搜索的父项选择器与层级提示", () => {
+    const html = renderDetailTab(second, items, root);
+    expect(html).toContain('aria-label="父项"');
+    expect(html).toContain('aria-haspopup="listbox"');
+    expect(html).toContain("根任务");
+    expect(html).toContain("可选未完成且移动后不超过 5 层的待办");
+    expect(html).not.toContain("已完成或已归档的待办不能修改父项");
+  });
+
+  it("顶层条目的父项选择器显示无（顶层）", () => {
+    const html = renderDetailTab(root, items);
+    expect(html).toContain('aria-label="父项"');
+    expect(html).toContain("无（顶层）");
+  });
+
+  it("已完成条目显示禁用的当前父项与说明", () => {
+    const doneChild = {
+      ...second,
+      done: true,
+      done_at: "2026-12-10T10:00:00+08:00",
+    };
+    const html = renderDetailTab(doneChild, [root, first, doneChild], root);
+    expect(html).toContain('aria-label="父项"');
+    expect(html).toContain("disabled");
+    expect(html).toContain("根任务");
+    expect(html).toContain("已完成或已归档的待办不能修改父项");
+  });
+});

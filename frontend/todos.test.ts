@@ -1,8 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
   TODO_DEPTH_ERROR,
+  TODO_MAX_CHILDREN,
   TODO_MAX_DEPTH,
+  TODO_PARENT_LOOP_ERROR,
+  TODO_PARENT_MISSING_ERROR,
+  TODO_REPEAT_CHILD_ERROR,
   TODO_TITLE_MAX,
+  TODO_TOO_MANY_CHILDREN_ERROR,
   CALENDAR_SCALES,
   bucketByDay,
   buildTodoTree,
@@ -19,8 +24,13 @@ import {
   formatTodoTime,
   formatTodosMarkdown,
   formatWeeklyList,
+  isTodoDescendant,
   isTodoRowDoubleClickTarget,
   monthGrid,
+  reparentTodoError,
+  resolveTodoParentDrop,
+  todoParentOptions,
+  todoSubtreeHeight,
   parseChildView,
   parseTags,
   quadrantRowsForRoot,
@@ -526,6 +536,184 @@ describe("多层子项树", () => {
     expect(lines).toContain("            (12-09 11:30) 孙项进展");
     expect(lines).toContain("        (12-09 10:00) 子项进展");
     expect(lines).toContain("    (12-09 09:05) 主项今日进展");
+  });
+});
+
+describe("修改父项（重新挂载）", () => {
+  const root = item({ id: "r", title: "根" });
+  const a = item({ id: "a", title: "A", parent_id: "r", sort_order: 1 });
+  const b = item({ id: "b", title: "B", parent_id: "r", sort_order: 0 });
+  const a1 = item({ id: "a1", title: "A1", parent_id: "a", sort_order: 1 });
+  const a2 = item({ id: "a2", title: "A2", parent_id: "a", sort_order: 0 });
+  const a1x = item({
+    id: "a1x",
+    title: "A1X",
+    parent_id: "a1",
+    sort_order: 0,
+  });
+  const all = [root, a, b, a1, a2, a1x];
+
+  it("计算子树高度、后代关系与常量", () => {
+    expect(TODO_MAX_CHILDREN).toBe(100);
+    expect(todoSubtreeHeight(all, "r")).toBe(4);
+    expect(todoSubtreeHeight(all, "a")).toBe(3);
+    expect(todoSubtreeHeight(all, "a1")).toBe(2);
+    expect(todoSubtreeHeight(all, "a1x")).toBe(1);
+    expect(todoSubtreeHeight(all, "missing")).toBe(0);
+    expect(isTodoDescendant(all, "r", "a1x")).toBe(true);
+    expect(isTodoDescendant(all, "a", "a1x")).toBe(true);
+    expect(isTodoDescendant(all, "a", "a")).toBe(false);
+    expect(isTodoDescendant(all, "a1x", "r")).toBe(false);
+    expect(isTodoDescendant(all, "r", "missing")).toBe(false);
+    // Parent loops stay finite and treat each member as below the other.
+    const loop = [
+      item({ id: "c1", parent_id: "c2" }),
+      item({ id: "c2", parent_id: "c1" }),
+    ];
+    expect(todoSubtreeHeight(loop, "c1")).toBe(2);
+    expect(isTodoDescendant(loop, "c1", "c2")).toBe(true);
+    expect(isTodoDescendant(loop, "c2", "c1")).toBe(true);
+    expect(TODO_PARENT_LOOP_ERROR).toContain("自己");
+    expect(TODO_PARENT_MISSING_ERROR).toBe("父待办不存在");
+    expect(TODO_TOO_MANY_CHILDREN_ERROR).toContain(String(TODO_MAX_CHILDREN));
+    expect(TODO_REPEAT_CHILD_ERROR).toBe("子项不支持独立重复规则");
+  });
+
+  it("拒绝自指、后代、缺失父项与不存在的条目", () => {
+    expect(reparentTodoError(all, "missing", "r")).toBe("待办不存在");
+    expect(reparentTodoError(all, "r", "r")).toBe(TODO_PARENT_LOOP_ERROR);
+    expect(reparentTodoError(all, "r", "a")).toBe(TODO_PARENT_LOOP_ERROR);
+    expect(reparentTodoError(all, "a", "a1")).toBe(TODO_PARENT_LOOP_ERROR);
+    expect(reparentTodoError(all, "a1", "a1x")).toBe(TODO_PARENT_LOOP_ERROR);
+    expect(reparentTodoError(all, "a", "gone")).toBe(TODO_PARENT_MISSING_ERROR);
+    // Staying under the same parent, or clearing to the top level, is valid.
+    expect(reparentTodoError(all, "a", "r")).toBeNull();
+    expect(reparentTodoError(all, "a", null)).toBeNull();
+  });
+
+  it("整棵子树计入 5 层上限", () => {
+    const target = item({ id: "t1", title: "目标 1" });
+    const t2 = item({ id: "t2", parent_id: "t1", sort_order: 0 });
+    const t3 = item({ id: "t3", parent_id: "t2", sort_order: 0 });
+    const t4 = item({ id: "t4", parent_id: "t3", sort_order: 0 });
+    const moving = item({ id: "m", title: "待移动" });
+    const leaf = item({ id: "m1", parent_id: "m", sort_order: 0 });
+    const depthItems = [target, t2, t3, t4, moving, leaf];
+    // Target is level 4, the moved subtree is 2 levels tall -> 6 > 5.
+    expect(reparentTodoError(depthItems, "m", "t4")).toBe(TODO_DEPTH_ERROR);
+    // A leaf fits exactly at level 5; moving the pair under a level-3 parent fits.
+    expect(reparentTodoError(depthItems, "m1", "t4")).toBeNull();
+    expect(reparentTodoError(depthItems, "m", "t3")).toBeNull();
+    // The existing 4-level chain can be moved under a root with its whole height.
+    expect(reparentTodoError(all, "a", "b")).toBeNull();
+  });
+
+  it("重复任务、子项数量上限与完成/归档状态", () => {
+    const repeating = item({
+      id: "rep",
+      repeat_rule: "daily",
+      due_date: "2026-12-09",
+    });
+    const items = [...all, repeating];
+    expect(reparentTodoError(items, "rep", "r")).toBe(TODO_REPEAT_CHILD_ERROR);
+    expect(reparentTodoError(items, "rep", null)).toBeNull();
+    // Clearing the repeat rule in the same edit makes the move legal.
+    expect(reparentTodoError(items, "rep", "r", null)).toBeNull();
+
+    const capParent = item({ id: "p", title: "满员父项" });
+    const kids = Array.from({ length: TODO_MAX_CHILDREN }, (_, index) =>
+      item({ id: `k${index}`, parent_id: "p", sort_order: index }),
+    );
+    const extra = item({ id: "x", title: "额外" });
+    const capped = [capParent, ...kids, extra];
+    expect(reparentTodoError(capped, "x", "p")).toBe(
+      TODO_TOO_MANY_CHILDREN_ERROR,
+    );
+    // Moving a child within its own full parent is a no-op, not an error.
+    expect(reparentTodoError(capped, "k0", "p")).toBeNull();
+    // A parent with one free slot accepts a move.
+    expect(
+      reparentTodoError(capped.slice(0, -2).concat(extra), "x", "p"),
+    ).toBeNull();
+  });
+
+  it("父项候选按树顺序列出，排除自己、后代、超深与已满父项", () => {
+    const optionsForA1 = todoParentOptions(all, "a1");
+    expect(optionsForA1.map((option) => option.id)).toEqual([
+      "r",
+      "b",
+      "a",
+      "a2",
+    ]);
+    expect(optionsForA1.map((option) => option.depth)).toEqual([1, 2, 2, 3]);
+    expect(optionsForA1.find((option) => option.id === "a2")?.path).toEqual([
+      "根",
+      "A",
+      "A2",
+    ]);
+    // A is 3 levels tall, so level-3/4 candidates would push its subtree past 5.
+    expect(todoParentOptions(all, "a").map((option) => option.id)).toEqual([
+      "r",
+      "b",
+    ]);
+    // The root's subtree is 4 levels tall; no other active row fits below it.
+    expect(todoParentOptions(all, "r")).toEqual([]);
+
+    const repeating = item({
+      id: "rep",
+      repeat_rule: "daily",
+      due_date: "2026-12-09",
+    });
+    expect(todoParentOptions([...all, repeating], "rep")).toEqual([]);
+    expect(
+      todoParentOptions([...all, repeating], "rep", null).map((o) => o.id),
+    ).toContain("r");
+    const done = item({ id: "done", done: true, parent_id: "r" });
+    const archived = item({ id: "arch", archived: true, parent_id: "r" });
+    const hidden = [...all, done, archived];
+    // Finished rows are neither listed nor offered as parents.
+    expect(todoParentOptions(hidden, "done")).toEqual([]);
+    expect(todoParentOptions(hidden, "arch")).toEqual([]);
+    expect(todoParentOptions(hidden, "a1").map((o) => o.id)).toEqual([
+      "r",
+      "b",
+      "a",
+      "a2",
+    ]);
+
+    const capParent = item({ id: "p", title: "满员父项" });
+    const kids = Array.from({ length: TODO_MAX_CHILDREN }, (_, index) =>
+      item({ id: `k${index}`, parent_id: "p", sort_order: index }),
+    );
+    const extra = item({ id: "x", title: "额外" });
+    const capped = [capParent, ...kids, extra];
+    expect(todoParentOptions(capped, "x").map((o) => o.id)).not.toContain("p");
+    // The current parent stays selectable even when the group is full.
+    expect(todoParentOptions(capped, "k0").map((o) => o.id)).toContain("p");
+  });
+
+  it("拖动落点解析：设子项、设顶层、无效与无变化", () => {
+    expect(resolveTodoParentDrop(all, "a1", "b")).toEqual({
+      itemId: "a1",
+      parentId: "b",
+    });
+    expect(resolveTodoParentDrop(all, "a1", null)).toEqual({
+      itemId: "a1",
+      parentId: null,
+    });
+    expect(resolveTodoParentDrop(all, "r", null)).toBeNull();
+    expect(resolveTodoParentDrop(all, "a", "r")).toBeNull();
+    expect(resolveTodoParentDrop(all, "a", "a")).toBeNull();
+    expect(resolveTodoParentDrop(all, "a", "a1")).toBeNull();
+    expect(resolveTodoParentDrop(all, "a", "missing")).toBeNull();
+    expect(resolveTodoParentDrop(all, "missing", "b")).toBeNull();
+    // Moving the 4-level root under a level-2 row would exceed the depth cap.
+    expect(resolveTodoParentDrop(all, "r", "b")).toBeNull();
+    const leaf = item({ id: "x", title: "叶子" });
+    expect(resolveTodoParentDrop([...all, leaf], "x", "b")).toEqual({
+      itemId: "x",
+      parentId: "b",
+    });
   });
 });
 

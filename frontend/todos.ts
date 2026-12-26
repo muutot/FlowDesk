@@ -7,7 +7,13 @@ export const TODO_TAGS_MAX = 8;
 export const TODO_PROGRESS_MAX = 500;
 /** Deepest a single todo tree may go, counting the top-level item as level 1. */
 export const TODO_MAX_DEPTH = 5;
+/** Mirrors the Rust store: at most this many direct children per parent. */
+export const TODO_MAX_CHILDREN = 100;
 export const TODO_DEPTH_ERROR = "待办层级最多 5 层（含顶层）";
+export const TODO_PARENT_LOOP_ERROR = "不能把待办移到它自己或它的子项下";
+export const TODO_PARENT_MISSING_ERROR = "父待办不存在";
+export const TODO_TOO_MANY_CHILDREN_ERROR = "同一父待办下最多 100 个子项";
+export const TODO_REPEAT_CHILD_ERROR = "子项不支持独立重复规则";
 
 /** Markdown export: one item per line, completion time as the only property.
  *  Todos use `-`, progress uses a timestamp-first `-` line at a deeper level;
@@ -152,7 +158,7 @@ export function validateTodoRepeat(
   if (!repeatRule) return null;
   if (!["daily", "weekly", "monthly"].includes(repeatRule))
     return "重复规则只能是每天/每周/每月";
-  if (isChild) return "子项不支持独立重复规则";
+  if (isChild) return TODO_REPEAT_CHILD_ERROR;
   if (!dueDate) return "重复任务必须有截止日期";
   return null;
 }
@@ -457,6 +463,195 @@ export function todoSubtree(items: TodoItem[], id: string): TodoNode | null {
 /** 1-based level of a row in the nested tree; null when it is not in `items`. */
 export function todoDepthOf(items: TodoItem[], id: string): number | null {
   return todoSubtree(items, id)?.depth ?? null;
+}
+
+/** Map every parent id to its direct children ids in one pass. */
+function todoChildrenIndex(items: TodoItem[]): Map<string, string[]> {
+  const childrenOf = new Map<string, string[]>();
+  for (const item of items) {
+    if (!item.parent_id) continue;
+    const bucket = childrenOf.get(item.parent_id);
+    if (bucket) bucket.push(item.id);
+    else childrenOf.set(item.parent_id, [item.id]);
+  }
+  return childrenOf;
+}
+
+/** Deepest level inside the subtree rooted at `id`, counting `id` as 1.
+ *  Cycle-safe, mirroring the Rust store's `subtree_height`. */
+export function todoSubtreeHeight(items: TodoItem[], id: string): number {
+  if (!items.some((item) => item.id === id)) return 0;
+  const childrenOf = todoChildrenIndex(items);
+  let height = 0;
+  const seen = new Set<string>();
+  const stack: { id: string; depth: number }[] = [{ id, depth: 1 }];
+  while (stack.length > 0) {
+    const { id: current, depth } = stack.pop()!;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    if (depth > height) height = depth;
+    for (const child of childrenOf.get(current) ?? [])
+      stack.push({ id: child, depth: depth + 1 });
+  }
+  return height;
+}
+
+/** Whether `candidateId` sits anywhere below `ancestorId` in the parent
+ *  chain. Cycle-safe and never treats an id as its own descendant. */
+export function isTodoDescendant(
+  items: TodoItem[],
+  ancestorId: string,
+  candidateId: string,
+): boolean {
+  if (candidateId === ancestorId) return false;
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const seen = new Set<string>();
+  let current = byId.get(candidateId)?.parent_id ?? null;
+  while (current && !seen.has(current)) {
+    if (current === ancestorId) return true;
+    seen.add(current);
+    current = byId.get(current)?.parent_id ?? null;
+  }
+  return false;
+}
+
+/** Validate moving `itemId` under `parentId` (`null` = top level). Mirrors the
+ *  Rust store's structural rules so the editor can reject before the IPC call.
+ *  Completed/archived filtering is a display concern handled by callers. */
+export function reparentTodoError(
+  items: TodoItem[],
+  itemId: string,
+  parentId: string | null,
+  repeatRule?: string | null,
+): string | null {
+  const item = items.find((entry) => entry.id === itemId);
+  if (!item) return "待办不存在";
+  if (parentId === null || parentId === item.parent_id) return null;
+  if (parentId === itemId) return TODO_PARENT_LOOP_ERROR;
+  if (!items.some((entry) => entry.id === parentId))
+    return TODO_PARENT_MISSING_ERROR;
+  const effectiveRepeat =
+    repeatRule === undefined ? item.repeat_rule : repeatRule;
+  if (effectiveRepeat) return TODO_REPEAT_CHILD_ERROR;
+  if (isTodoDescendant(items, itemId, parentId)) return TODO_PARENT_LOOP_ERROR;
+  const parentDepth = todoDepthOf(items, parentId) ?? 1;
+  if (parentDepth + todoSubtreeHeight(items, itemId) > TODO_MAX_DEPTH)
+    return TODO_DEPTH_ERROR;
+  const siblings = items.filter(
+    (entry) => entry.parent_id === parentId && entry.id !== itemId,
+  ).length;
+  if (siblings >= TODO_MAX_CHILDREN) return TODO_TOO_MANY_CHILDREN_ERROR;
+  return null;
+}
+
+export type TodoParentOption = {
+  id: string;
+  title: string;
+  /** 1-based level of the candidate itself. */
+  depth: number;
+  /** Titles from the root down to the candidate. */
+  path: string[];
+};
+
+/** Active todos that can become the parent of `itemId`, in tree order. */
+export function todoParentOptions(
+  items: TodoItem[],
+  itemId: string,
+  repeatRule?: string | null,
+): TodoParentOption[] {
+  const item = items.find((entry) => entry.id === itemId);
+  if (!item || item.done || item.archived) return [];
+  const effectiveRepeat =
+    repeatRule === undefined ? item.repeat_rule : repeatRule;
+  if (effectiveRepeat) return [];
+  const byId = new Map(items.map((entry) => [entry.id, entry]));
+  const active = items.filter((entry) => !entry.done && !entry.archived);
+  const forest = buildTodoTreeNested(active);
+  // Block this item and its whole subtree; raw parent links match the store.
+  const blocked = new Set<string>([itemId]);
+  const childrenOf = todoChildrenIndex(items);
+  const stack = [itemId];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    for (const child of childrenOf.get(current) ?? []) {
+      if (!blocked.has(child)) {
+        blocked.add(child);
+        stack.push(child);
+      }
+    }
+  }
+  const itemHeight = todoSubtreeHeight(items, itemId);
+  const childCount = new Map<string, number>();
+  for (const entry of items) {
+    if (!entry.parent_id) continue;
+    childCount.set(entry.parent_id, (childCount.get(entry.parent_id) ?? 0) + 1);
+  }
+  const depthMemo = new Map<string, number>();
+  const depthOf = (id: string): number => {
+    const cached = depthMemo.get(id);
+    if (cached !== undefined) return cached;
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    let current: string | null | undefined = id;
+    while (current && !seen.has(current) && !depthMemo.has(current)) {
+      const entry = byId.get(current);
+      if (!entry) break;
+      seen.add(current);
+      chain.push(current);
+      current = entry.parent_id;
+    }
+    let depth = current ? (depthMemo.get(current) ?? 0) : 0;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      depth += 1;
+      depthMemo.set(chain[i], depth);
+    }
+    return depthMemo.get(id) ?? 1;
+  };
+  const currentParentId = item.parent_id;
+  const options: TodoParentOption[] = [];
+  const walk = (node: TodoNode, path: string[]) => {
+    const nextPath = [...path, node.item.title];
+    const id = node.item.id;
+    const parentDepth = depthOf(id);
+    const otherChildren =
+      (childCount.get(id) ?? 0) - (currentParentId === id ? 1 : 0);
+    if (
+      !blocked.has(id) &&
+      (currentParentId === id || otherChildren < TODO_MAX_CHILDREN) &&
+      parentDepth + itemHeight <= TODO_MAX_DEPTH
+    ) {
+      options.push({
+        id,
+        title: node.item.title,
+        depth: node.depth,
+        path: nextPath,
+      });
+    }
+    for (const child of node.children) walk(child, nextPath);
+  };
+  for (const root of forest) walk(root, []);
+  return options;
+}
+
+export type TodoParentDrop = { itemId: string; parentId: string | null };
+
+/** Resolve a drag-to-reparent drop. `targetId` null means the root drop zone;
+ *  null result means a no-op or an invalid target. */
+export function resolveTodoParentDrop(
+  items: TodoItem[],
+  draggedId: string,
+  targetId: string | null,
+): TodoParentDrop | null {
+  const item = items.find((entry) => entry.id === draggedId);
+  if (!item) return null;
+  if (targetId === null) {
+    return item.parent_id === null
+      ? null
+      : { itemId: draggedId, parentId: null };
+  }
+  if (item.parent_id === targetId) return null;
+  if (reparentTodoError(items, draggedId, targetId) !== null) return null;
+  return { itemId: draggedId, parentId: targetId };
 }
 
 /** Every row below `node` across all levels, excluding `node` itself. */
@@ -798,6 +993,8 @@ export function leadToSeconds(value: string, unit: LeadUnit): number | null {
 /** Local form state of the todo detail editor (strings as typed). */
 export type TodoDetailDraft = {
   title: string;
+  /** Parent id, or an empty string for a top-level todo. */
+  parent_id: string;
   notes: string;
   due_date: string;
   due_time: string;
@@ -821,6 +1018,8 @@ export function buildTodoPatch(
 ): TodoPatch {
   const next: TodoPatch = {};
   if (draft.title !== item.title) next.title = draft.title;
+  const parent = draft.parent_id || null;
+  if (parent !== item.parent_id) next.parent_id = parent;
   if (draft.notes !== item.notes) next.notes = draft.notes;
   const due = draft.due_date || null;
   if (due !== item.due_date) next.due_date = due;

@@ -180,6 +180,8 @@ export type TodoPatch = {
   priority?: number;
   tags?: string[];
   manual_complete?: boolean;
+  /** `null` moves the todo to the top level; omitted leaves the parent alone. */
+  parent_id?: string | null;
 };
 /** `cascaded` holds every other todo the backend changed as a side effect. */
 export type TodoDoneResult = { item: TodoItem; cascaded: TodoItem[] };

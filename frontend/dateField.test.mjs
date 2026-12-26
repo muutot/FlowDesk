@@ -163,7 +163,7 @@ describe("四项竞品能力接线", () => {
     expect(detail).toContain("buildTodoPatch(item, draft)");
     expect(todos).toContain("next.repeat_rule = repeat");
     expect(detail).toContain(
-      "validateTodoRepeat(\n      draft.repeat_rule,\n      draft.due_date,\n      item.parent_id !== null,\n    )",
+      "validateTodoRepeat(\n      draft.repeat_rule,\n      draft.due_date,\n      nextParentId !== null,\n    )",
     );
   });
 

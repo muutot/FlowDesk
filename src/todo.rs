@@ -73,6 +73,7 @@ const ERR_MISSING_PARENT: &str = "父待办不存在";
 const ERR_TOO_DEEP: &str = "待办层级最多 5 层（含顶层）";
 const ERR_CYCLE: &str = "待办文件存在循环引用";
 const ERR_TOO_MANY_CHILDREN: &str = "同一父待办下最多 100 个子项";
+const ERR_PARENT_LOOP: &str = "不能把待办移到它自己或它的子项下";
 const ERR_REPEAT_CHILD: &str = "子项不支持独立重复规则";
 const ERR_REPEAT_NEEDS_DATE: &str = "重复任务必须有截止日期";
 const ERR_BAD_ORDER: &str = "子项顺序必须包含该父项下的全部子项，且不重复";
@@ -209,6 +210,10 @@ pub struct TodoPatch {
     pub tags: Option<Vec<String>>,
     #[serde(default)]
     pub manual_complete: Option<bool>,
+    /// `Some(None)` moves the row to the top level; `Some(Some(parent))` makes
+    /// it a child of that row. An absent key leaves the parent untouched.
+    #[serde(default, deserialize_with = "double_option")]
+    pub parent_id: Option<Option<String>>,
 }
 
 fn double_option<'de, D, T>(de: D) -> Result<Option<Option<T>>, D::Error>
@@ -698,6 +703,53 @@ impl TodoStore {
         if updated.due_date.is_none() {
             updated.due_time = None;
         }
+        let mut parent_changed = false;
+        if let Some(parent_patch) = patch.parent_id {
+            let new_parent = parent_patch
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
+            if new_parent != updated.parent_id {
+                if let Some(parent_id) = new_parent.as_deref() {
+                    if parent_id == id {
+                        return Err(ERR_PARENT_LOOP.to_string());
+                    }
+                    if !next.iter().any(|item| item.id == parent_id) {
+                        return Err(ERR_MISSING_PARENT.to_string());
+                    }
+                    if descendant_ids(&next, id)
+                        .iter()
+                        .any(|child| child == parent_id)
+                    {
+                        return Err(ERR_PARENT_LOOP.to_string());
+                    }
+                    let parent_depth = item_depth(&next, parent_id)?;
+                    if parent_depth + subtree_height(&next, id) > MAX_DEPTH {
+                        return Err(ERR_TOO_DEEP.to_string());
+                    }
+                    let siblings = next
+                        .iter()
+                        .filter(|item| item.parent_id.as_deref() == Some(parent_id))
+                        .count();
+                    if siblings >= MAX_CHILDREN {
+                        return Err(ERR_TOO_MANY_CHILDREN.to_string());
+                    }
+                    // Like a newly created child, a moved row takes slot 0 and
+                    // pushes the existing siblings down one slot.
+                    for sibling in next.iter_mut() {
+                        if sibling.parent_id.as_deref() == Some(parent_id) {
+                            let order = sibling.sort_order.unwrap_or(0).saturating_add(1);
+                            sibling.sort_order = Some(order);
+                        }
+                    }
+                    updated.parent_id = Some(parent_id.to_string());
+                    updated.sort_order = Some(0);
+                } else {
+                    updated.parent_id = None;
+                    updated.sort_order = None;
+                }
+                parent_changed = true;
+            }
+        }
         validate_repeat_eligibility(
             updated.repeat_rule.as_deref(),
             updated.due_date.as_deref(),
@@ -717,6 +769,9 @@ impl TodoStore {
         }
 
         next[index] = updated.clone();
+        if parent_changed {
+            check_limits(&next)?;
+        }
         sort_items(&mut next);
         self.commit(&mut items, next)?;
         Ok(updated)
@@ -1178,6 +1233,32 @@ fn descendant_ids(items: &[TodoItem], id: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// Deepest level inside the subtree rooted at `id`, counting `id` itself as 1.
+/// Cycle-safe so a hand-edited parent loop cannot make a reparent check spin.
+fn subtree_height(items: &[TodoItem], id: &str) -> usize {
+    if !items.iter().any(|item| item.id == id) {
+        return 0;
+    }
+    let mut height = 0;
+    let mut frontier = vec![(id.to_string(), 1usize)];
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut cursor = 0;
+    while cursor < frontier.len() {
+        let (node, depth) = frontier[cursor].clone();
+        cursor += 1;
+        if !seen.insert(node.clone()) {
+            continue;
+        }
+        height = height.max(depth);
+        for item in items {
+            if item.parent_id.as_deref() == Some(node.as_str()) {
+                frontier.push((item.id.clone(), depth + 1));
+            }
+        }
+    }
+    height
 }
 
 /// 1-based level of `id`, counting a top-level row as level 1. A missing row is
@@ -2341,6 +2422,321 @@ mod tests {
             vec![d.id.clone(), a.id.clone(), b.id.clone(), c.id.clone()]
         );
         assert_eq!(order(&reopened.list(), &a.id), vec![a2.id, a1.id]);
+    }
+
+    #[test]
+    fn reparent_moves_subtree_and_prepends_to_new_parent() {
+        let dir = TempDir::new("reparent-move");
+        let s = store(&dir);
+        let source = s.create(input("来源")).unwrap();
+        let target = s.create(input("目标")).unwrap();
+        let moved = child(&s, &source, "待移动");
+        let grandchild = child(&s, &moved, "孙项");
+        let b = child(&s, &target, "B");
+        let c = child(&s, &target, "C");
+        let order = |items: &[TodoItem], parent_id: &str| -> Vec<String> {
+            items
+                .iter()
+                .filter(|item| item.parent_id.as_deref() == Some(parent_id))
+                .map(|item| item.id.clone())
+                .collect()
+        };
+        assert_eq!(order(&s.list(), &target.id), vec![c.id.clone(), b.id.clone()]);
+
+        let updated = s
+            .update(
+                &moved.id,
+                TodoPatch {
+                    parent_id: Some(Some(target.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.parent_id.as_deref(), Some(target.id.as_str()));
+        assert_eq!(updated.sort_order, Some(0));
+        let listed = s.list();
+        // The moved row takes slot 0 and the old siblings shift down together.
+        assert_eq!(
+            order(&listed, &target.id),
+            vec![moved.id.clone(), c.id.clone(), b.id.clone()]
+        );
+        assert!(order(&listed, &source.id).is_empty());
+        // The whole subtree travels with it.
+        assert_eq!(
+            listed
+                .iter()
+                .find(|item| item.id == grandchild.id)
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some(moved.id.as_str())
+        );
+        let slots: Vec<Option<usize>> = listed
+            .iter()
+            .filter(|item| item.parent_id.as_deref() == Some(target.id.as_str()))
+            .map(|item| item.sort_order)
+            .collect();
+        assert_eq!(slots, vec![Some(0), Some(1), Some(2)]);
+
+        // Updating another field leaves the parent and sibling slots untouched.
+        s.update(
+            &moved.id,
+            TodoPatch {
+                title: Some("改名".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let after_title = s.list();
+        assert_eq!(
+            order(&after_title, &target.id),
+            vec![moved.id.clone(), c.id.clone(), b.id.clone()]
+        );
+        assert_eq!(
+            after_title
+                .iter()
+                .find(|item| item.id == moved.id)
+                .unwrap()
+                .sort_order,
+            Some(0)
+        );
+
+        drop(s);
+        let reopened = store(&dir);
+        let listed = reopened.list();
+        assert_eq!(
+            order(&listed, &target.id),
+            vec![moved.id.clone(), c.id, b.id]
+        );
+        assert_eq!(
+            listed
+                .iter()
+                .find(|item| item.id == moved.id)
+                .unwrap()
+                .parent_id
+                .as_deref(),
+            Some(target.id.as_str())
+        );
+    }
+
+    #[test]
+    fn reparent_to_top_level_clears_parent_and_order() {
+        let dir = TempDir::new("reparent-root");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let a = child(&s, &parent, "A");
+        let b = child(&s, &parent, "B");
+        let updated = s
+            .update(
+                &a.id,
+                TodoPatch {
+                    parent_id: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.parent_id, None);
+        assert_eq!(updated.sort_order, None);
+        let listed = s.list();
+        assert!(listed.iter().any(|item| item.id == a.id && !item.is_child()));
+        let remaining: Vec<String> = listed
+            .iter()
+            .filter(|item| item.parent_id.as_deref() == Some(parent.id.as_str()))
+            .map(|item| item.id.clone())
+            .collect();
+        assert_eq!(remaining, vec![b.id.clone()]);
+
+        // An empty parent string is the same request as an explicit null.
+        let b_rooted = s
+            .update(
+                &b.id,
+                TodoPatch {
+                    parent_id: Some(Some("  ".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(b_rooted.parent_id, None);
+        assert_eq!(b_rooted.sort_order, None);
+
+        // Asking an already top-level row to stay top-level is a no-op.
+        let unchanged = s
+            .update(
+                &parent.id,
+                TodoPatch {
+                    parent_id: Some(None),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(unchanged.parent_id, None);
+        assert_eq!(unchanged.sort_order, None);
+
+        drop(s);
+        let reopened = store(&dir);
+        assert!(reopened
+            .list()
+            .iter()
+            .filter(|item| item.id == a.id || item.id == b.id)
+            .all(|item| !item.is_child() && item.sort_order.is_none()));
+    }
+
+    #[test]
+    fn reparent_rejects_self_descendant_and_missing_parent() {
+        let dir = TempDir::new("reparent-invalid");
+        let s = store(&dir);
+        let root = s.create(input("根")).unwrap();
+        let a = child(&s, &root, "A");
+        let a1 = child(&s, &a, "A1");
+        let before = s.list();
+
+        assert_eq!(
+            s.update(
+                &root.id,
+                TodoPatch {
+                    parent_id: Some(Some(root.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            ERR_PARENT_LOOP
+        );
+        assert_eq!(
+            s.update(
+                &root.id,
+                TodoPatch {
+                    parent_id: Some(Some(a1.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            ERR_PARENT_LOOP
+        );
+        assert_eq!(
+            s.update(
+                &a.id,
+                TodoPatch {
+                    parent_id: Some(Some(a1.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            ERR_PARENT_LOOP
+        );
+        assert_eq!(
+            s.update(
+                &a.id,
+                TodoPatch {
+                    parent_id: Some(Some("missing-parent".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            ERR_MISSING_PARENT
+        );
+        assert_eq!(s.list(), before);
+    }
+
+    #[test]
+    fn reparent_counts_the_whole_subtree_against_the_depth_limit() {
+        let dir = TempDir::new("reparent-depth");
+        let s = store(&dir);
+        let target = s.create(input("目标 1")).unwrap();
+        let t2 = child(&s, &target, "目标 2");
+        let t3 = child(&s, &t2, "目标 3");
+        let t4 = child(&s, &t3, "目标 4");
+        let moving = s.create(input("待移动")).unwrap();
+        let leaf = child(&s, &moving, "叶子");
+
+        // Target parent is at depth 4; the moved subtree is 2 levels tall.
+        assert_eq!(
+            s.update(
+                &moving.id,
+                TodoPatch {
+                    parent_id: Some(Some(t4.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            ERR_TOO_DEEP
+        );
+        assert!(s.list().iter().any(|item| item.id == moving.id && !item.is_child()));
+
+        // A leaf fits exactly at the 5th level.
+        let placed = s
+            .update(
+                &leaf.id,
+                TodoPatch {
+                    parent_id: Some(Some(t4.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(placed.parent_id.as_deref(), Some(t4.id.as_str()));
+        assert_eq!(item_depth(&s.list(), &leaf.id).unwrap(), MAX_DEPTH);
+    }
+
+    #[test]
+    fn reparent_respects_the_children_cap() {
+        let dir = TempDir::new("reparent-cap");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        for i in 0..MAX_CHILDREN {
+            child(&s, &parent, &format!("子 {i}"));
+        }
+        let extra = s.create(input("多一个")).unwrap();
+        assert_eq!(
+            s.update(
+                &extra.id,
+                TodoPatch {
+                    parent_id: Some(Some(parent.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            ERR_TOO_MANY_CHILDREN
+        );
+        assert!(s.list().iter().any(|item| item.id == extra.id && !item.is_child()));
+    }
+
+    #[test]
+    fn repeating_task_cannot_become_a_child() {
+        let dir = TempDir::new("reparent-repeat");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let repeating = s
+            .create(TodoInput {
+                title: "重复".into(),
+                due_date: Some("2026-12-26".into()),
+                repeat_rule: Some("daily".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            s.update(
+                &repeating.id,
+                TodoPatch {
+                    parent_id: Some(Some(parent.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            ERR_REPEAT_CHILD
+        );
+        let listed = s.list();
+        let stored = listed.iter().find(|item| item.id == repeating.id).unwrap();
+        assert_eq!(stored.parent_id, None);
+        assert_eq!(stored.sort_order, None);
+    }
+
+    #[test]
+    fn parent_patch_distinguishes_absent_null_and_value() {
+        let absent: TodoPatch = serde_json::from_str(r#"{"title":"x"}"#).unwrap();
+        assert_eq!(absent.parent_id, None);
+        let cleared: TodoPatch = serde_json::from_str(r#"{"parent_id":null}"#).unwrap();
+        assert_eq!(cleared.parent_id, Some(None));
+        let moved: TodoPatch = serde_json::from_str(r#"{"parent_id":"p1"}"#).unwrap();
+        assert_eq!(moved.parent_id, Some(Some("p1".into())));
     }
 
     #[test]

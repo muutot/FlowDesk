@@ -45,6 +45,8 @@ import {
   formatTodoTime,
   leadDraftFor,
   leadToSeconds,
+  reparentTodoError,
+  todoParentOptions,
   type LeadUnit,
   type TodoDetailDraft,
   type TodoNode,
@@ -87,6 +89,7 @@ export default function TodoDetail({
   canNavigateNext,
   initialTab = "detail",
   onOpenChild,
+  onReparented,
 }: {
   item: TodoItem;
   /** The whole list, so the detail can resolve this item's depth, direct children and any nested add target. */
@@ -115,11 +118,14 @@ export default function TodoDetail({
   /** Where to land when opened from a row shortcut (e.g. "N 条进展"). */
   initialTab?: "detail" | "subs" | "progress" | "meetings";
   onChanged: () => Promise<void>;
+  /** Called after a successful save that changed the parent. */
+  onReparented?: (parentId: string | null) => void;
 }) {
   const [draft, setDraft] = useState<TodoDetailDraft>(() => {
     const leadDraft = leadDraftFor(item.reminder_lead_seconds);
     return {
       title: item.title,
+      parent_id: item.parent_id ?? "",
       notes: item.notes,
       due_date: item.due_date ?? "",
       due_time: item.due_time ?? "",
@@ -353,6 +359,36 @@ export default function TodoDetail({
     () => buildTodoPatch(item, draft),
     [draft, item],
   );
+  const parentEditable = !item.done && !item.archived;
+  const parentOptions = useMemo(() => {
+    const options = todoParentOptions(
+      items,
+      item.id,
+      draft.repeat_rule || null,
+    ).map((option) => ({
+      value: option.id,
+      label: `${"\u3000".repeat(Math.max(0, option.depth - 1))}${option.title}`,
+    }));
+    const currentParentId = item.parent_id;
+    if (
+      currentParentId &&
+      !options.some((option) => option.value === currentParentId)
+    ) {
+      const currentParent = items.find(
+        (entry) => entry.id === currentParentId,
+      );
+      options.unshift({
+        value: currentParentId,
+        label: `当前父项：${currentParent?.title ?? parent?.title ?? "未知父项"}`,
+      });
+    }
+    return [{ value: "", label: "无（顶层）" }, ...options];
+  }, [items, item.id, item.parent_id, parent?.title, draft.repeat_rule]);
+  const parentLabel = item.parent_id
+    ? (parent?.title ??
+      items.find((entry) => entry.id === item.parent_id)?.title ??
+      "未知父项")
+    : "无（顶层）";
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -479,10 +515,21 @@ export default function TodoDetail({
     if (due) return due;
     const time = validateDueTime(due === null ? draft.due_time : "");
     if (time) return time;
+    const nextParentId = draft.parent_id || null;
+    if (nextParentId !== item.parent_id) {
+      if (!parentEditable) return "已完成或已归档的待办不能修改父项";
+      const parentError = reparentTodoError(
+        items,
+        item.id,
+        nextParentId,
+        draft.repeat_rule || null,
+      );
+      if (parentError) return parentError;
+    }
     const repeatError = validateTodoRepeat(
       draft.repeat_rule,
       draft.due_date,
-      item.parent_id !== null,
+      nextParentId !== null,
     );
     if (repeatError) return repeatError;
     if (draft.duration_minutes && (!Number.isFinite(Number(draft.duration_minutes)) || Number(draft.duration_minutes) < 0 || Number(draft.duration_minutes) > 1440)) {
@@ -511,6 +558,7 @@ export default function TodoDetail({
     }
     await run(async () => {
       await service.updateTodo(item.id, patch);
+      if (patch.parent_id !== undefined) onReparented?.(patch.parent_id);
       onClose();
     });
   };
@@ -957,6 +1005,36 @@ export default function TodoDetail({
             onChange={(e) => setDraft({ ...draft, title: e.target.value })}
           />
         </label>
+
+        <div className="todo-field-row todo-field-row-full">
+          <label className="todo-field">
+            <span>父项</span>
+            {parentEditable ? (
+              <DropdownSelect
+                ariaLabel="父项"
+                value={draft.parent_id}
+                options={parentOptions}
+                searchable
+                searchPlaceholder="搜索父项标题"
+                onChange={(next: string) =>
+                  setDraft({ ...draft, parent_id: next })
+                }
+              />
+            ) : (
+              <input
+                aria-label="父项"
+                value={parentLabel}
+                disabled
+                readOnly
+              />
+            )}
+            <small className="todo-field-hint">
+              {parentEditable
+                ? `可选未完成且移动后不超过 ${TODO_MAX_DEPTH} 层的待办；重复任务需先取消重复。`
+                : "已完成或已归档的待办不能修改父项；恢复为未完成后可重新选择。"}
+            </small>
+          </label>
+        </div>
 
         <div className="todo-field-row">
           <label className="todo-field todo-due-field">

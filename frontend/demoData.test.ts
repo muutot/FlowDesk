@@ -365,6 +365,50 @@ describe("演示模式：待办与会议演示数据", () => {
     expect(storedFirst?.sort_order).toBe(1);
   });
 
+  it("演示模式修改父项：移到新父项顶部、移回顶层并拒绝循环", async () => {
+    const service = await loadService("?demo=1");
+    const source = await service.createTodo({ title: "来源" });
+    const target = await service.createTodo({ title: "目标" });
+    const moved = await service.createTodo({
+      title: "待移动",
+      parent_id: source.id,
+    });
+    const grandchild = await service.createTodo({
+      title: "孙项",
+      parent_id: moved.id,
+    });
+    const b = await service.createTodo({ title: "B", parent_id: target.id });
+    const c = await service.createTodo({ title: "C", parent_id: target.id });
+
+    const movedResult = await service.updateTodo(moved.id, {
+      parent_id: target.id,
+    });
+    expect(movedResult.parent_id).toBe(target.id);
+    expect(movedResult.sort_order).toBe(0);
+    let forest = buildTodoTreeNested(await service.listTodos());
+    expect(
+      findTodoNode(forest, target.id)?.children.map((node) => node.item.id),
+    ).toEqual([moved.id, c.id, b.id]);
+    expect(
+      findTodoNode(forest, moved.id)?.children.map((node) => node.item.id),
+    ).toEqual([grandchild.id]);
+
+    await expect(
+      service.updateTodo(target.id, { parent_id: grandchild.id }),
+    ).rejects.toThrow("不能把待办移到它自己或它的子项下");
+    await expect(
+      service.updateTodo(source.id, { parent_id: source.id }),
+    ).rejects.toThrow("不能把待办移到它自己或它的子项下");
+
+    const rooted = await service.updateTodo(moved.id, { parent_id: null });
+    expect(rooted.parent_id).toBeNull();
+    expect(rooted.sort_order).toBeNull();
+    forest = buildTodoTreeNested(await service.listTodos());
+    expect(
+      findTodoNode(forest, target.id)?.children.map((node) => node.item.id),
+    ).toEqual([c.id, b.id]);
+  });
+
   it("演示模式支持内存中新增/修改/删除待办与会议，退出后不再可见", async () => {
     const service = await loadService("?demo=1");
     const before = await service.listTodos();

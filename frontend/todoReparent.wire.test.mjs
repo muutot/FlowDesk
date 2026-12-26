@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+
+const read = (name) =>
+  fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
+const page = read("TodoPage.tsx");
+const detail = read("TodoDetail.tsx");
+const todos = read("todos.ts");
+const types = read("types.ts");
+const service = read("service.ts");
+const styles = read("styles.css");
+const readme = read("../README.md");
+
+describe("修改父项：纯函数与 IPC 补丁", () => {
+  it("前端镜像后端的父项校验规则", () => {
+    expect(todos).toContain("export const TODO_MAX_CHILDREN = 100;");
+    expect(todos).toContain("export function todoSubtreeHeight(");
+    expect(todos).toContain("export function isTodoDescendant(");
+    expect(todos).toContain("export function reparentTodoError(");
+    expect(todos).toContain("export function todoParentOptions(");
+    expect(todos).toContain("export function resolveTodoParentDrop(");
+    expect(types).toContain("parent_id?: string | null;");
+    expect(todos).toContain(
+      "if (parent !== item.parent_id) next.parent_id = parent;",
+    );
+  });
+
+  it("详情草稿携带父项，校验使用草稿里的新父项", () => {
+    expect(detail).toContain('parent_id: item.parent_id ?? "",');
+    expect(detail).toContain("const nextParentId = draft.parent_id || null;");
+    expect(detail).toContain("const parentError = reparentTodoError(");
+    expect(detail).toContain(
+      "nextParentId,\n        draft.repeat_rule || null,",
+    );
+    expect(detail).toContain(
+      "validateTodoRepeat(\n      draft.repeat_rule,\n      draft.due_date,\n      nextParentId !== null,\n    )",
+    );
+    expect(detail).toContain("onReparented?.(patch.parent_id)");
+  });
+
+  it("详情页提供可搜索父项选择器，完成/归档条目只读", () => {
+    expect(detail).toContain(
+      "todoParentOptions(\n      items,\n      item.id,\n      draft.repeat_rule || null,",
+    );
+    expect(detail).toContain('ariaLabel="父项"');
+    expect(detail).toContain('searchPlaceholder="搜索父项标题"');
+    expect(detail).toContain('label: "无（顶层）"');
+    expect(detail).toContain("已完成或已归档的待办不能修改父项");
+    expect(detail).toContain("重复任务需先取消重复");
+  });
+
+  it("清单页按拖动落点提交 parent_id 并支持设为顶层", () => {
+    expect(page).toContain("resolveTodoParentDrop,");
+    expect(page).toContain("const onDragHandlePointerDown = (");
+    expect(page).toContain(
+      "document.elementFromPoint(event.clientX, event.clientY)",
+    );
+    expect(page).toContain('hit?.closest?.("li.todo-row[data-todo-id]")');
+    expect(page).toContain("service.updateTodo(id, { parent_id: parentId })");
+    expect(page).toContain("data-todo-drop=");
+    expect(page).toContain("data-todo-dragging=");
+    expect(page).toContain("data-todo-root-drop");
+    expect(page).toContain("data-window-drag-block");
+    expect(page).toContain("拖到此处设为顶层");
+    expect(page).toContain("松开设为子项");
+    expect(page).toContain("ref={listRef}");
+    expect(page).toContain("onReparented={(parentId) => {");
+  });
+
+  it("演示模式同样校验并前置新子项", () => {
+    expect(service).toContain(
+      "reparentTodoError(store, id, nextParent, nextRepeat)",
+    );
+    expect(service).toContain("item.sort_order = 0;");
+    expect(service).toContain("validateTodoRepeat(");
+  });
+
+  it("拖动与父项字段有独立样式", () => {
+    expect(styles).toContain('.todo-row[data-todo-drop="child"]');
+    expect(styles).toContain(".todo-drop-label {");
+    expect(styles).toContain(".todo-root-drop {");
+    expect(styles).toContain(".todo-root-drop.over {");
+    expect(styles).toContain(".todo-field-hint {");
+  });
+
+  it("README 说明修改父项与拖动层级", () => {
+    expect(readme).toContain("详情页「父项」选择器");
+    expect(readme).toContain("拖到顶部「拖到此处设为顶层」区域");
+  });
+});

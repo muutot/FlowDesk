@@ -4641,6 +4641,28 @@ textarea { font-size: inherit; }
 .todo-drag-handle[data-todo-drag-pointer] { cursor: grabbing; color: var(--accent-blue-text); }
 .todo-drag-handle:disabled { opacity: .35; cursor: default; }
 .todo-row.drop-target { border-color: var(--accent-blue); background: rgba(86,156,214,.12); }
+.todo-row[data-todo-drop="child"] { border-color: var(--accent-blue); background: rgba(86,156,214,.12); }
+.todo-row[data-todo-dragging="true"] { opacity: .5; }
+.todo-drop-label {
+  flex: 0 0 auto; padding: 1px 6px;
+  border: 1px solid var(--accent-blue); border-radius: var(--radius-xs);
+  background: rgba(86,156,214,.14); color: var(--accent-blue-text);
+  font-size: var(--font-caption); white-space: nowrap;
+}
+.todo-root-drop {
+  position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+  z-index: 95; display: inline-flex; align-items: center; gap: 7px;
+  padding: 8px 14px;
+  border: 1px dashed rgba(152,198,229,.45); border-radius: var(--radius-sm);
+  background: var(--tooltip); color: var(--muted);
+  font-size: var(--font-caption);
+  box-shadow: 0 10px 30px rgba(0,0,0,.28);
+  pointer-events: auto; user-select: none;
+}
+.todo-root-drop.over {
+  border-style: solid; border-color: var(--accent-blue);
+  color: var(--text); background: rgba(86,156,214,.2);
+}
 .todo-row.done .todo-check { border-color: transparent; background: var(--accent-mint); }
 .todo-body { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .todo-body b {
@@ -4697,6 +4719,9 @@ textarea { font-size: inherit; }
 :root[data-theme="light"] .todo-check { border-color: rgba(39,43,48,.28); }
 :root[data-theme="light"] .todo-row.done .todo-check { color: #fff; }
 :root[data-theme="light"] .todo-row.drop-target { background: rgba(86,156,214,.14); }
+:root[data-theme="light"] .todo-row[data-todo-drop="child"] { background: rgba(86,156,214,.14); }
+:root[data-theme="light"] .todo-root-drop { box-shadow: 0 10px 30px rgba(35,72,66,.16); }
+:root[data-theme="light"] .todo-root-drop.over { background: rgba(86,156,214,.16); }
 :root[data-theme="light"] .todo-edit button:hover,
 :root[data-theme="light"] .todo-actions button:hover { background: rgba(39,43,48,.07); }
 :root[data-theme="light"] .todo-section-head { border-top-color: rgba(39,43,48,.1); }
@@ -4860,6 +4885,7 @@ textarea { font-size: inherit; }
 .todo-field .app-sort-box { display: flex; width: 100%; }
 .todo-field .app-sort-trigger { width: 100%; min-height: 36px; height: 36px; padding: 0 11px; font-size: var(--font-small); }
 .todo-field input:disabled { opacity: .45; cursor: not-allowed; }
+.todo-field-hint { color: var(--faint); font-size: var(--font-caption); line-height: 1.45; }
 .todo-field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 11px; }
 .todo-field-row-full { grid-template-columns: 1fr; }
 .todo-due-field { position: relative; }

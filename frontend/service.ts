@@ -20,8 +20,10 @@ import type { WeeklyListKind } from "./todos";
 import {
   formatTodosMarkdown,
   formatWeeklyList,
+  reparentTodoError,
   selectWeeklyTodos,
   todoStats,
+  validateTodoRepeat,
 } from "./todos";
 import { previewTodoImportText } from "./todoImport";
 import type { TodoImportPreview } from "./todoImport";
@@ -1179,9 +1181,50 @@ export async function updateTodo(
   patch: TodoPatch,
 ): Promise<TodoItem> {
   if (todosDemoNow()) {
-    const item = demoFixtures().find((i) => i.id === id);
-    if (item) Object.assign(item, patch);
-    return item as TodoItem;
+    const store = demoFixtures();
+    const item = store.find((i) => i.id === id);
+    if (!item) throw new Error("待办不存在");
+    const { parent_id: parentPatch, ...rest } = patch;
+    const nextParent =
+      typeof parentPatch === "string" && parentPatch.trim()
+        ? parentPatch.trim()
+        : parentPatch === undefined
+          ? item.parent_id
+          : null;
+    const nextRepeat =
+      patch.repeat_rule !== undefined ? patch.repeat_rule : item.repeat_rule;
+    if (nextParent !== item.parent_id) {
+      const bad = reparentTodoError(store, id, nextParent, nextRepeat);
+      if (bad) throw new Error(bad);
+    }
+    const repeatError = validateTodoRepeat(
+      nextRepeat,
+      patch.due_date !== undefined ? patch.due_date : item.due_date,
+      nextParent !== null,
+    );
+    if (repeatError) throw new Error(repeatError);
+    if (nextParent !== item.parent_id) {
+      if (nextParent) {
+        // Same rule as the Rust store and createTodo: the moved row takes slot
+        // 0 and existing siblings shift down one slot.
+        for (let index = 0; index < store.length; index++) {
+          const sibling = store[index];
+          if (sibling.parent_id === nextParent) {
+            store[index] = {
+              ...sibling,
+              sort_order: (sibling.sort_order ?? 0) + 1,
+            };
+          }
+        }
+        item.parent_id = nextParent;
+        item.sort_order = 0;
+      } else {
+        item.parent_id = null;
+        item.sort_order = null;
+      }
+    }
+    Object.assign(item, rest);
+    return item;
   }
   return invoke<TodoItem>("update_todo", { id, patch });
 }
