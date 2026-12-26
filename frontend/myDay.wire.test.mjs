@@ -46,23 +46,33 @@ describe("我的今天接线", () => {
     expect(css).toContain(".todo-my-day-actions {");
   });
 
-  it("我的今天通过上移/下移按钮手动排序，只改本地 selectedIds 顺序", () => {
+  it("我的今天通过行首拖动手柄手动排序，只改本地 selectedIds 顺序", () => {
     expect(workbench).toContain(
       "onReorder?: (id: string, targetIndex: number) => void;",
     );
-    expect(workbench).toContain("onReorder?.(item.id, index - 1)");
-    expect(workbench).toContain("onReorder?.(item.id, index + 1)");
-    expect(workbench).toContain("aria-label={`上移：${item.title}`}");
-    expect(workbench).toContain("aria-label={`下移：${item.title}`}");
-    expect(workbench).toContain("disabled={index === 0}");
-    expect(workbench).toContain("selectedItems.map((item, index) =>");
+    expect(workbench).toContain("GripVertical");
+    expect(workbench).toContain('className="todo-drag-handle"');
+    expect(workbench).toContain("aria-label={`拖动排序：${item.title}`}");
+    expect(workbench).toContain(
+      "onPointerDown={(e) => onDragHandlePointerDown(e, item)}",
+    );
+    expect(workbench).toContain("list.setPointerCapture(event.pointerId)");
+    expect(workbench).toContain("reorderByTargetIndex");
+    expect(workbench).toContain(
+      'list.querySelectorAll<HTMLElement>("li.todo-my-day-row[data-todo-id]")',
+    );
+    expect(workbench).toContain("onReorder?.(dragged, targetIndex)");
+    expect(workbench).toContain("onReorder?.(item.id, targetIndex)");
+    expect(workbench).not.toContain("上移");
+    expect(workbench).not.toContain("下移");
+    expect(workbench).not.toContain("在今天的清单中上移");
+    expect(workbench).not.toContain("在今天的清单中下移");
     expect(page).toContain(
       "reorderMyDaySelection(myDayView.state, targetIndex, id)",
     );
     expect(page).toMatch(
       /storeMyDay\(\s*reorderMyDaySelection\(myDayView\.state, targetIndex, id\),\s*\)/,
     );
-    expect(css).toContain(".todo-my-day-actions button:disabled {");
     expect(workbench).not.toContain("sort_order");
     expect(page).not.toContain("setTodoSortOrder");
   });
@@ -128,16 +138,39 @@ describe("我的今天接线", () => {
     );
   });
 
-  it("新功能不引入计时器、订阅或动画", () => {
+  it("拖动手柄不引入计时器、轮询或动画，指针监听随组件卸载清理", () => {
     expect(workbench).not.toContain("setInterval");
-    expect(workbench).not.toContain("addEventListener");
+    expect(workbench).not.toContain("setTimeout");
     expect(workbench).not.toContain("animate(");
-    expect(workbench).not.toContain("useEffect");
+    expect(workbench).toContain(
+      'window.addEventListener("pointermove", onMove, { passive: false })',
+    );
+    expect(workbench).toContain('window.addEventListener("pointerup", onUp)');
+    expect(workbench).toContain(
+      'window.addEventListener("pointercancel", onCancel)',
+    );
+    expect(workbench).toContain('window.addEventListener("blur", onBlur)');
+    expect(workbench).toContain(
+      'window.removeEventListener("pointermove", onMove)',
+    );
+    expect(workbench).toContain(
+      'window.removeEventListener("pointerup", onUp)',
+    );
+    expect(workbench).toContain(
+      'window.removeEventListener("pointercancel", onCancel)',
+    );
+    expect(workbench).toContain('window.removeEventListener("blur", onBlur)');
+    // Idle pointer movement returns before touching the list or state.
+    expect(workbench).toContain("dragPointerId.current !== event.pointerId");
+    expect(workbench).toContain(
+      "Math.abs(event.clientY - dragStartY.current) < 4",
+    );
     expect(page).not.toContain("animate(");
   });
 
-  it("我的今天每行单行显示：标题与日期同行，右侧按钮不换行，窄屏回退", () => {
+  it("我的今天每行单行显示：手柄与标题同行，右侧按钮不换行，窄屏回退", () => {
     expect(workbench).toContain('className="todo-body todo-my-day-body"');
+    expect(workbench).toContain('className="todo-drag-handle"');
     expect(workbench).toContain("todo-my-day-focus");
     expect(css).toMatch(
       /\.todo-my-day-row \.todo-my-day-body \{[^}]*flex-direction:\s*row/,
@@ -157,9 +190,12 @@ describe("我的今天接线", () => {
     expect(titleRule).toMatch(/overflow:\s*hidden/);
     expect(titleRule).toMatch(/text-overflow:\s*ellipsis/);
     expect(titleRule).toMatch(/white-space:\s*nowrap/);
-    // 窄屏浏览器预览允许操作按钮换到下一行，避免日期压到按钮下面。
+    // 窄屏浏览器预览允许操作按钮换到下一行，手柄与标题留在第一行。
     expect(css).toMatch(
       /@media \(max-width: 640px\) \{[\s\S]*?\.todo-row\.todo-my-day-row \{ flex-wrap: wrap; \}/,
+    );
+    expect(css).toMatch(
+      /@media \(max-width: 640px\) \{[\s\S]*?\.todo-my-day-row \.todo-my-day-body \{ flex: 1 1 0; \}/,
     );
     // 两列「我的今天」在 1280px 以下改为单列，避免标题被按钮挤成几个字。
     expect(css).toMatch(

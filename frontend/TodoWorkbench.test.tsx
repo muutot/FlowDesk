@@ -38,12 +38,14 @@ describe("工作台「我的今天」单行行", () => {
     due_time: "18:00:00",
   });
   const plain = item("plain", { title: "普通任务" });
+  const leftover = item("leftover", { title: "昨日任务" });
   const html = renderToStaticMarkup(
     <TodoWorkbench
-      items={[focus, plain]}
+      items={[focus, plain, leftover]}
       onOpen={() => {}}
       selectedIds={["focus", "plain"]}
       selectedItems={[focus, plain]}
+      leftoverItems={[leftover]}
       focusIds={["focus"]}
     />,
   );
@@ -53,10 +55,61 @@ describe("工作台「我的今天」单行行", () => {
     expect(html).toContain('class="todo-body todo-my-day-body"');
     expect(html).toContain("todo-my-day-focus");
     expect(html).toContain("todo-my-day-actions");
-    expect(html).toContain("上移");
-    expect(html).toContain("下移");
     expect(html).toContain("重点");
     expect(html).toContain("移出");
+    expect(html).not.toContain("上移");
+    expect(html).not.toContain("下移");
+  });
+
+  it("选中行在行首渲染拖动手柄，昨日待整理行没有手柄", () => {
+    expect(html.match(/class="todo-drag-handle"/g) ?? []).toHaveLength(2);
+    expect(html).toContain('aria-label="拖动排序：重点任务"');
+    expect(html).toContain('aria-label="拖动排序：普通任务"');
+    expect(html).not.toContain('aria-label="拖动排序：昨日任务"');
+    expect(html).toContain('data-todo-id="focus"');
+    expect(html).not.toContain('data-todo-id="leftover"');
+    const firstHandle = html.indexOf('class="todo-drag-handle"');
+    const firstBody = html.indexOf('class="todo-body todo-my-day-body"');
+    expect(firstHandle).toBeGreaterThanOrEqual(0);
+    expect(firstHandle).toBeLessThan(firstBody);
+    expect(html).toMatch(
+      /<button[^>]*class="todo-drag-handle"[^>]*draggable="false"[^>]*>/,
+    );
+  });
+
+  it("只有一个选中条目或忙碌时禁用手柄", () => {
+    const single = renderToStaticMarkup(
+      <TodoWorkbench
+        items={[plain]}
+        onOpen={() => {}}
+        selectedIds={["plain"]}
+        selectedItems={[plain]}
+      />,
+    );
+    const singleHandle = single.match(
+      /<button[^>]*class="todo-drag-handle"[^>]*>/,
+    )?.[0];
+    expect(singleHandle).toBeDefined();
+    expect(singleHandle).toContain("disabled");
+    const busyHtml = renderToStaticMarkup(
+      <TodoWorkbench
+        items={[focus, plain]}
+        onOpen={() => {}}
+        busy
+        selectedIds={["focus", "plain"]}
+        selectedItems={[focus, plain]}
+      />,
+    );
+    const busyHandle = busyHtml.match(
+      /<button[^>]*class="todo-drag-handle"[^>]*>/,
+    )?.[0];
+    expect(busyHandle).toBeDefined();
+    expect(busyHandle).toContain("disabled");
+    const enabledHandle = html.match(
+      /<button[^>]*class="todo-drag-handle"[^>]*>/,
+    )?.[0];
+    expect(enabledHandle).toBeDefined();
+    expect(enabledHandle).not.toContain("disabled");
   });
 
   it("打开按钮与重点按钮的无障碍名称包含今日重点状态", () => {
@@ -91,7 +144,7 @@ describe("工作台提示收进悬浮弹窗", () => {
     expect(html).toContain('class="panel-hint" aria-label="我的今天说明"');
     expect(html).toContain('class="panel-hint" aria-label="今天与逾期说明"');
     expect(html).toContain(
-      'data-tip="这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。用「上移/下移」调整执行顺序。"',
+      'data-tip="这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。拖动条目左侧的手柄调整执行顺序，也可聚焦手柄后按 ↑ / ↓。"',
     );
     expect(html).toContain(
       'data-tip="截止日期算到当天结束；填了截止时间的条目过了那一刻即算逾期。"',
@@ -107,6 +160,7 @@ describe("工作台提示收进悬浮弹窗", () => {
     expect(html).toContain('data-tip="最多选三项重点"');
     expect(html).toContain('data-tip="只移除当天选择，不改截止日期"');
     expect(html).toContain('data-tip="加入今天，不改截止日期"');
+    expect(html).toContain('data-tip="按住拖动排序，或聚焦后按 ↑ / ↓ 调整"');
     expect(html).not.toContain(" title=");
   });
 

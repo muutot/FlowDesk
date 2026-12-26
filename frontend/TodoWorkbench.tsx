@@ -1,4 +1,6 @@
-import { Star } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { PointerEvent as ReactPointerEvent } from "react";
+import { GripVertical, Star } from "lucide-react";
 import { myDayEstimatedMinutes } from "./myDay";
 import type { TodoChildStat, TodoItem } from "./types";
 import { Panel, Note } from "./components";
@@ -7,12 +9,13 @@ import {
   canJoinMyDay,
   dueState,
   formatDueLabel,
+  reorderByTargetIndex,
   todoStats,
   todayKeyOf,
 } from "./todos";
 
 const MY_DAY_HINT =
-  "这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。用「上移/下移」调整执行顺序。";
+  "这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。拖动条目左侧的手柄调整执行顺序，也可聚焦手柄后按 ↑ / ↓。";
 const DUE_HINT = "截止日期算到当天结束；填了截止时间的条目过了那一刻即算逾期。";
 
 type WorkbenchProps = {
@@ -82,6 +85,148 @@ export default function TodoWorkbench({
 
   const selectedMinutes = myDayEstimatedMinutes(selectedItems);
   const selectedLabel = `我的今天 ${selectedItems.length} 条，预估 ${selectedMinutes} 分钟`;
+  // The webview's window-drag layer listens on window-level pointer events, so
+  // My Today reordering uses the same stream as the detail panel's sub-item
+  // drag: capture on the persistent list node, preview with a small threshold,
+  // and commit one target index on release.
+  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const draggingId = useRef<string | null>(null);
+  const dragOrderRef = useRef<string[] | null>(null);
+  const dragPointerId = useRef<number | null>(null);
+  const dragStartY = useRef(0);
+  const dragActive = useRef(false);
+  const savedOrderRef = useRef<string[]>([]);
+  const listRef = useRef<HTMLUListElement | null>(null);
+
+  const finishDrag = () => {
+    const dragged = draggingId.current;
+    const next = dragOrderRef.current;
+    const list = listRef.current;
+    const pointerId = dragPointerId.current;
+    if (dragged === null && pointerId === null) return;
+    draggingId.current = null;
+    dragOrderRef.current = null;
+    dragPointerId.current = null;
+    dragActive.current = false;
+    setDropTargetId(null);
+    setDragOrder(null);
+    if (list && pointerId !== null) {
+      try {
+        if (list.hasPointerCapture(pointerId))
+          list.releasePointerCapture(pointerId);
+      } catch {
+        // Capture may already be released by the browser.
+      }
+    }
+    if (!dragged || !next || next.length !== savedOrderRef.current.length)
+      return;
+    const before = savedOrderRef.current;
+    if (next.every((id, index) => id === before[index])) return;
+    const targetIndex = next.indexOf(dragged);
+    if (targetIndex < 0) return;
+    onReorder?.(dragged, targetIndex);
+  };
+
+  const dragRowIndexAt = (clientY: number, rows: HTMLElement[]): number => {
+    for (let index = 0; index < rows.length; index++) {
+      const rect = rows[index].getBoundingClientRect();
+      if (clientY >= rect.top && clientY <= rect.bottom) return index;
+    }
+    return -1;
+  };
+
+  const onDragHandlePointerDown = (
+    event: ReactPointerEvent<HTMLButtonElement>,
+    item: TodoItem,
+  ) => {
+    if (
+      event.button !== 0 ||
+      busy ||
+      selectedItems.length < 2 ||
+      draggingId.current
+    )
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    const list = listRef.current;
+    if (!list) return;
+    list.setPointerCapture(event.pointerId);
+    dragPointerId.current = event.pointerId;
+    dragStartY.current = event.clientY;
+    dragActive.current = false;
+    draggingId.current = item.id;
+    savedOrderRef.current = selectedItems.map((entry) => entry.id);
+    dragOrderRef.current = null;
+    setDragOrder(null);
+    setDropTargetId(null);
+  };
+
+  // Window listeners see the whole gesture even if the preview reorders rows
+  // or the WebView retargets pointer events.
+  useEffect(() => {
+    const onMove = (event: PointerEvent) => {
+      const dragged = draggingId.current;
+      const list = listRef.current;
+      if (!dragged || !list || dragPointerId.current !== event.pointerId)
+        return;
+      if (
+        !dragActive.current &&
+        Math.abs(event.clientY - dragStartY.current) < 4
+      )
+        return;
+      dragActive.current = true;
+      const rows = Array.from(
+        list.querySelectorAll<HTMLElement>("li.todo-my-day-row[data-todo-id]"),
+      );
+      const targetIndex = dragRowIndexAt(event.clientY, rows);
+      if (targetIndex < 0) return;
+      const next = reorderByTargetIndex(
+        savedOrderRef.current,
+        dragged,
+        targetIndex,
+      );
+      setDropTargetId(rows[targetIndex].dataset.todoId ?? null);
+      if (next.some((id, index) => id !== dragOrderRef.current?.[index])) {
+        dragOrderRef.current = next;
+        setDragOrder(next);
+      }
+    };
+    const onUp = (event: PointerEvent) => {
+      if (dragPointerId.current !== event.pointerId) return;
+      event.preventDefault();
+      finishDrag();
+    };
+    // In WebView2 a native gesture can emit pointercancel before pointerup;
+    // treat it as a release, not an abort, so slight movement never drops a drag.
+    const onCancel = (event: PointerEvent) => {
+      if (dragPointerId.current !== event.pointerId) return;
+      finishDrag();
+    };
+    const onBlur = () => finishDrag();
+    window.addEventListener("pointermove", onMove, { passive: false });
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, [selectedItems, busy, onReorder]);
+
+  const dragRank = dragOrder
+    ? new Map(dragOrder.map((id, index) => [id, index]))
+    : null;
+  const orderedSelected = dragRank
+    ? [...selectedItems].sort(
+        (a, b) =>
+          (dragRank.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+          (dragRank.get(b.id) ?? Number.MAX_SAFE_INTEGER),
+      )
+    : selectedItems;
+
   const row = (
     { parent, children }: (typeof tree)[number],
     dueActions = false,
@@ -170,7 +315,36 @@ export default function TodoWorkbench({
     index = 0,
     total = 0,
   ) => (
-    <li key={item.id} className="todo-row todo-my-day-row">
+    <li
+      key={item.id}
+      data-todo-id={mode === "selected" ? item.id : undefined}
+      className={
+        "todo-row todo-my-day-row" +
+        (mode === "selected" && dropTargetId === item.id ? " drop-target" : "")
+      }
+    >
+      {mode === "selected" && (
+        <button
+          type="button"
+          className="todo-drag-handle"
+          aria-label={`拖动排序：${item.title}`}
+          data-tip="按住拖动排序，或聚焦后按 ↑ / ↓ 调整"
+          data-window-drag-block
+          draggable={false}
+          disabled={busy || total < 2}
+          onPointerDown={(e) => onDragHandlePointerDown(e, item)}
+          onKeyDown={(e) => {
+            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+            e.preventDefault();
+            if (busy || total < 2) return;
+            const targetIndex = index + (e.key === "ArrowUp" ? -1 : 1);
+            if (targetIndex < 0 || targetIndex >= total) return;
+            onReorder?.(item.id, targetIndex);
+          }}
+        >
+          <GripVertical size={13} aria-hidden="true" />
+        </button>
+      )}
       <button
         type="button"
         className="todo-body todo-my-day-body"
@@ -197,24 +371,6 @@ export default function TodoWorkbench({
       <span className="todo-my-day-actions">
         {mode === "selected" ? (
           <>
-            <button
-              type="button"
-              aria-label={`上移：${item.title}`}
-              data-tip="在今天的清单中上移"
-              disabled={index === 0}
-              onClick={() => onReorder?.(item.id, index - 1)}
-            >
-              上移
-            </button>
-            <button
-              type="button"
-              aria-label={`下移：${item.title}`}
-              data-tip="在今天的清单中下移"
-              disabled={index >= total - 1}
-              onClick={() => onReorder?.(item.id, index + 1)}
-            >
-              下移
-            </button>
             <button
               type="button"
               aria-pressed={focusIds.includes(item.id)}
@@ -303,9 +459,9 @@ export default function TodoWorkbench({
           {selectedItems.length === 0 ? (
             <p className="todo-hint">从清单或下方到期条目挑选今天要做的事。</p>
           ) : (
-            <ul className="todo-list">
-              {selectedItems.map((item, index) =>
-                choiceRow(item, "selected", index, selectedItems.length),
+            <ul className="todo-list" ref={listRef}>
+              {orderedSelected.map((item, index) =>
+                choiceRow(item, "selected", index, orderedSelected.length),
               )}
             </ul>
           )}
