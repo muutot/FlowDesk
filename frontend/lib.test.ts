@@ -17,6 +17,12 @@ import {
   presetRange,
   presetLabel,
   RANGE_PRESETS,
+  DEFAULT_RANGE_PRESET,
+  PANEL_DEFAULT_RANGE_PRESET,
+  DEFAULT_RANGE_STORAGE_KEY,
+  readDefaultRangePreset,
+  writeDefaultRangePreset,
+  resolveDefaultRangePreset,
   FG_PRESETS,
   fgPresetRange,
   fgPresetLabel,
@@ -207,5 +213,46 @@ describe("统计口径", () => {
     expect(presetRange("custom", today)).toBeNull();
     expect(presetLabel("week")).toBe("本周");
     expect(presetLabel("month")).toBe("本月");
+  });
+  it("默认统计时段只接受快捷预设，损坏或自定义值回退为空", () => {
+    const storage = (entries: Record<string, string>) => ({
+      getItem: (key: string) => entries[key] ?? null,
+    });
+    expect(DEFAULT_RANGE_STORAGE_KEY).toBe("flowdesk-default-range");
+    expect(readDefaultRangePreset(storage({}))).toBeNull();
+    for (const preset of RANGE_PRESETS) {
+      expect(
+        readDefaultRangePreset(
+          storage({ [DEFAULT_RANGE_STORAGE_KEY]: preset }),
+        ),
+      ).toBe(preset);
+    }
+    expect(
+      readDefaultRangePreset(
+        storage({ [DEFAULT_RANGE_STORAGE_KEY]: "custom" }),
+      ),
+    ).toBeNull();
+    expect(
+      readDefaultRangePreset(storage({ [DEFAULT_RANGE_STORAGE_KEY]: "bogus" })),
+    ).toBeNull();
+  });
+  it("启动默认时段：工作台回到近 7 天，悬浮总览始终默认今天", () => {
+    expect(DEFAULT_RANGE_PRESET).toBe("7d");
+    expect(PANEL_DEFAULT_RANGE_PRESET).toBe("day");
+    expect(resolveDefaultRangePreset(null, false)).toBe("7d");
+    expect(resolveDefaultRangePreset(null, true)).toBe("day");
+    expect(resolveDefaultRangePreset("month", false)).toBe("month");
+    // 默认统计时段只作用于工作台，悬浮总览保持自己的今天默认。
+    expect(resolveDefaultRangePreset("month", true)).toBe("day");
+  });
+  it("保存默认统计时段只写入合法预设", () => {
+    const saved = new Map<string, string>();
+    const storage = {
+      setItem: (key: string, value: string) => saved.set(key, value),
+    };
+    writeDefaultRangePreset(storage, "day");
+    expect(saved.get(DEFAULT_RANGE_STORAGE_KEY)).toBe("day");
+    writeDefaultRangePreset(storage, "custom");
+    expect(saved.get(DEFAULT_RANGE_STORAGE_KEY)).toBe("day");
   });
 });

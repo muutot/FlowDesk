@@ -66,6 +66,9 @@ import {
   presetLabel,
   presetRange,
   RANGE_PRESETS,
+  readDefaultRangePreset,
+  writeDefaultRangePreset,
+  resolveDefaultRangePreset,
   type RangePreset,
   FG_PRESETS,
   fgPresetLabel,
@@ -242,12 +245,15 @@ export default function App() {
     syncDemoUrl(demo);
   }, [demo]);
   const [page, setPage] = useState<Page>("overview");
+  const [defaultRange, setDefaultRange] = useState<RangePreset>(() =>
+    resolveDefaultRangePreset(readDefaultRangePreset(localStorage), panelMode),
+  );
   const [range, setRange] = useState<{
     start: string;
     end: string;
     preset: RangePreset;
   }>(() => {
-    const preset: RangePreset = panelMode ? "day" : "7d";
+    const preset: RangePreset = defaultRange;
     return { ...presetRange(preset, today)!, preset };
   });
   const [toast, setToast] = useState("");
@@ -803,6 +809,17 @@ export default function App() {
     const next = presetRange(preset, today);
     if (next) setRange({ ...next, preset });
   };
+  // Changing the default also applies to the current workbench range so the
+  // choice is visible immediately; custom ranges are never saved as default.
+  const applyDefaultRange = (preset: RangePreset) => {
+    setDefaultRange(preset);
+    selectRange(preset);
+    try {
+      writeDefaultRangePreset(localStorage, preset);
+    } catch {
+      // Storage can be unavailable or read-only; the range still applies.
+    }
+  };
   const openFloatingOverview = () => {
     if (service.desktop) {
       void invoke("open_overview_panel").catch((e) =>
@@ -1258,6 +1275,34 @@ export default function App() {
                           <Sun size={14} />
                           白灰
                         </button>
+                      </div>
+                    </div>
+                    <div className="setting-row">
+                      <div>
+                        <b>默认统计时段</b>
+                        <p id="default-range-hint">
+                          打开工作台时默认选中的统计时段，切换后立即生效并记住选择；悬浮总览仍默认显示今天，自定义区间不会保存为默认。
+                        </p>
+                      </div>
+                      <div
+                        className="theme-toggle"
+                        role="group"
+                        aria-label="默认统计时段"
+                        aria-describedby="default-range-hint"
+                      >
+                        {RANGE_PRESETS.map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            className={
+                              defaultRange === preset ? "selected" : ""
+                            }
+                            aria-pressed={defaultRange === preset}
+                            onClick={() => applyDefaultRange(preset)}
+                          >
+                            {presetLabel(preset)}
+                          </button>
+                        ))}
                       </div>
                     </div>
                     <div className="setting-row glass-setting">

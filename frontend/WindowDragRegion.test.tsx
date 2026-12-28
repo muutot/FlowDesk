@@ -43,6 +43,8 @@ describe("空白区域拖动布局", () => {
     expect(html).not.toContain("drag-handle");
     expect(html).toContain('aria-label="关闭悬浮总览"');
     expect(html).toContain('aria-pressed="true"');
+    // 加载占位时段跟随当前选中的快捷预设，而不是写死“最近 7 天”。
+    expect(html).toContain('<span class="floating-period">近 7 天</span>');
     expect(panelStyles).toContain(
       'grid-template-areas: "brand . tools" "range range period"',
     );

@@ -58,7 +58,7 @@ export default function FloatingOverview({
     ? `${report.start.slice(5).replace("-", ".")} — ${report.end
         .slice(5)
         .replace("-", ".")}`
-    : "最近 7 天";
+    : presetLabel(rangePreset);
   const stateLabel = demo
     ? "演示数据"
     : !status

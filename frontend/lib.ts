@@ -143,6 +143,44 @@ export const presetRange = (
       return null;
   }
 };
+/** 工作台未保存默认时段时的回退值（沿用原有默认）。 */
+export const DEFAULT_RANGE_PRESET: RangePreset = "7d";
+/** 悬浮总览未保存默认时段时的回退值（沿用原有默认）。 */
+export const PANEL_DEFAULT_RANGE_PRESET: RangePreset = "day";
+/** 默认统计时段的本地存储键。 */
+export const DEFAULT_RANGE_STORAGE_KEY = "flowdesk-default-range";
+
+/**
+ * 读取保存的默认统计时段。只接受快捷预设（不含 custom）；缺失、损坏或未知
+ * 值返回 null。
+ */
+export const readDefaultRangePreset = (
+  storage: Pick<Storage, "getItem">,
+): RangePreset | null => {
+  const raw = storage.getItem(DEFAULT_RANGE_STORAGE_KEY);
+  return raw && (RANGE_PRESETS as readonly string[]).includes(raw)
+    ? (raw as RangePreset)
+    : null;
+};
+
+/** 保存默认统计时段；只接受快捷预设，自定义区间不会成为默认。 */
+export const writeDefaultRangePreset = (
+  storage: Pick<Storage, "setItem">,
+  preset: RangePreset,
+) => {
+  if ((RANGE_PRESETS as readonly string[]).includes(preset))
+    storage.setItem(DEFAULT_RANGE_STORAGE_KEY, preset);
+};
+
+/**
+ * 启动时的默认统计时段：悬浮总览保持默认今天，不读取保存值；工作台使用
+ * 已保存的快捷预设，未设置时回退近 7 天。
+ */
+export const resolveDefaultRangePreset = (
+  saved: RangePreset | null,
+  panelMode: boolean,
+): RangePreset =>
+  panelMode ? PANEL_DEFAULT_RANGE_PRESET : (saved ?? DEFAULT_RANGE_PRESET);
 export const duration = (s: number) =>
   s >= 3600
     ? (s / 3600).toFixed(1) + " 小时"
