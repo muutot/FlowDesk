@@ -15,11 +15,20 @@ const readme = read("../README.md");
 describe("修改父项：纯函数与 IPC 补丁", () => {
   it("前端镜像后端的父项校验规则", () => {
     expect(todos).toContain("export const TODO_MAX_CHILDREN = 100;");
+    expect(todos).toContain("export const TODO_MAX_ITEMS = 500;");
+    expect(todos).toContain(
+      'export const TODO_CYCLE_ERROR = "待办文件存在循环引用";',
+    );
+    expect(todos).toContain(
+      'export const TODO_FULL_ERROR = "待办数量已达上限 500 条";',
+    );
     expect(todos).toContain("export function todoSubtreeHeight(");
     expect(todos).toContain("export function isTodoDescendant(");
     expect(todos).toContain("export function reparentTodoError(");
     expect(todos).toContain("export function todoParentTree(");
     expect(todos).toContain("export function todoParentOptions(");
+    expect(todos).toContain("export function todoParentCounts(");
+    expect(todos).toContain("export function todoParentTopBlockedReason(");
     expect(todos).toContain("export function filterTodoParentTree(");
     expect(todos).toContain("export function todoParentAncestorIds(");
     expect(todos).toContain("export function flattenTodoParentRows(");
@@ -44,12 +53,15 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
   });
 
   it("详情页提供可搜索的层级父项选择器，完成/归档条目只读", () => {
+    expect(detail).toContain("todoParentTree(");
     expect(detail).toContain(
-      "todoParentTree(items, item.id, draft.repeat_rule || null)",
+      "draft.repeat_rule || null,\n        parentCounts,",
     );
+    expect(detail).toContain("todoParentTopBlockedReason(item, parentCounts)");
     expect(detail).toContain("<TodoParentPicker");
     expect(detail).toContain('ariaLabel="父项"');
     expect(detail).toContain('searchPlaceholder="搜索父项标题"');
+    expect(detail).toContain("topDisabledReason={topDisabledReason}");
     expect(detail).toContain("const selectedParentTitle = draft.parent_id");
     expect(detail).toContain("fallbackTitle={selectedParentTitle}");
     expect(detail).toContain("setDraft({ ...draft, parent_id: next })");
@@ -80,6 +92,7 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
       "aria-expanded={hasChildren ? expanded : undefined}",
     );
     expect(picker).toContain('aria-haspopup="tree"');
+    expect(picker).toContain("selectable: !topDisabledReason");
     expect(picker).toContain("nextTodoParentFocusIndex");
     expect(picker).toContain("event.nativeEvent.isComposing");
     expect(picker).toContain("createPortal(menu, document.body)");
@@ -87,6 +100,9 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
 
   it("清单页按拖动落点提交 parent_id 并支持设为顶层", () => {
     expect(page).toContain("resolveTodoParentDrop,");
+    expect(page).toContain("todoParentCounts,");
+    expect(page).toContain("todoParentCounts(summary)");
+    expect(page).toContain("parentCounts={parentCounts}");
     expect(page).toContain("const onDragHandlePointerDown = (");
     expect(page).toContain(
       "document.elementFromPoint(event.clientX, event.clientY)",
@@ -120,6 +136,7 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
     expect(styles).toContain(".todo-parent-row {");
     expect(styles).toContain(".app-sort-menu button.todo-parent-toggle {");
     expect(styles).toContain(".app-sort-menu button.todo-parent-option {");
+    expect(styles).toContain(".app-sort-menu button.unavailable {");
     expect(styles).toContain(
       ".app-sort-trigger:active:not(:disabled) { transform: none; }",
     );

@@ -14,6 +14,7 @@ import TodoParentPicker, {
   type TodoParentMenuRow,
 } from "./TodoParentPicker";
 import {
+  TODO_FULL_ERROR,
   TODO_MAX_CHILDREN,
   TODO_TOO_MANY_CHILDREN_ERROR,
   todoParentTree,
@@ -351,7 +352,12 @@ describe("父项层级选择器", () => {
       searchOverrides: new Map(),
     });
     expect(rows).toEqual([
-      { kind: "top", label: "无（顶层）", matched: true },
+      {
+        kind: "top",
+        label: "无（顶层）",
+        matched: true,
+        selectable: true,
+      },
       {
         kind: "fallback",
         id: "ghost",
@@ -359,6 +365,40 @@ describe("父项层级选择器", () => {
         matched: true,
       },
     ]);
+  });
+
+  it("顶层达到上限时无（顶层）行不可选且回车跳过", () => {
+    const rows = buildTodoParentMenuRows({
+      nodes: tree,
+      value: "reading",
+      query: "顶层",
+      expandedIds: new Set(),
+      searchOverrides: new Map(),
+      topDisabledReason: TODO_FULL_ERROR,
+    });
+    expect(rows[0]).toEqual({
+      kind: "top",
+      label: "无（顶层）",
+      matched: true,
+      selectable: false,
+      reason: TODO_FULL_ERROR,
+    });
+    expect(firstTodoParentMatch(rows, "顶层")).toBeUndefined();
+    const html = renderToStaticMarkup(
+      createElement(TodoParentList, {
+        ariaLabel: "父项",
+        rows,
+        value: "reading",
+        onChoose: () => {},
+        onToggle: () => {},
+      }),
+    );
+    expect(html).toContain('aria-disabled="true"');
+    expect(html).toContain("unavailable");
+    expect(html).toContain(
+      `aria-label="无（顶层），不可选：${TODO_FULL_ERROR}"`,
+    );
+    expect(html).toContain(`data-tip="${TODO_FULL_ERROR}"`);
   });
 
   it("列表默认折叠渲染，仅顶层行带展开按钮", () => {

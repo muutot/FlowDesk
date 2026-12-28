@@ -25,7 +25,13 @@ const TODO_PARENT_MAX_HEIGHT = 320;
 const TODO_PARENT_INDENT = 14;
 
 export type TodoParentMenuRow =
-  | { kind: "top"; label: string; matched: boolean }
+  | {
+      kind: "top";
+      label: string;
+      matched: boolean;
+      selectable: boolean;
+      reason?: string;
+    }
   | { kind: "fallback"; id: string; label: string; matched: boolean }
   | {
       kind: "node";
@@ -52,6 +58,7 @@ export function buildTodoParentMenuRows({
   query,
   expandedIds,
   searchOverrides,
+  topDisabledReason,
 }: {
   nodes: TodoParentNode[];
   value: string;
@@ -59,12 +66,20 @@ export function buildTodoParentMenuRows({
   query: string;
   expandedIds: ReadonlySet<string>;
   searchOverrides: ReadonlyMap<string, boolean>;
+  /** Why the top-level row cannot take this todo, when the cap is reached. */
+  topDisabledReason?: string | null;
 }): TodoParentMenuRow[] {
   const needle = query.trim().toLowerCase();
   const searching = needle.length > 0;
   const rows: TodoParentMenuRow[] = [];
   if (matchesParentQuery("", TODO_PARENT_TOP_LABEL, needle)) {
-    rows.push({ kind: "top", label: TODO_PARENT_TOP_LABEL, matched: true });
+    rows.push({
+      kind: "top",
+      label: TODO_PARENT_TOP_LABEL,
+      matched: true,
+      selectable: !topDisabledReason,
+      ...(topDisabledReason ? { reason: topDisabledReason } : {}),
+    });
   }
   if (value && !findTodoParentNode(nodes, value)) {
     const label = `当前选择：${fallbackTitle ?? "未知父项"}`;
@@ -112,7 +127,11 @@ export function todoParentRowValue(row: TodoParentMenuRow): string {
 }
 
 const rowSelectable = (row: TodoParentMenuRow): boolean =>
-  row.kind === "node" ? row.node.selectable : true;
+  row.kind === "node"
+    ? row.node.selectable
+    : row.kind === "top"
+      ? row.selectable
+      : true;
 
 /** First genuine search match that can actually be chosen (Enter key).
  *  A blank query chooses nothing: the top row is not a search result. */
@@ -219,6 +238,9 @@ export function TodoParentList({
           if (row.kind === "top" || row.kind === "fallback") {
             const optionValue = row.kind === "top" ? "" : row.id;
             const selected = optionValue === value;
+            const choosable = row.kind === "top" ? row.selectable : true;
+            const reason = row.kind === "top" ? row.reason : undefined;
+            const unselectable = !choosable;
             return (
               <li
                 key={row.kind === "top" ? "top" : `fallback:${row.id}`}
@@ -229,8 +251,20 @@ export function TodoParentList({
                   role="treeitem"
                   aria-level={1}
                   aria-selected={selected}
-                  className={selected ? "selected" : ""}
-                  onClick={() => onChoose(optionValue)}
+                  aria-label={
+                    unselectable
+                      ? `${row.label}，不可选：${reason ?? "条件不满足"}`
+                      : undefined
+                  }
+                  aria-disabled={unselectable ? true : undefined}
+                  data-tip={reason}
+                  className={
+                    (selected ? "selected" : "") +
+                    (unselectable ? (selected ? " " : "") + "unavailable" : "")
+                  }
+                  onClick={() => {
+                    if (choosable) onChoose(optionValue);
+                  }}
                 >
                   {row.label}
                 </button>
@@ -319,6 +353,7 @@ export default function TodoParentPicker({
   ariaLabel,
   fallbackTitle,
   searchPlaceholder,
+  topDisabledReason,
 }: {
   value: string;
   nodes: TodoParentNode[];
@@ -326,6 +361,7 @@ export default function TodoParentPicker({
   ariaLabel: string;
   fallbackTitle?: string;
   searchPlaceholder?: string;
+  topDisabledReason?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -354,6 +390,7 @@ export default function TodoParentPicker({
         query,
         expandedIds: expansion.expandedIds,
         searchOverrides: expansion.searchOverrides,
+        topDisabledReason,
       }),
     [
       nodes,
@@ -362,6 +399,7 @@ export default function TodoParentPicker({
       query,
       expansion.expandedIds,
       expansion.searchOverrides,
+      topDisabledReason,
     ],
   );
 

@@ -1894,9 +1894,9 @@ body::after { opacity: var(--glass-noise); }
 .app-sort-menu button.todo-parent-option { flex: 1 1 auto; width: auto; min-width: 0; gap: 6px; }
 .todo-parent-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .todo-parent-reason { flex: 0 0 auto; color: var(--faint); font-size: var(--font-caption); opacity: .8; }
-.app-sort-menu button.todo-parent-option.unavailable { opacity: .5; cursor: not-allowed; }
-.app-sort-menu button.todo-parent-option.unavailable:hover { color: var(--muted); background: transparent; }
-:root[data-theme="light"] .app-sort-menu button.todo-parent-option.unavailable:hover { background: transparent; }
+.app-sort-menu button.unavailable { opacity: .5; cursor: not-allowed; }
+.app-sort-menu button.unavailable:hover { color: var(--muted); background: transparent; }
+:root[data-theme="light"] .app-sort-menu button.unavailable:hover { background: transparent; }
 .app-ranking { gap: 3px; }
 .app-ranking-row { min-height: 34px; padding: 3px 8px; gap: 8px; }
 .app-rank-stat { gap: 1px; }

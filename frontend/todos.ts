@@ -1,4 +1,9 @@
-import type { TodoItem, TodoPatch } from "./types";
+import type {
+  TodoChildStat,
+  TodoItem,
+  TodoPatch,
+  TodoSummary,
+} from "./types";
 
 export const TODO_TITLE_MAX = 200;
 export const TODO_NOTES_MAX = 2000;
@@ -9,11 +14,48 @@ export const TODO_PROGRESS_MAX = 500;
 export const TODO_MAX_DEPTH = 5;
 /** Mirrors the Rust store: at most this many direct children per parent. */
 export const TODO_MAX_CHILDREN = 100;
+/** Mirrors the Rust store: at most this many top-level rows. */
+export const TODO_MAX_ITEMS = 500;
 export const TODO_DEPTH_ERROR = "待办层级最多 5 层（含顶层）";
 export const TODO_PARENT_LOOP_ERROR = "不能把待办移到它自己或它的子项下";
 export const TODO_PARENT_MISSING_ERROR = "父待办不存在";
 export const TODO_TOO_MANY_CHILDREN_ERROR = "同一父待办下最多 100 个子项";
 export const TODO_REPEAT_CHILD_ERROR = "子项不支持独立重复规则";
+export const TODO_CYCLE_ERROR = "待办文件存在循环引用";
+export const TODO_FULL_ERROR = "待办数量已达上限 500 条";
+
+/** Store-wide counts the partial detail row list cannot see. */
+export type TodoParentCounts = {
+  /** Direct children per parent, including completed and archived rows. */
+  childTotals?: Record<string, Pick<TodoChildStat, "total">> | null;
+  /** Top-level rows across all states, when known from the summary. */
+  topLevelCount?: number | null;
+};
+
+/** Derive the parent picker's store-wide counts from the todo summary. */
+export function todoParentCounts(
+  summary: TodoSummary | null | undefined,
+): TodoParentCounts | null {
+  if (!summary) return null;
+  let childRows = 0;
+  for (const stat of Object.values(summary.children)) childRows += stat.total;
+  const total = summary.active + summary.completed + summary.archived;
+  return {
+    childTotals: summary.children,
+    topLevelCount: Math.max(0, total - childRows),
+  };
+}
+
+/** Why the top-level option cannot take this todo, or null when it can. */
+export function todoParentTopBlockedReason(
+  item: TodoItem | null | undefined,
+  counts?: TodoParentCounts | null,
+): string | null {
+  if (!item || item.parent_id == null) return null;
+  const top = counts?.topLevelCount;
+  if (top == null) return null;
+  return top >= TODO_MAX_ITEMS ? TODO_FULL_ERROR : null;
+}
 
 /** Markdown export: one item per line, completion time as the only property.
  *  Todos use `-`, progress uses a timestamp-first `-` line at a deeper level;
@@ -523,10 +565,16 @@ export function reparentTodoError(
   itemId: string,
   parentId: string | null,
   repeatRule?: string | null,
+  counts?: TodoParentCounts | null,
 ): string | null {
   const item = items.find((entry) => entry.id === itemId);
   if (!item) return "待办不存在";
-  if (parentId === null || parentId === item.parent_id) return null;
+  const currentParent = item.parent_id ?? null;
+  if (parentId === null) {
+    if (currentParent === null) return null;
+    return todoParentTopBlockedReason(item, counts);
+  }
+  if (parentId === currentParent) return null;
   if (parentId === itemId) return TODO_PARENT_LOOP_ERROR;
   if (!items.some((entry) => entry.id === parentId))
     return TODO_PARENT_MISSING_ERROR;
@@ -534,14 +582,35 @@ export function reparentTodoError(
     repeatRule === undefined ? item.repeat_rule : repeatRule;
   if (effectiveRepeat) return TODO_REPEAT_CHILD_ERROR;
   if (isTodoDescendant(items, itemId, parentId)) return TODO_PARENT_LOOP_ERROR;
+  const byId = new Map(items.map((entry) => [entry.id, entry]));
+  if (todoHasParentCycle(byId, parentId)) return TODO_CYCLE_ERROR;
   const parentDepth = todoDepthOf(items, parentId) ?? 1;
   if (parentDepth + todoSubtreeHeight(items, itemId) > TODO_MAX_DEPTH)
     return TODO_DEPTH_ERROR;
   const siblings = items.filter(
     (entry) => entry.parent_id === parentId && entry.id !== itemId,
   ).length;
-  if (siblings >= TODO_MAX_CHILDREN) return TODO_TOO_MANY_CHILDREN_ERROR;
+  const totalChildren = Math.max(
+    siblings,
+    counts?.childTotals?.[parentId]?.total ?? 0,
+  );
+  if (totalChildren >= TODO_MAX_CHILDREN) return TODO_TOO_MANY_CHILDREN_ERROR;
   return null;
+}
+
+/** Whether following raw parent links from `id` reaches a repeated id. */
+function todoHasParentCycle(
+  byId: ReadonlyMap<string, TodoItem>,
+  id: string,
+): boolean {
+  const seen = new Set<string>();
+  let current: string | null | undefined = id;
+  while (current && byId.has(current)) {
+    if (seen.has(current)) return true;
+    seen.add(current);
+    current = byId.get(current)?.parent_id;
+  }
+  return false;
 }
 
 export type TodoParentOption = {
@@ -578,6 +647,7 @@ export function todoParentTree(
   items: TodoItem[],
   itemId: string,
   repeatRule?: string | null,
+  counts?: TodoParentCounts | null,
 ): TodoParentNode[] {
   const item = items.find((entry) => entry.id === itemId);
   if (!item || item.done || item.archived) return [];
@@ -631,6 +701,33 @@ export function todoParentTree(
   // Resolve depths in the same pre-order the old flat walk used. For
   // hand-edited parent loops, depthOf memoizes along the walk order, so this
   // keeps the tree and flat options consistent with the previous behavior.
+  const cycleMemo = new Map<string, boolean>();
+  const hasRawCycle = (id: string): boolean => {
+    const cached = cycleMemo.get(id);
+    if (cached !== undefined) return cached;
+    const chain: string[] = [];
+    const positions = new Set<string>();
+    let current: string | null | undefined = id;
+    let cyclic = false;
+    while (current) {
+      const known = cycleMemo.get(current);
+      if (known !== undefined) {
+        cyclic = known;
+        break;
+      }
+      if (positions.has(current)) {
+        cyclic = true;
+        break;
+      }
+      const entry = byId.get(current);
+      if (!entry) break;
+      positions.add(current);
+      chain.push(current);
+      current = entry.parent_id;
+    }
+    for (const node of chain) cycleMemo.set(node, cyclic);
+    return cyclic;
+  };
   const depthByNode = new Map<string, number>();
   const depthStack: TodoNode[] = [];
   for (let i = forest.length - 1; i >= 0; i--) depthStack.push(forest[i]);
@@ -643,21 +740,41 @@ export function todoParentTree(
   const roots: TodoParentNode[] = [];
   type Frame = {
     node: TodoNode;
-    path: string[];
+    parent: Frame | null;
     children: TodoParentNode[];
     next: number;
   };
   for (const root of forest) {
-    if (blocked.has(root.item.id)) continue;
-    const frames: Frame[] = [{ node: root, path: [], children: [], next: 0 }];
+    const rootId = root.item.id;
+    if (blocked.has(rootId)) continue;
+    const rootDepth = depthByNode.get(rootId) ?? depthOf(rootId);
+    if (
+      !hasRawCycle(rootId) &&
+      rootDepth + itemHeight > TODO_MAX_DEPTH
+    ) {
+      continue;
+    }
+    const frames: Frame[] = [
+      { node: root, parent: null, children: [], next: 0 },
+    ];
     while (frames.length > 0) {
       const frame = frames[frames.length - 1];
       if (frame.next < frame.node.children.length) {
         const child = frame.node.children[frame.next++];
-        if (!blocked.has(child.item.id)) {
+        const childId = child.item.id;
+        if (!blocked.has(childId)) {
+          const childDepth = depthByNode.get(childId) ?? depthOf(childId);
+          // In an acyclic tree raw depth only grows downwards, so a branch
+          // that already exceeds the limit can never yield a candidate.
+          if (
+            !hasRawCycle(childId) &&
+            childDepth + itemHeight > TODO_MAX_DEPTH
+          ) {
+            continue;
+          }
           frames.push({
             node: child,
-            path: [...frame.path, frame.node.item.title],
+            parent: frame,
             children: [],
             next: 0,
           });
@@ -667,25 +784,37 @@ export function todoParentTree(
       frames.pop();
       const id = frame.node.item.id;
       const parentDepth = depthByNode.get(id) ?? depthOf(id);
+      const loadedChildren = childCount.get(id) ?? 0;
+      const totalChildren = Math.max(
+        loadedChildren,
+        counts?.childTotals?.[id]?.total ?? 0,
+      );
       const otherChildren =
-        (childCount.get(id) ?? 0) - (currentParentId === id ? 1 : 0);
+        totalChildren - (currentParentId === id ? 1 : 0);
       const fitsChildren =
         currentParentId === id || otherChildren < TODO_MAX_CHILDREN;
-      const fitsDepth = parentDepth + itemHeight <= TODO_MAX_DEPTH;
+      const cyclic = hasRawCycle(id);
+      const fitsDepth = !cyclic && parentDepth + itemHeight <= TODO_MAX_DEPTH;
       const selectable = fitsChildren && fitsDepth;
       if (!selectable && frame.children.length === 0) continue;
+      const path: string[] = [];
+      for (let cursor: Frame | null = frame; cursor; cursor = cursor.parent)
+        path.push(cursor.node.item.title);
+      path.reverse();
       const result: TodoParentNode = {
         id,
         title: frame.node.item.title,
         depth: frame.node.depth,
-        path: [...frame.path, frame.node.item.title],
+        path,
         selectable,
         ...(selectable
           ? {}
           : {
-              reason: !fitsDepth
-                ? TODO_DEPTH_ERROR
-                : TODO_TOO_MANY_CHILDREN_ERROR,
+              reason: cyclic
+                ? TODO_CYCLE_ERROR
+                : !fitsDepth
+                  ? TODO_DEPTH_ERROR
+                  : TODO_TOO_MANY_CHILDREN_ERROR,
             }),
         children: frame.children,
       };
@@ -830,16 +959,19 @@ export function resolveTodoParentDrop(
   items: TodoItem[],
   draggedId: string,
   targetId: string | null,
+  counts?: TodoParentCounts | null,
 ): TodoParentDrop | null {
   const item = items.find((entry) => entry.id === draggedId);
   if (!item) return null;
   if (targetId === null) {
-    return item.parent_id === null
-      ? null
-      : { itemId: draggedId, parentId: null };
+    if (item.parent_id == null) return null;
+    return todoParentTopBlockedReason(item, counts) === null
+      ? { itemId: draggedId, parentId: null }
+      : null;
   }
   if (item.parent_id === targetId) return null;
-  if (reparentTodoError(items, draggedId, targetId) !== null) return null;
+  if (reparentTodoError(items, draggedId, targetId, undefined, counts) !== null)
+    return null;
   return { itemId: draggedId, parentId: targetId };
 }
 

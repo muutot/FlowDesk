@@ -341,8 +341,8 @@ describe("待办详情修改父项", () => {
 
   it("未完成条目显示可搜索的父项选择器与层级提示", () => {
     const html = renderDetailTab(second, items, root);
-    expect(html).toContain('aria-label="父项"');
-    expect(html).toContain('aria-haspopup="listbox"');
+    expect(html).toContain('aria-label="父项：根任务"');
+    expect(html).toContain('aria-haspopup="tree"');
     expect(html).toContain("根任务");
     expect(html).toContain("可选未完成且移动后不超过 5 层的待办");
     expect(html).not.toContain("已完成或已归档的待办不能修改父项");
@@ -350,7 +350,7 @@ describe("待办详情修改父项", () => {
 
   it("顶层条目的父项选择器显示无（顶层）", () => {
     const html = renderDetailTab(root, items);
-    expect(html).toContain('aria-label="父项"');
+    expect(html).toContain('aria-label="父项：无（顶层）"');
     expect(html).toContain("无（顶层）");
   });
 

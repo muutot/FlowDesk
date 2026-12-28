@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  TODO_CYCLE_ERROR,
   TODO_DEPTH_ERROR,
+  TODO_FULL_ERROR,
   TODO_MAX_CHILDREN,
   TODO_MAX_DEPTH,
+  TODO_MAX_ITEMS,
   TODO_PARENT_LOOP_ERROR,
   TODO_PARENT_MISSING_ERROR,
   TODO_REPEAT_CHILD_ERROR,
@@ -33,7 +36,9 @@ import {
   reparentTodoError,
   resolveTodoParentDrop,
   todoParentAncestorIds,
+  todoParentCounts,
   todoParentOptions,
+  todoParentTopBlockedReason,
   todoParentTree,
   todoSubtreeHeight,
   parseChildView,
@@ -1190,5 +1195,117 @@ describe("按周导出清单", () => {
     expect(lines).toContain("    - 进行子项");
     expect(lines).toContain("    (12-09 09:05) 主项今日进展");
     expect(text).not.toContain("上周进展");
+  });
+});
+
+describe("父项数量上限与循环校验", () => {
+  const summary = {
+    active: 3,
+    completed: 99,
+    archived: 0,
+    done_today: 0,
+    children: { p: { total: 100, done: 99 } },
+  };
+
+  it("摘要计数覆盖已完成子项与顶层数量", () => {
+    expect(todoParentCounts(null)).toBeNull();
+    const counts = todoParentCounts(summary);
+    expect(counts?.childTotals?.p?.total).toBe(100);
+    expect(counts?.topLevelCount).toBe(2);
+    expect(todoParentCounts({ ...summary, active: 501 })?.topLevelCount).toBe(
+      500,
+    );
+  });
+
+  it("已完成子项也计入满员父项", () => {
+    const p = item({ id: "p", title: "满员父项" });
+    const k = item({ id: "k", parent_id: "p", sort_order: 0 });
+    const x = item({ id: "x", title: "额外" });
+    const partial = [p, k, x];
+    const counts = todoParentCounts(summary);
+    const tree = todoParentTree(partial, "x", undefined, counts);
+    expect(tree).toHaveLength(1);
+    expect(tree[0].id).toBe("p");
+    expect(tree[0].selectable).toBe(false);
+    expect(tree[0].reason).toBe(TODO_TOO_MANY_CHILDREN_ERROR);
+    expect(reparentTodoError(partial, "x", "p", undefined, counts)).toBe(
+      TODO_TOO_MANY_CHILDREN_ERROR,
+    );
+    // Staying under the same full parent is still a no-op.
+    expect(todoParentTree(partial, "k", undefined, counts)[0].selectable).toBe(
+      true,
+    );
+    expect(reparentTodoError(partial, "k", "p", undefined, counts)).toBeNull();
+    expect(resolveTodoParentDrop(partial, "x", "p", counts)).toBeNull();
+    expect(resolveTodoParentDrop(partial, "x", "p")).toEqual({
+      itemId: "x",
+      parentId: "p",
+    });
+  });
+
+  it("顶层达到 500 条时拒绝移到顶层但顶层条目本身不受影响", () => {
+    const tops = Array.from({ length: TODO_MAX_ITEMS }, (_, index) =>
+      item({ id: `t${index}` }),
+    );
+    const child = item({ id: "child", parent_id: "t0" });
+    const items = [...tops, child];
+    const counts = {
+      childTotals: { t0: { total: 1 } },
+      topLevelCount: TODO_MAX_ITEMS,
+    };
+    expect(todoParentTopBlockedReason(child, counts)).toBe(TODO_FULL_ERROR);
+    expect(reparentTodoError(items, "child", null, undefined, counts)).toBe(
+      TODO_FULL_ERROR,
+    );
+    expect(resolveTodoParentDrop(items, "child", null, counts)).toBeNull();
+    expect(todoParentTopBlockedReason(tops[0], counts)).toBeNull();
+    expect(reparentTodoError(items, "t0", null, undefined, counts)).toBeNull();
+    const room = { ...counts, topLevelCount: TODO_MAX_ITEMS - 1 };
+    expect(todoParentTopBlockedReason(child, room)).toBeNull();
+    expect(reparentTodoError(items, "child", null, undefined, room)).toBeNull();
+    expect(resolveTodoParentDrop(items, "child", null, room)).toEqual({
+      itemId: "child",
+      parentId: null,
+    });
+  });
+
+  it("父项链接成环时与后端一样拒绝作为父项", () => {
+    const names = ["a", "b", "c", "d", "e"];
+    const cyclic = names.map((id, index) =>
+      item({ id, parent_id: names[(index + 1) % names.length], title: id }),
+    );
+    const x = item({ id: "x", title: "额外" });
+    const items = [...cyclic, x];
+    // Every loop member (and anything under it) would fail Rust's item_depth
+    // cycle check, so none is offered; no selectable rows remain to expand.
+    expect(todoParentTree(items, "x")).toEqual([]);
+    expect(todoParentOptions(items, "x")).toEqual([]);
+    for (const target of names) {
+      expect(reparentTodoError(items, "x", target)).toBe(TODO_CYCLE_ERROR);
+    }
+  });
+
+  it("很深的父项链只保留可容纳的层级", () => {
+    const chain = Array.from({ length: 2000 }, (_, index) =>
+      item({
+        id: `c${index}`,
+        title: `层 ${index}`,
+        parent_id: index === 0 ? null : `c${index - 1}`,
+      }),
+    );
+    const tree = todoParentTree(chain, "c1999");
+    let node = tree[0];
+    const ids: string[] = [];
+    while (node) {
+      ids.push(node.id);
+      node = node.children[0];
+    }
+    expect(ids).toEqual(["c0", "c1", "c2", "c3"]);
+    expect(findTodoParentNode(tree, "c3")?.path).toEqual([
+      "层 0",
+      "层 1",
+      "层 2",
+      "层 3",
+    ]);
   });
 });

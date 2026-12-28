@@ -104,6 +104,7 @@ import {
   isImportantTodo,
   canJoinMyDay,
   resolveTodoParentDrop,
+  todoParentCounts,
   TODO_CHILD_PREVIEW_LIMITS,
   TODO_CHILD_VIEW_KEY,
   todoStats,
@@ -319,6 +320,9 @@ export default function TodoPage({
   // unmount the panel and drop its tab and unsaved drafts mid-refresh.
   const [detailSnapshot, setDetailSnapshot] = useState<TodoItem | null>(null);
   const [summary, setSummary] = useState<TodoSummary | null>(null);
+  // The active list plus the opened family omit finished rows of other
+  // parents, so parent limits read all-state counts from the summary.
+  const parentCounts = useMemo(() => todoParentCounts(summary), [summary]);
   const [meetings, setMeetings] = useState<MeetingItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [draft, setDraft] = useState("");
@@ -769,11 +773,12 @@ export default function TodoPage({
         itemsRef.current,
         drag.id,
         ui.root ? null : ui.targetId,
+        parentCounts,
       );
       if (!drop) return;
       void moveTodoToParent(drop.itemId, drop.parentId);
     },
-    [moveTodoToParent, setTodoDragUiIfChanged],
+    [moveTodoToParent, parentCounts, setTodoDragUiIfChanged],
   );
 
   // Window listeners see the whole gesture even when pointer capture retargets
@@ -810,6 +815,7 @@ export default function TodoPage({
         itemsRef.current,
         drag.id,
         root ? null : targetId,
+        parentCounts,
       );
       setTodoDragUiIfChanged({
         draggedId: drag.id,
@@ -842,7 +848,7 @@ export default function TodoPage({
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("blur", onBlur);
     };
-  }, [finishTodoDrag, setTodoDragUiIfChanged]);
+  }, [finishTodoDrag, parentCounts, setTodoDragUiIfChanged]);
 
   const quickAdd = useMemo(
     () =>
@@ -2445,6 +2451,7 @@ export default function TodoPage({
                 items={detailItems}
                 meetings={meetings}
                 childStats={summary?.children[detail.id] ?? null}
+                parentCounts={parentCounts}
                 childrenLoading={detailFamilyLoading}
                 initialTab={detailTab}
                 onDelete={deleteItem}

@@ -47,10 +47,12 @@ import {
   leadDraftFor,
   leadToSeconds,
   reparentTodoError,
+  todoParentTopBlockedReason,
   todoParentTree,
   type LeadUnit,
   type TodoDetailDraft,
   type TodoNode,
+  type TodoParentCounts,
   todayKeyOf,
   todoSubtree,
   reorderByTargetIndex,
@@ -85,6 +87,7 @@ export default function TodoDetail({
   children,
   childStats = null,
   childrenLoading = false,
+  parentCounts = null,
   onClose,
   onChanged,
   onOpenMeeting,
@@ -111,6 +114,8 @@ export default function TodoDetail({
   childStats?: TodoChildStat | null;
   /** True while the detail's completed/archived children are being fetched. */
   childrenLoading?: boolean;
+  /** Store-wide child and top-level counts for parent limits, when loaded. */
+  parentCounts?: TodoParentCounts | null;
   onClose: () => void;
   /** Jump to the parent's own detail view. */
   onOpenParent: (parent: TodoItem) => void;
@@ -383,9 +388,16 @@ export default function TodoDetail({
   );
   const parentEditable = !item.done && !item.archived;
   const parentTree = useMemo(
-    () => todoParentTree(items, item.id, draft.repeat_rule || null),
-    [items, item.id, draft.repeat_rule],
+    () =>
+      todoParentTree(
+        items,
+        item.id,
+        draft.repeat_rule || null,
+        parentCounts,
+      ),
+    [items, item.id, draft.repeat_rule, parentCounts],
   );
+  const topDisabledReason = todoParentTopBlockedReason(item, parentCounts);
   const selectedParentTitle = draft.parent_id
     ? (items.find((entry) => entry.id === draft.parent_id)?.title ??
       parent?.title ??
@@ -530,6 +542,7 @@ export default function TodoDetail({
         item.id,
         nextParentId,
         draft.repeat_rule || null,
+        parentCounts,
       );
       if (parentError) return parentError;
     }
@@ -1042,6 +1055,7 @@ export default function TodoDetail({
                 nodes={parentTree}
                 fallbackTitle={selectedParentTitle}
                 searchPlaceholder="搜索父项标题"
+                topDisabledReason={topDisabledReason}
                 onChange={(next: string) =>
                   setDraft({ ...draft, parent_id: next })
                 }
