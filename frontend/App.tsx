@@ -1004,17 +1004,6 @@ export default function App() {
               FlowDesk<small>Input, clarified</small>
             </span>
           </a>
-          <div className="workspace">
-            <span className="workspace-icon">
-              <Keyboard size={15} />
-            </span>
-            <div>
-              <b>个人工作台</b>
-              <small>{demo ? "演示预览" : "本机 · 私密统计"}</small>
-            </div>
-            <ShieldCheck size={14} />
-          </div>
-          <div className="nav-caption">工作空间</div>
           <nav aria-label="主导航">
             {navigation.map((n) => (
               <button
@@ -1032,15 +1021,6 @@ export default function App() {
           </nav>
         </div>
         <div className="sidebar-bottom" data-window-drag-blank>
-          <div className="privacy-mini">
-            <div className="privacy-icon">
-              <ShieldCheck size={17} />
-            </div>
-            <div>
-              <b>只记录频次</b>
-              <p>不记录输入内容。所有洞察仅属于你。</p>
-            </div>
-          </div>
           <button
             className={"settings-nav " + (page === "settings" ? "active" : "")}
             onClick={() => setPage("settings")}
