@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { TodoItem } from "./types";
 import {
+  SAVED_FILTER_OPERATORS,
   TODO_FILTER_MAX,
   createSavedFilterDraft,
   createSavedFilterId,
@@ -325,5 +326,139 @@ describe("本地保存筛选", () => {
     expect(parseSavedFilters(raw).map((entry) => entry.name)).toEqual([
       "第一条",
     ]);
+  });
+});
+
+describe("已保存筛选的类型与遗留兼容", () => {
+  it("priority equals 支持数字值并兼容旧的字符串值", () => {
+    for (const priority of [0, 1, 2, 3]) {
+      const target = item({ priority });
+      for (const value of [priority, String(priority)]) {
+        expect(
+          matchesSavedFilter(
+            filter([{ field: "priority", operator: "equals", value }]),
+            target,
+            now,
+          ),
+        ).toBe(true);
+      }
+      const other = (priority + 1) % 4;
+      expect(
+        matchesSavedFilter(
+          filter([{ field: "priority", operator: "equals", value: other }]),
+          target,
+          now,
+        ),
+      ).toBe(false);
+      expect(
+        matchesSavedFilter(
+          filter([{ field: "priority", operator: "not_equals", value: other }]),
+          target,
+          now,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("due_date 编辑器只提供可匹配的相对与空值运算符", () => {
+    expect(SAVED_FILTER_OPERATORS.due_date.map((entry) => entry.value)).toEqual(
+      ["relative", "is_empty", "not_empty"],
+    );
+  });
+
+  it("解析与保存只接受绝对日期作为遗留 due_date before/after/equals 值", () => {
+    const raw = JSON.stringify([
+      {
+        id: "relative-words",
+        name: "相对词组合",
+        conditions: [
+          { field: "due_date", operator: "before", value: "today" },
+          { field: "due_date", operator: "after", value: "tomorrow" },
+          { field: "due_date", operator: "equals", value: "today" },
+        ],
+      },
+      {
+        id: "mixed",
+        name: "混合条件",
+        conditions: [
+          { field: "due_date", operator: "before", value: "today" },
+          { field: "due_date", operator: "before", value: "2026-12-10" },
+        ],
+      },
+      {
+        id: "absolute",
+        name: "绝对日期",
+        conditions: [
+          { field: "due_date", operator: "after", value: "2026-12-10" },
+        ],
+      },
+    ]);
+    expect(parseSavedFilters(raw)).toEqual([
+      {
+        id: "mixed",
+        name: "混合条件",
+        match: "all",
+        conditions: [
+          { field: "due_date", operator: "before", value: "2026-12-10" },
+        ],
+      },
+      {
+        id: "absolute",
+        name: "绝对日期",
+        match: "all",
+        conditions: [
+          { field: "due_date", operator: "after", value: "2026-12-10" },
+        ],
+      },
+    ]);
+
+    const draft = createSavedFilterDraft();
+    const saved = saveSavedFilter([], {
+      ...draft,
+      name: "相对词被丢弃",
+      conditions: [
+        { field: "due_date", operator: "before", value: "today" },
+        { field: "title", operator: "contains", value: "周报" },
+      ],
+    });
+    if (!saved.ok) throw new Error(saved.error);
+    expect(saved.saved.conditions).toEqual([
+      { field: "title", operator: "contains", value: "周报" },
+    ]);
+    expect(
+      saveSavedFilter([], {
+        ...draft,
+        name: "只有无效条件",
+        conditions: [{ field: "due_date", operator: "before", value: "today" }],
+      }),
+    ).toEqual({ ok: false, error: "至少填写一个有效条件" });
+  });
+
+  it("匹配器拒绝相对词与遗留 before/after/equals 组合", () => {
+    for (const operator of ["before", "after", "equals"] as const) {
+      expect(
+        matchesSavedFilter(
+          filter([{ field: "due_date", operator, value: "today" }]),
+          item({ due_date: "2099-01-01" }),
+          now,
+        ),
+      ).toBe(false);
+    }
+    expect(
+      matchesSavedFilter(
+        filter([
+          { field: "due_date", operator: "before", value: "2026-12-10" },
+        ]),
+        item({ due_date: "2026-12-09" }),
+        now,
+      ),
+    ).toBe(true);
+    expect(
+      matchesSavedFilter(
+        filter([{ field: "due_date", operator: "after", value: "2026-12-10" }]),
+        item({ due_date: "2026-12-11" }),
+        now,
+      ),
+    ).toBe(true);
   });
 });

@@ -55,4 +55,17 @@ describe("待办导入安全接线", () => {
     expect(app).toContain("disabled={!service.desktop || busy}");
     expect(app).toContain("浏览器演示只预览数量，不会写入本地数据");
   });
+
+  it("前端导入版本上限与 Rust TODO_SCHEMA_VERSION 保持同步", () => {
+    const frontendMax = Number(
+      helper.match(/export const TODO_IMPORT_MAX_VERSION = (\d+);/)?.[1],
+    );
+    const rustVersion = Number(
+      todo.match(/pub const TODO_SCHEMA_VERSION: u32 = (\d+);/)?.[1],
+    );
+    expect(frontendMax).toBe(9);
+    expect(rustVersion).toBe(9);
+    expect(rustVersion).toBe(frontendMax);
+    expect(helper).toContain("file.version > TODO_IMPORT_MAX_VERSION");
+  });
 });

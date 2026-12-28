@@ -150,6 +150,69 @@ describe("本地自然语言快速添加", () => {
     expect(ok("写周报!").patch.title).toBe("写周报!");
   });
 
+  it("优先级标记要求词边界，不吞掉英文单词或数字后缀", () => {
+    for (const [text, title] of [
+      ["!highway 写周报", "!highway 写周报"],
+      ["!lowest 写周报", "!lowest 写周报"],
+      ["!10 写周报", "!10 写周报"],
+      ["!1st 写周报", "!1st 写周报"],
+    ] as const) {
+      const result = ok(text);
+      expect(result.patch.priority).toBeUndefined();
+      expect(result.patch.title).toBe(title);
+    }
+    const comma = ok("!high, 写周报");
+    expect(comma.patch.priority).toBe(3);
+    expect(comma.patch.title).toBe("写周报");
+    const suffix = ok("写周报!1");
+    expect(suffix.patch.priority).toBe(3);
+    expect(suffix.patch.title).toBe("写周报");
+  });
+
+  it("时间警告按目标日期判断而非一律按今天", () => {
+    for (const [prefix, expected] of [
+      ["今天", "时间已过，仍按今天设置"],
+      ["今日", "时间已过，仍按今天设置"],
+      ["today", "时间已过，仍按今天设置"],
+      ["明天", null],
+      ["明日", null],
+      ["tomorrow", null],
+      ["后天", null],
+    ] as const) {
+      const result = ok(`${prefix} 9:30 复盘`);
+      if (expected) {
+        expect(result.preview.warnings).toContain(expected);
+        expect(result.preview.warnings).not.toContain("时间已过");
+      } else {
+        expect(result.preview.warnings).not.toContain("时间已过");
+        expect(result.preview.warnings).not.toContain("时间已过，仍按今天设置");
+      }
+    }
+    for (const text of ["明天 9:30 复盘", "12-10 9:30 复盘"]) {
+      const result = ok(text);
+      expect(result.preview.warnings).not.toContain("时间已过");
+      expect(result.preview.warnings).not.toContain("时间已过，仍按今天设置");
+    }
+    const past = ok("2026-12-01 9:00 复盘");
+    expect(past.patch.due_date).toBe("2026-12-01");
+    expect(past.preview.warnings).toContain("时间已过");
+    expect(past.preview.warnings).not.toContain("时间已过，仍按今天设置");
+    const todayPast = ok("2026-12-09 9:00 复盘");
+    expect(todayPast.preview.warnings).toContain("时间已过，仍按今天设置");
+    const timeOnly = ok("9:30 复盘");
+    expect(timeOnly.patch.due_date).toBe("2026-12-09");
+    expect(timeOnly.preview.warnings).toContain("时间已过，仍按今天设置");
+    const exactNow = ok("2026-12-09 10:30 复盘");
+    expect(exactNow.preview.warnings).not.toContain("时间已过，仍按今天设置");
+    const minuteBefore = ok("2026-12-09 10:29 复盘");
+    expect(minuteBefore.preview.warnings).toContain("时间已过，仍按今天设置");
+    const tomorrowSameClock = ok("2026-12-10 10:30 复盘");
+    expect(tomorrowSameClock.preview.warnings).not.toContain("时间已过");
+    expect(tomorrowSameClock.preview.warnings).not.toContain(
+      "时间已过，仍按今天设置",
+    );
+  });
+
   it("标签去重并受后端规则约束", () => {
     expect(ok("写周报 #工作 #本周").patch.tags).toEqual(["工作", "本周"]);
     expect(ok("写周报 #工作#本周").patch.tags).toEqual(["工作", "本周"]);
@@ -281,16 +344,51 @@ describe("快速添加识别结果可逐项取消", () => {
   it("取消日期与时间后字段不再写入且原文回到标题", () => {
     const date = cancel("明天下午3点提交", "date");
     expect(date.patch.due_date).toBeUndefined();
-    expect(date.patch.due_time).toBe("15:00");
-    expect(date.patch.title).toContain("明天");
+    expect(date.patch.due_time).toBeUndefined();
+    expect(date.patch.title).toBe("明天下午3点提交");
     expect(date.tokens.find((token) => token.kind === "date")?.cancelled).toBe(
       true,
     );
+    expect(date.tokens.find((token) => token.kind === "time")?.cancelled).toBe(
+      true,
+    );
+    expect(date.preview.dueLabel).toBeNull();
     expect(date.preview.warnings).not.toContain("已忽略额外的日期");
+    expect(date.preview.warnings).toContain("缺少截止日期，时间已保留在标题中");
+
+    const spaced = cancel("明天 15:00 提交报告", "date");
+    expect(spaced.patch).toEqual({ title: "明天 15:00 提交报告" });
+    expect(spaced.preview.dueLabel).toBeNull();
 
     const time = cancel("明天下午3点提交", "time");
     expect(time.patch.due_time).toBeUndefined();
     expect(time.patch.title).toContain("下午3点");
+  });
+
+  it("任意取消子集都不会产生无日期的 due_time 且预览与补丁一致", () => {
+    for (const raw of [
+      "明天下午3点提交 !高 #工作",
+      "明天 15:00 复盘 #a",
+      "每天 9:00 写周报",
+    ]) {
+      const first = parseQuickAdd(raw, now);
+      if (!first.ok) throw new Error(`expected ok for ${raw}: ${first.error}`);
+      const count = first.tokens.length;
+      expect(count).toBeGreaterThan(0);
+      for (let mask = 0; mask < 1 << count; mask++) {
+        const cancelled = first.tokens
+          .filter((_, index) => (mask & (1 << index)) !== 0)
+          .map((token) => token.id);
+        const result = parseQuickAdd(raw, now, cancelled);
+        if (!result.ok)
+          throw new Error(`expected ok for ${raw}: ${result.error}`);
+        if (result.patch.due_time != null)
+          expect(result.patch.due_date).toBeTruthy();
+        if (result.patch.due_date)
+          expect(result.preview.dueLabel).not.toBeNull();
+        else expect(result.preview.dueLabel).toBeNull();
+      }
+    }
   });
 
   it("取消优先级与标签保留用户原始字形", () => {

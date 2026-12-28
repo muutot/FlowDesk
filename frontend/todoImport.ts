@@ -1,5 +1,9 @@
 import type { TodoItem } from "./types";
 
+/** Highest todo export schema version the browser preview accepts; kept in
+ *  sync with Rust `TODO_SCHEMA_VERSION` by the wire test. */
+export const TODO_IMPORT_MAX_VERSION = 9;
+
 /** Counts shown to the user before a todo JSON import replaces the list. */
 export type TodoImportPreview = {
   version: number;
@@ -30,7 +34,7 @@ export function previewTodoImportText(text: string): TodoImportPreview {
     typeof file.version !== "number" ||
     !Number.isInteger(file.version) ||
     file.version < 1 ||
-    file.version > 8
+    file.version > TODO_IMPORT_MAX_VERSION
   )
     throw new Error("待办文件版本不支持，请使用 FlowDesk 导出的待办 JSON");
   if (!Array.isArray(file.items))

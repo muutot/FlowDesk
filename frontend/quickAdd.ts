@@ -385,16 +385,13 @@ function meridiemTime(
 ): { value: string; warning?: string } {
   if (rawHour < 1 || rawHour > 12)
     return { value: "", warning: "时间无效，已保留在标题中" };
-  const hour =
-    (rawHour % 12) + (suffix.toLowerCase() === "pm" ? 12 : 0);
+  const hour = (rawHour % 12) + (suffix.toLowerCase() === "pm" ? 12 : 0);
   return timeValue(hour, minute);
 }
 
 function timeCandidate(text: string, i: number): Candidate | null {
   const rest = text.slice(i);
-  const colon = rest.match(
-    /^(\d{1,2}):(\d{2})(?!\d)(?:\s*(am|pm)\b)?/i,
-  );
+  const colon = rest.match(/^(\d{1,2}):(\d{2})(?!\d)(?:\s*(am|pm)\b)?/i);
   if (colon) {
     const rawHour = Number(colon[1]);
     const minute = Number(colon[2]);
@@ -450,9 +447,8 @@ function timeCandidate(text: string, i: number): Candidate | null {
 }
 
 function priorityCandidate(text: string, i: number): Candidate | null {
-  const lower = text.slice(i).toLowerCase();
   for (const word of ["!high", "!medium", "!low"]) {
-    if (lower.startsWith(word)) {
+    if (matchWord(text, i, word)) {
       return {
         kind: "priority",
         start: i,
@@ -463,8 +459,20 @@ function priorityCandidate(text: string, i: number): Candidate | null {
       };
     }
   }
-  for (const word of ["!!", "!高", "!中", "!低", "!1", "!2", "!3"]) {
+  for (const word of ["!!", "!高", "!中", "!低"]) {
     if (at(text, i, word)) {
+      return {
+        kind: "priority",
+        start: i,
+        end: i + word.length,
+        label: word,
+        rank: 3,
+        patch: { priority: PRIORITY_WORDS[word] },
+      };
+    }
+  }
+  for (const word of ["!1", "!2", "!3"]) {
+    if (matchWord(text, i, word)) {
       return {
         kind: "priority",
         start: i,
@@ -561,6 +569,7 @@ export function parseQuickAdd(
   const tokens: QuickAddToken[] = [];
   let disabledRepeat = false;
   let disabledDate = false;
+  let acceptedTimeSpan: Span | null = null;
   const restoreOriginal = (span: Span): string =>
     sourceMap.length && span.end <= sourceMap.length
       ? raw.slice(sourceMap[span.start], sourceMap[span.end - 1] + 1)
@@ -638,7 +647,11 @@ export function parseQuickAdd(
         cancelled: false,
       });
     }
-    if (accepted) keptSpans.push({ start: best.start, end: best.end });
+    if (accepted) {
+      keptSpans.push({ start: best.start, end: best.end });
+      if (best.kind === "time")
+        acceptedTimeSpan = { start: best.start, end: best.end };
+    }
     if (!disabled.has(id)) {
       switch (best.kind) {
         case "date":
@@ -689,21 +702,33 @@ export function parseQuickAdd(
     warning("重复任务从今天开始");
   }
   if (state.time && !state.date && !disabledDate) state.date = todayKeyOf(now);
-  if (
-    state.time &&
-    state.date &&
-    !disabledDate &&
-    (state.date !== todayKeyOf(now) || !disabledRepeat)
-  ) {
-    const [h, m] = state.time.split(":").map(Number);
-    const due = new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate(),
-      h,
-      m,
-    );
-    if (due.getTime() < now.getTime()) warning("时间已过，仍按今天设置");
+  if (state.time && !state.date && disabledDate) {
+    // A cancelled date must not leave a lone due_time behind: the backend
+    // contract requires due_time to be paired with due_date. Cancel the time
+    // token too and return its original text to the title.
+    state.time = null;
+    if (acceptedTimeSpan) {
+      const span = acceptedTimeSpan;
+      const index = keptSpans.findIndex(
+        (item) => item.start === span.start && item.end === span.end,
+      );
+      if (index !== -1) keptSpans.splice(index, 1);
+      const token = tokens.find(
+        (item) => item.id === tokenId("time", span.start, span.end),
+      );
+      if (token) token.cancelled = true;
+    }
+    warning("缺少截止日期，时间已保留在标题中");
+  }
+  if (state.time && state.date) {
+    const [year, month, day] = state.date.split("-").map(Number);
+    const [hour, minute] = state.time.split(":").map(Number);
+    const due = new Date(year, month - 1, day, hour, minute);
+    if (due.getTime() < now.getTime()) {
+      warning(
+        state.date === todayKeyOf(now) ? "时间已过，仍按今天设置" : "时间已过",
+      );
+    }
   }
   const keptRawSpans: Span[] = sourceMap.length
     ? keptSpans

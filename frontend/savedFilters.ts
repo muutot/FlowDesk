@@ -102,6 +102,8 @@ export function saveSavedFilter(
         return [{ field: condition.field, operator: condition.operator }];
       const value = condition.value;
       if (value === undefined || value === "") return [];
+      if (!allowsConditionValue(condition.field, condition.operator, value))
+        return [];
       return [{ ...condition, value }];
     },
   );
@@ -132,6 +134,24 @@ const shiftKey = (key: string, days: number) => {
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const LEGACY_ABSOLUTE_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The due_date editor only offers relative words now. Legacy saved filters may
+ *  still use before/after/equals, but only with an absolute YYYY-MM-DD value:
+ *  comparing a relative word against a date key is meaningless. */
+function allowsConditionValue(
+  field: TodoSavedFilterField,
+  operator: TodoSavedFilterOperator,
+  value: string | number,
+): boolean {
+  if (
+    field === "due_date" &&
+    (operator === "before" || operator === "after" || operator === "equals")
+  )
+    return typeof value === "string" && LEGACY_ABSOLUTE_DATE.test(value);
+  return true;
+}
 
 function parseCondition(raw: unknown): TodoSavedFilterCondition | null {
   if (!isObject(raw)) return null;
@@ -166,6 +186,7 @@ function parseCondition(raw: unknown): TodoSavedFilterCondition | null {
   if (typeof value === "number" && Number.isFinite(value))
     condition.value = value;
   if (condition.value === undefined) return null;
+  if (!allowsConditionValue(field, operator, condition.value)) return null;
   return condition;
 }
 
@@ -286,7 +307,12 @@ export function matchesSavedFilterCondition(
   const raw = fieldValue(item, condition.field);
   const text = String(raw).toLowerCase();
   const value = condition.value;
-  const textValue = typeof value === "string" ? value.toLowerCase() : "";
+  // Legacy saved filters may store a numeric priority value while newer ones
+  // store the string form from the value dropdown; normalize both so equals /
+  // not_equals compare like with like.
+  const textValue = value === undefined ? "" : String(value).toLowerCase();
+  if (!allowsConditionValue(condition.field, condition.operator, value ?? ""))
+    return false;
   switch (condition.operator) {
     case "contains":
       return text.includes(textValue);
@@ -393,9 +419,6 @@ export const SAVED_FILTER_OPERATORS: Record<
   ],
   due_date: [
     { value: "relative", label: "相对日期" },
-    { value: "before", label: "早于" },
-    { value: "after", label: "晚于" },
-    { value: "equals", label: "等于" },
     { value: "is_empty", label: "为空" },
     { value: "not_empty", label: "非空" },
   ],

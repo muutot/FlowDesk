@@ -57,6 +57,28 @@ describe("待办导入预览", () => {
       children: 0,
       total: 0,
     });
+    expect(previewTodoImportText('{"version":9,"items":[]}')).toEqual({
+      version: 9,
+      top_level: 0,
+      children: 0,
+      total: 0,
+    });
+  });
+
+  it("当前导出的 v9 含 archived 字段也能预览", () => {
+    const items = [
+      { ...item("a"), archived: false },
+      { ...item("a-child", "a"), archived: true },
+      { ...item("b"), archived: true },
+    ];
+    expect(
+      previewTodoImportText(JSON.stringify({ version: 9, items })),
+    ).toEqual({
+      version: 9,
+      top_level: 2,
+      children: 1,
+      total: 3,
+    });
   });
 
   it("非 JSON 与错误结构给出中文原因", () => {
@@ -77,7 +99,7 @@ describe("待办导入预览", () => {
     expect(() => previewTodoImportText('{"version":1.5,"items":[]}')).toThrow(
       "版本不支持",
     );
-    expect(() => previewTodoImportText('{"version":9,"items":[]}')).toThrow(
+    expect(() => previewTodoImportText('{"version":10,"items":[]}')).toThrow(
       "版本不支持",
     );
   });

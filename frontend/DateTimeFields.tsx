@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { CalendarDays, Clock3 } from "lucide-react";
 import { useEscapeDismiss } from "./escapeLayer";
@@ -6,9 +12,123 @@ import { useEscapeDismiss } from "./escapeLayer";
 const pad = (n: number, w = 2) => String(n).padStart(w, "0");
 const inRange = (raw: string, min: number, max: number, width: number) =>
   new RegExp("^\\d{1," + width + "}$").test(raw) &&
-  Number(raw) >= min && Number(raw) <= max;
+  Number(raw) >= min &&
+  Number(raw) <= max;
 const maxDaysInMonth = (year: number, month: number) =>
   month >= 1 && month <= 12 ? new Date(year, month, 0).getDate() : 31;
+
+export type DateTimeSegment =
+  "year" | "month" | "day" | "hour" | "minute" | "second";
+
+export type DateTimeDraft = Record<DateTimeSegment, string>;
+
+export type DateTimeValue = { date: string; time: string };
+
+const SEGMENT_LIMITS: Record<
+  DateTimeSegment,
+  { width: number; min: number; max: number }
+> = {
+  year: { width: 4, min: 1, max: 9999 },
+  month: { width: 2, min: 1, max: 12 },
+  day: { width: 2, min: 1, max: 31 },
+  hour: { width: 2, min: 0, max: 23 },
+  minute: { width: 2, min: 0, max: 59 },
+  second: { width: 2, min: 0, max: 59 },
+};
+
+/** Split a wire value into the six typed segments. Missing parts stay empty so
+ *  a partially set date or time can be edited field by field. Exported for
+ *  tests. */
+export function dateTimeDraftFromValue(
+  date: string,
+  time: string,
+): DateTimeDraft {
+  const [year = "", month = "", day = ""] = date.split("-");
+  const [hour = "", minute = "", second = ""] = time.split(":");
+  return { year, month, day, hour, minute, second };
+}
+
+function draftDate(draft: DateTimeDraft): string {
+  if (!/^\d{4}$/.test(draft.year)) return "";
+  if (
+    !inRange(draft.year, 1, 9999, 4) ||
+    !inRange(draft.month, 1, 12, 2) ||
+    !inRange(draft.day, 1, 31, 2)
+  )
+    return "";
+  const month = Number(draft.month);
+  const day = Number(draft.day);
+  if (day > maxDaysInMonth(Number(draft.year), month)) return "";
+  return `${draft.year}-${pad(month)}-${pad(day)}`;
+}
+
+function draftTime(draft: DateTimeDraft, showSeconds: boolean): string {
+  if (!inRange(draft.hour, 0, 23, 2) || !inRange(draft.minute, 0, 59, 2))
+    return "";
+  if (draft.second !== "" && !inRange(draft.second, 0, 59, 2)) return "";
+  if (!showSeconds)
+    return `${pad(Number(draft.hour))}:${pad(Number(draft.minute))}`;
+  return `${pad(Number(draft.hour))}:${pad(Number(draft.minute))}:${pad(Number(draft.second || "0"))}`;
+}
+
+/** Wire value implied by the six segment drafts. A partial or impossible date
+ *  counts as empty; while the date is empty the time is forced empty too, so
+ *  the model never holds a time without a date. Exported for tests. */
+export function dateTimeValueFromDraft(
+  draft: DateTimeDraft,
+  showSeconds = true,
+): DateTimeValue {
+  const date = draftDate(draft);
+  if (!date) return { date: "", time: "" };
+  return { date, time: draftTime(draft, showSeconds) };
+}
+
+export type DateTimeSegmentResult = {
+  draft: DateTimeDraft;
+  /** Wire value to emit, or null when the model value is unchanged. */
+  value: DateTimeValue | null;
+};
+
+/** Apply one typed segment to the draft. Non-digits and text beyond the
+ *  segment width are ignored; impossible values leave the draft untouched.
+ *  Completed segments stay in the draft when focus moves on, so a value can be
+ *  assembled from an empty date or time one field at a time. Exported for
+ *  tests. */
+export function editDateTimeSegment(
+  draft: DateTimeDraft,
+  segment: DateTimeSegment,
+  rawInput: string,
+  showSeconds = true,
+): DateTimeSegmentResult {
+  const before = dateTimeValueFromDraft(draft, showSeconds);
+  const spec = SEGMENT_LIMITS[segment];
+  const raw = rawInput.replace(/\D/g, "").slice(0, spec.width);
+  if (raw !== "" && !inRange(raw, spec.min, spec.max, spec.width))
+    return { draft, value: null };
+  if (
+    raw !== "" &&
+    segment === "day" &&
+    /^\d{4}$/.test(draft.year) &&
+    inRange(draft.month, 1, 12, 2) &&
+    Number(raw) > maxDaysInMonth(Number(draft.year), Number(draft.month))
+  )
+    return { draft, value: null };
+  let next: DateTimeDraft = { ...draft };
+  next[segment] = raw;
+  // A month/year change can invalidate an existing day (Jan 31 -> Feb).
+  // Clear the local segment so the visible input matches the model.
+  if (
+    next.day !== "" &&
+    /^\d{4}$/.test(next.year) &&
+    inRange(next.month, 1, 12, 2) &&
+    Number(next.day) > maxDaysInMonth(Number(next.year), Number(next.month))
+  ) {
+    next = { ...next, day: "" };
+  }
+  const value = dateTimeValueFromDraft(next, showSeconds);
+  const changed = value.date !== before.date || value.time !== before.time;
+  return { draft: next, value: changed ? value : null };
+}
 
 /** Full wire-format validation for typed date/time segments. Exported for tests. */
 export function validDateTime(date: string, time: string): boolean {
@@ -49,8 +169,7 @@ export function shiftCalendarMonth(
 }
 
 export function calendarMonthCells(view: CalendarMonth): (number | null)[] {
-  const firstDow =
-    (new Date(view.year, view.month - 1, 1).getDay() + 6) % 7;
+  const firstDow = (new Date(view.year, view.month - 1, 1).getDay() + 6) % 7;
   const daysInMonth = new Date(view.year, view.month, 0).getDate();
   return [
     ...Array.from({ length: firstDow }, () => null),
@@ -153,14 +272,31 @@ export function DateTimeFields({
   showSeconds?: boolean;
   onChange: (date: string, time: string) => void;
 }) {
-  const [y, m, d] = date.split("-");
-  const [hh, mm, ss] = time.split(":");
+  // The six segments are one draft: the parent model only receives a value
+  // once the draft forms a complete, valid date/time (see editDateTimeSegment).
+  // External prop changes replace the draft unless they are the echo of our
+  // own onChange, in which case partially typed segments must survive.
+  const [draft, setDraft] = useState<DateTimeDraft>(() =>
+    dateTimeDraftFromValue(date, time),
+  );
+  const emittedRef = useRef<DateTimeValue | null>(null);
+  const propsRef = useRef<DateTimeValue>({ date, time });
+  useEffect(() => {
+    const previous = propsRef.current;
+    if (previous.date === date && previous.time === time) return;
+    propsRef.current = { date, time };
+    const emitted = emittedRef.current;
+    emittedRef.current = null;
+    if (emitted && emitted.date === date && emitted.time === time) return;
+    setDraft(dateTimeDraftFromValue(date, time));
+  }, [date, time]);
   const [open, setOpen] = useState<null | "time" | "date">(null);
   const [viewMonth, setViewMonth] = useState<CalendarMonth | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const dateTrigRef = useRef<HTMLButtonElement>(null);
   const timeTrigRef = useRef<HTMLButtonElement>(null);
-  const activeTrig = () => (open === "time" ? timeTrigRef : dateTrigRef).current;
+  const activeTrig = () =>
+    (open === "time" ? timeTrigRef : dateTrigRef).current;
   const popRef = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLElement | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -172,42 +308,31 @@ export function DateTimeFields({
   // double-click on the button still closes then reopens — no time window.
   const closingPressRef = useRef(false);
 
-  const emit = (nextY = y ?? "", nextM = m ?? "", nextD = d ?? "", nextH = hh ?? "", nextMi = mm ?? "", nextS = ss ?? "") => {
-    // Validate the whole date/time before writing to draft: a partly typed
-    // segment stays in the input, but impossible values never reach the model.
-    const fullDate = nextY && nextM && nextD &&
-      Number(nextM) >= 1 && Number(nextM) <= 12 &&
-      Number(nextD) >= 1 && Number(nextD) <= maxDaysInMonth(Number(nextY), Number(nextM));
-    const day = fullDate
-      ? `${nextY.padStart(4, "0")}-${pad(Number(nextM))}-${pad(Number(nextD))}`
-      : "";
-    const fullTime = nextH !== "" && nextMi !== "" &&
-      Number(nextH) >= 0 && Number(nextH) <= 23 &&
-      Number(nextMi) >= 0 && Number(nextMi) <= 59 &&
-      (nextS === "" || (Number(nextS) >= 0 && Number(nextS) <= 59));
-    const clock = fullTime
-      ? showSeconds
-        ? `${pad(Number(nextH))}:${pad(Number(nextMi))}:${pad(Number(nextS || 0))}`
-        : `${pad(Number(nextH))}:${pad(Number(nextMi))}`
-      : "";
-    onChange(day, clock);
-    // A month/year change can invalidate an existing day (Jan 31 -> Feb).
-    // Clear the local segment so the visible input matches the model.
-    if (!day && nextY && nextM && nextD) {
-      setSeg((s) => {
-        if (s["日"] === undefined) return s;
-        const next = { ...s };
-        delete next["日"];
-        return next;
-      });
-    }
+  const emitValue = (value: DateTimeValue) => {
+    emittedRef.current = value;
+    onChange(value.date, value.time);
+  };
+
+  const applyDraft = (next: DateTimeDraft) => {
+    const before = dateTimeValueFromDraft(draft, showSeconds);
+    const value = dateTimeValueFromDraft(next, showSeconds);
+    setDraft(next);
+    if (value.date !== before.date || value.time !== before.time)
+      emitValue(value);
+  };
+
+  const applySegment = (segment: DateTimeSegment, raw: string) => {
+    const result = editDateTimeSegment(draft, segment, raw, showSeconds);
+    if (result.draft !== draft) setDraft(result.draft);
+    if (result.value) emitValue(result.value);
   };
 
   const place = () => {
     const box = activeTrig()?.getBoundingClientRect();
     const pop = popRef.current?.getBoundingClientRect();
     if (!box) return;
-    const vw = window.innerWidth, vh = window.innerHeight;
+    const vw = window.innerWidth,
+      vh = window.innerHeight;
     const popW = pop?.width ?? 216;
     const popH = pop?.height ?? 230;
     const left = box.left + box.width / 2 - popW / 2;
@@ -226,13 +351,16 @@ export function DateTimeFields({
     // any panel, so escaping the panels still works.
     if (open) setHost(document.getElementById("root") ?? document.body);
   }, [open]);
-  useLayoutEffect(() => { if (open && host) place(); }, [open, host]);
+  useLayoutEffect(() => {
+    if (open && host) place();
+  }, [open, host]);
   const backdropRef = useRef<HTMLDivElement>(null);
   const bindBackdrop = useCallback((el: HTMLDivElement | null) => {
     backdropRef.current = el;
     if (!el) return;
     el.addEventListener("mousedown", (e) => {
-      e.preventDefault(); e.stopPropagation();
+      e.preventDefault();
+      e.stopPropagation();
       closingPressRef.current = true;
       setOpen(null);
     });
@@ -248,45 +376,26 @@ export function DateTimeFields({
     activeTrig()?.focus();
   });
 
-  // Local drafts keep partially typed segments visible. The parent only
-  // receives values once the whole date/time passes validation in emit().
-  const [seg, setSeg] = useState<Record<string, string>>({});
-  const segValue = (label: string, value: string | undefined) => seg[label] ?? value ?? "";
-  const box = (value: string | undefined, width: number, min: number, max: number, change: (v: string) => void, label: string) => {
-    const text = segValue(label, value);
-    return (
+  const segmentBox = (
+    segment: DateTimeSegment,
+    label: string,
+    width: number,
+  ) => (
     <input
       type="text"
       inputMode="numeric"
       aria-label={label}
       className="dt-seg"
-      value={text}
+      value={draft[segment]}
       maxLength={width}
       placeholder={pad(0, width)}
-      onChange={(e) => {
-        const raw = e.target.value.replace(/\D/g, "").slice(0, width);
-        if (raw !== "" && !inRange(raw, min, max, width)) return;
-        setSeg((s) => ({ ...s, [label]: raw }));
-        if (raw === "") change("");
-        else if (label === "年") { if (raw.length === 4) change(raw); }
-        else if (label === "日") {
-          const maxDay = maxDaysInMonth(Number(segValue("年", y)), Number(segValue("月", m)));
-          if (Number(raw) <= maxDay) change(raw);
-        } else change(raw);
-      }}
-      onBlur={() => setSeg((s) => { const next = { ...s }; delete next[label]; return next; })}
+      onChange={(e) => applySegment(segment, e.target.value)}
     />
-    );
-  };
+  );
 
   const view = (() => {
     if (!open) return null;
-    const backdrop = (
-      <div
-        ref={bindBackdrop}
-        className="dt-backdrop"
-      />
-    );
+    const backdrop = <div ref={bindBackdrop} className="dt-backdrop" />;
     if (open === "time") {
       return (
         <>
@@ -294,41 +403,52 @@ export function DateTimeFields({
           <div
             ref={popRef}
             className="app-sort-menu portal dt-time-pop"
-          role="dialog"
-          aria-label="选择时间"
-          style={{ left: pos?.left ?? 0, top: pos?.top ?? 0 }}
-        >
-          <div className="dt-time-cols">
-            {(showSeconds
-              ? (["时", "分", "秒"] as const)
-              : (["时", "分"] as const)
-            ).map((label, ci) => {
-              const max = ci === 0 ? 23 : 59;
-              const cur = [hh, mm, ss][ci];
-              return (
-                <div className="dt-time-col" key={label}>
-                  <b>{label}</b>
-                  <div className="dt-time-list">
-                    {Array.from({ length: max + 1 }, (_, n) => (
-                      <button
-                        type="button"
-                        key={n}
-                        className={pad(n) === cur ? "selected" : ""}
-                        onClick={() => {
-                          const vals = [hh || "0", mm || "0", showSeconds ? ss || "0" : "0"];
-                          vals[ci] = pad(n);
-                          emit(undefined, undefined, undefined, vals[0], vals[1], vals[2]);
-                        }}
-                      >
-                        {pad(n)}
-                      </button>
-                    ))}
+            role="dialog"
+            aria-label="选择时间"
+            style={{ left: pos?.left ?? 0, top: pos?.top ?? 0 }}
+          >
+            <div className="dt-time-cols">
+              {(showSeconds
+                ? (["时", "分", "秒"] as const)
+                : (["时", "分"] as const)
+              ).map((label, ci) => {
+                const max = ci === 0 ? 23 : 59;
+                const cur = [draft.hour, draft.minute, draft.second][ci];
+                return (
+                  <div className="dt-time-col" key={label}>
+                    <b>{label}</b>
+                    <div className="dt-time-list">
+                      {Array.from({ length: max + 1 }, (_, n) => (
+                        <button
+                          type="button"
+                          key={n}
+                          className={
+                            cur !== "" && Number(cur) === n ? "selected" : ""
+                          }
+                          onClick={() => {
+                            const vals = [
+                              draft.hour || "0",
+                              draft.minute || "0",
+                              showSeconds ? draft.second || "0" : "0",
+                            ];
+                            vals[ci] = pad(n);
+                            applyDraft({
+                              ...draft,
+                              hour: pad(Number(vals[0])),
+                              minute: pad(Number(vals[1])),
+                              second: pad(Number(vals[2])),
+                            });
+                          }}
+                        >
+                          {pad(n)}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </div>
         </>
       );
     }
@@ -357,11 +477,12 @@ export function DateTimeFields({
               setViewMonth(shiftCalendarMonth(calendarView, delta))
             }
             onSelectDay={(day) => {
-              emit(
-                pad(calendarView.year, 4),
-                pad(calendarView.month),
-                pad(day),
-              );
+              applyDraft({
+                ...draft,
+                year: pad(calendarView.year, 4),
+                month: pad(calendarView.month),
+                day: pad(day),
+              });
               setOpen(null);
             }}
           />
@@ -374,11 +495,11 @@ export function DateTimeFields({
     <div className="dt-fields" ref={boxRef}>
       <div className="dt-shell">
         <div className="dt-segs">
-          {box(y, 4, 1, 9999, (v) => emit(v), "年")}
+          {segmentBox("year", "年", 4)}
           <span className="dt-sep">/</span>
-          {box(m, 2, 1, 12, (v) => emit(undefined, v), "月")}
+          {segmentBox("month", "月", 2)}
           <span className="dt-sep">/</span>
-          {box(d, 2, 1, 31, (v) => emit(undefined, undefined, v), "日")}
+          {segmentBox("day", "日", 2)}
           <button
             type="button"
             ref={dateTrigRef}
@@ -386,12 +507,19 @@ export function DateTimeFields({
             aria-label="选择日期"
             aria-haspopup="dialog"
             aria-expanded={open === "date"}
-            onPointerDown={() => { closingPressRef.current = false; }}
+            onPointerDown={() => {
+              closingPressRef.current = false;
+            }}
             onClick={() => {
-              if (closingPressRef.current) { closingPressRef.current = false; return; }
+              if (closingPressRef.current) {
+                closingPressRef.current = false;
+                return;
+              }
               if (open !== "date") {
                 setViewMonth(
-                  calendarMonthFromDate(date && validDateTime(date, "") ? date : ""),
+                  calendarMonthFromDate(
+                    date && validDateTime(date, "") ? date : "",
+                  ),
                 );
               }
               setOpen("date");
@@ -403,13 +531,13 @@ export function DateTimeFields({
       </div>
       <div className="dt-shell">
         <div className="dt-segs">
-          {box(hh, 2, 0, 23, (v) => emit(undefined, undefined, undefined, v), "时")}
+          {segmentBox("hour", "时", 2)}
           <span className="dt-sep">:</span>
-          {box(mm, 2, 0, 59, (v) => emit(undefined, undefined, undefined, undefined, v), "分")}
+          {segmentBox("minute", "分", 2)}
           {showSeconds && (
             <>
               <span className="dt-sep">:</span>
-              {box(ss, 2, 0, 59, (v) => emit(undefined, undefined, undefined, undefined, undefined, v), "秒")}
+              {segmentBox("second", "秒", 2)}
             </>
           )}
           <button
@@ -420,8 +548,16 @@ export function DateTimeFields({
             aria-haspopup="dialog"
             aria-expanded={open === "time"}
             disabled={disabledTime}
-            onPointerDown={() => { closingPressRef.current = false; }}
-            onClick={() => { if (closingPressRef.current) { closingPressRef.current = false; return; } setOpen("time"); }}
+            onPointerDown={() => {
+              closingPressRef.current = false;
+            }}
+            onClick={() => {
+              if (closingPressRef.current) {
+                closingPressRef.current = false;
+                return;
+              }
+              setOpen("time");
+            }}
           >
             <Clock3 size={14} />
           </button>
