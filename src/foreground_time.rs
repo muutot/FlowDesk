@@ -229,7 +229,17 @@ pub struct UsageStore {
 
 impl UsageStore {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let mut conn = Connection::open(path).map_err(|e| e.to_string())?;
+        let conn = Connection::open(path).map_err(|e| {
+            format!("数据库 {} 不可写或无法打开：{e}", path.display())
+        })?;
+        Self::open_with_connection(conn, path)
+    }
+
+    fn open_with_connection(mut conn: Connection, path: &Path) -> Result<Self, String> {
+        // Opening the file and reading the schema is not enough on a read-only
+        // database or protected directory; prove write access before starting
+        // the sampler so collection cannot silently fail every seal.
+        crate::storage::verify_writable(&conn, &path.display().to_string())?;
         conn.busy_timeout(Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
         // The pre-v3.1 `hourly_usage` stored a frozen `category` instead of the
@@ -695,22 +705,18 @@ impl UsageStore {
     /// transaction, preserving per-day and per-hour totals. The source rows
     /// disappear so the old name no longer shows up in the assign lists.
     pub fn merge_app_time(&self, from: &str, to: &str) -> Result<(), String> {
-        let from = from.trim();
-        let to = to.trim();
-        if from.is_empty() || from.len() > 160 || to.is_empty() || to.len() > 160 {
-            return Err("进程名不能为空或过长".into());
-        }
-        if from.eq_ignore_ascii_case(to) {
-            return Err("不能合并到自身".into());
-        }
+        let (from, to) = crate::categories::validate_merge_names(from, to)?;
+        let from_norm = from.to_ascii_lowercase();
+        let to_norm = to.to_ascii_lowercase();
         // Usage rows may contain several spellings of the same exe (different
         // case from older builds). Fold every variant into the target's exact
         // spelling, otherwise SQLite would keep "New Tool.exe" and
         // "new tool.exe" as two separate report rows after the merge.
         //
-        // Reading and rewriting under one lock and one transaction: a sealed
-        // session landing between the read and the delete would otherwise be
-        // lost, and a failed rewrite would leave the two tables disagreeing.
+        // Reading and rewriting under one connection lock and one transaction:
+        // a sealed session landing between the read and the delete would
+        // otherwise be lost, and daily/hourly rows plus the app_category
+        // mapping must move together or not at all.
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let daily_rows: Vec<(String, i64)> = {
@@ -735,10 +741,13 @@ impl UsageStore {
                 .map_err(|e| e.to_string())?;
             rows
         };
-        let category = self
-            .categories
-            .category_of(to)
-            .unwrap_or_else(|| categorize(to).as_str().to_string());
+        let moved_category = crate::categories::CategoryStore::merge_app_in_tx(
+            &tx, &from_norm, &to_norm,
+        )?;
+        let category = moved_category
+            .clone()
+            .or_else(|| self.categories.category_of(&to))
+            .unwrap_or_else(|| categorize(&to).as_str().to_string());
         // Remove every variant first, then reinsert the summed buckets under
         // one canonical name. Inserting before the delete would erase rows
         // whose old spelling happened to match the target case-insensitively.
@@ -769,15 +778,31 @@ impl UsageStore {
             .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        self.categories.apply_merged_index(
+            &from_norm,
+            &to_norm,
+            moved_category.as_deref(),
+        );
         Ok(())
     }
 
-    fn validate_backup_rows(rows: &[UsageBackupRow]) -> Result<(), String> {
+    pub(crate) fn validate_backup_rows(
+        rows: &[UsageBackupRow],
+        mode: crate::database::ImportMode,
+    ) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
         for row in rows {
             chrono::NaiveDate::parse_from_str(&row.date, "%Y-%m-%d")
                 .map_err(|_| "前台时长记录日期无效".to_string())?;
-            if row.seconds > i64::MAX as u64 || row.app.len() > 512 {
+            let app = row.app.trim();
+            if app.is_empty() || row.app.len() > 512 || row.seconds > i64::MAX as u64 {
                 return Err("前台时长记录无效".into());
+            }
+            if mode == crate::database::ImportMode::Overwrite
+                && !seen.insert((row.date.as_str(), row.app.as_str()))
+            {
+                return Err("前台时长记录存在重复日期和应用".into());
             }
         }
         Ok(())
@@ -787,7 +812,7 @@ impl UsageStore {
     /// Daily totals and hourly reconciliation commit in one transaction so a
     /// failed hourly update rolls the daily increments back with it.
     pub fn merge_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
-        Self::validate_backup_rows(rows)?;
+        Self::validate_backup_rows(rows, crate::database::ImportMode::Merge)?;
         if rows.is_empty() {
             return Ok(());
         }
@@ -813,7 +838,7 @@ impl UsageStore {
     /// samples. The affected dates' daily and hourly rows are replaced in the
     /// same transaction so a failed hourly rebuild cannot leave a half state.
     pub fn replace_import(&self, rows: &[UsageBackupRow]) -> Result<(), String> {
-        Self::validate_backup_rows(rows)?;
+        Self::validate_backup_rows(rows, crate::database::ImportMode::Overwrite)?;
         let dates: std::collections::HashSet<&str> =
             rows.iter().map(|row| row.date.as_str()).collect();
         if dates.is_empty() {
@@ -910,6 +935,9 @@ pub struct Sampler {
     open: Mutex<OpenSession>,
     /// Wall clock of the previous tick, for sleep-gap detection.
     prev_tick: Mutex<Option<i64>>,
+    /// Last sampler write failure, surfaced in runtime status so background
+    /// focus/tick/exit errors are not silently lost.
+    last_error: Mutex<Option<String>>,
     running: Arc<AtomicBool>,
     /// The project's existing real-time foreground tracker. Focus changes are
     /// delivered as WinEvent callbacks, so we never poll `GetForegroundWindow`
@@ -928,9 +956,34 @@ impl Sampler {
             store: UsageStore::open(path)?,
             open: Mutex::new(OpenSession::default()),
             prev_tick: Mutex::new(None),
+            last_error: Mutex::new(None),
             running: Arc::new(AtomicBool::new(false)),
             app_monitor,
         }))
+    }
+
+    fn track_result<T>(&self, result: Result<T, String>, action: &str) -> Result<T, String> {
+        if let Err(error) = &result {
+            let message = format!("{action}失败：{error}");
+            crate::twarn!("foreground", "{}", message);
+            *self.last_error.lock() = Some(message);
+        }
+        result
+    }
+
+    pub(crate) fn last_error(&self) -> Option<String> {
+        self.last_error.lock().clone()
+    }
+
+    /// Record the currently open session for assertions without sealing it.
+    #[cfg(test)]
+    pub(crate) fn open_session_for_test(&self) -> Option<(String, i64)> {
+        let open = self.open.lock();
+        if open.app.is_empty() {
+            None
+        } else {
+            Some((open.app.clone(), open.started))
+        }
     }
 
     #[cfg(test)]
@@ -997,6 +1050,16 @@ impl Sampler {
     /// changed, so end the old session and start the new one immediately.
     /// `idle_secs` is injected for testability; the callback passes the real value.
     pub fn on_focus_change(&self, app: Arc<str>, idle_secs: i64, now: i64) -> Result<(), String> {
+        let result = self.on_focus_change_inner(app, idle_secs, now);
+        self.track_result(result, "焦点切换写入")
+    }
+
+    fn on_focus_change_inner(
+        &self,
+        app: Arc<str>,
+        idle_secs: i64,
+        now: i64,
+    ) -> Result<(), String> {
         let new_app = Self::usable(&app).map(|s| s.to_string());
         let mut open = self.open.lock();
         let mut prev_tick = self.prev_tick.lock();
@@ -1038,6 +1101,11 @@ impl Sampler {
     /// so this reads the cached app (passed in by `spawn`) rather than polling
     /// the OS. `app`/`idle_secs` are injected for testability.
     pub fn tick(&self, app: Option<&str>, idle_secs: i64, now: i64) -> Result<(), String> {
+        let result = self.tick_inner(app, idle_secs, now);
+        self.track_result(result, "定时采样写入")
+    }
+
+    fn tick_inner(&self, app: Option<&str>, idle_secs: i64, now: i64) -> Result<(), String> {
         let mut open = self.open.lock();
         let mut prev_tick = self.prev_tick.lock();
 
@@ -1095,6 +1163,11 @@ impl Sampler {
 
     /// `finish` with an injected clock, for deterministic tests.
     pub fn finish_at(&self, now: i64) -> Result<(), String> {
+        let result = self.finish_at_inner(now);
+        self.track_result(result, "前台时长结算")
+    }
+
+    fn finish_at_inner(&self, now: i64) -> Result<(), String> {
         let mut open = self.open.lock();
         let snapshot = open.clone();
         if !snapshot.app.is_empty() {
@@ -1121,8 +1194,9 @@ impl Sampler {
                 return;
             }
             let idle = idle_seconds();
-            if let Err(e) = focus_sampler.on_focus_change(app, idle, now_secs()) {
-                eprintln!("foreground_time focus change failed: {e}");
+            if let Err(_error) = focus_sampler.on_focus_change(app, idle, now_secs()) {
+                // Recorded in `last_error` and logged by `track_result`; keep
+                // the focus callback alive for future changes.
             }
         }));
 
@@ -1138,12 +1212,15 @@ impl Sampler {
                 let cached = sampler.app_monitor.current_app();
                 let app = Self::usable(&cached).map(|s| s.to_string());
                 let idle = idle_seconds();
-                if let Err(e) = sampler.tick(app.as_deref(), idle, now_secs()) {
+                if let Err(_error) = sampler.tick(app.as_deref(), idle, now_secs()) {
                     // Keep sampling; a single DB hiccup must not kill the loop.
-                    eprintln!("foreground_time tick failed: {e}");
+                    // The error is recorded in `last_error` and logged.
                 }
             }
-            let _ = sampler.finish();
+            if let Err(_error) = sampler.finish() {
+                // The final seal error is tracked in `last_error` and logged
+                // by `finish_at`.
+            }
         });
         flag
     }
@@ -1175,6 +1252,9 @@ impl Sampler {
         mode: crate::database::ImportMode,
         now: i64,
     ) -> Result<(), String> {
+        // Validate the backup before touching the open session: a rejected
+        // import must leave the current session open and unsealed.
+        UsageStore::validate_backup_rows(rows, mode)?;
         let mut open = self.open.lock();
         let mut prev_tick = self.prev_tick.lock();
         let snapshot = open.clone();
@@ -1291,7 +1371,9 @@ mod tests {
              PRIMARY KEY(local_date, process_name)) WITHOUT ROWID;
              CREATE TABLE hourly_usage (local_date TEXT NOT NULL, local_hour INTEGER NOT NULL,
              process_name TEXT NOT NULL, seconds INTEGER NOT NULL,
-             PRIMARY KEY(local_date, local_hour, process_name)) WITHOUT ROWID;",
+             PRIMARY KEY(local_date, local_hour, process_name)) WITHOUT ROWID;
+             CREATE TABLE app_category (process_name TEXT PRIMARY KEY,
+             category_id TEXT NOT NULL);",
         )
         .unwrap();
         UsageStore {
@@ -2159,5 +2241,93 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn usage_store_rejects_readonly_connection_before_schema_changes() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA query_only=ON").unwrap();
+        let err = UsageStore::open_with_connection(conn, Path::new("read-only.sqlite"))
+            .err()
+            .expect("read-only foreground store must fail to open");
+        assert!(err.contains("不可写"), "{err}");
+    }
+
+    #[test]
+    fn overwrite_import_rejects_duplicate_and_invalid_rows() {
+        let duplicate = vec![
+            UsageBackupRow {
+                date: "2000-01-10".into(),
+                app: "dupe.exe".into(),
+                seconds: 30,
+            },
+            UsageBackupRow {
+                date: "2000-01-10".into(),
+                app: "dupe.exe".into(),
+                seconds: 40,
+            },
+        ];
+        let err = UsageStore::validate_backup_rows(
+            &duplicate,
+            crate::database::ImportMode::Overwrite,
+        )
+        .unwrap_err();
+        assert!(err.contains("重复"), "{err}");
+        assert!(UsageStore::validate_backup_rows(
+            &duplicate,
+            crate::database::ImportMode::Merge
+        )
+        .is_ok());
+        let invalid_app = vec![UsageBackupRow {
+            date: "2000-01-10".into(),
+            app: "   ".into(),
+            seconds: 10,
+        }];
+        assert!(UsageStore::validate_backup_rows(
+            &invalid_app,
+            crate::database::ImportMode::Overwrite
+        )
+        .is_err());
+        let invalid_date = vec![UsageBackupRow {
+            date: "2000-13-40".into(),
+            app: "code.exe".into(),
+            seconds: 10,
+        }];
+        assert!(UsageStore::validate_backup_rows(
+            &invalid_date,
+            crate::database::ImportMode::Overwrite
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn rejected_import_keeps_open_session_and_store_unchanged() {
+        let sampler = test_sampler();
+        sampler
+            .on_focus_change(Arc::from("code.exe"), 0, 1_000)
+            .unwrap();
+        let duplicate = vec![
+            UsageBackupRow {
+                date: "2000-01-10".into(),
+                app: "dupe.exe".into(),
+                seconds: 30,
+            },
+            UsageBackupRow {
+                date: "2000-01-10".into(),
+                app: "dupe.exe".into(),
+                seconds: 30,
+            },
+        ];
+        assert!(sampler
+            .import_at(&duplicate, crate::database::ImportMode::Overwrite, 1_030)
+            .is_err());
+        assert_eq!(
+            sampler.open_session_for_test(),
+            Some(("code.exe".to_string(), 1_000))
+        );
+        assert!(sampler
+            .report("0001-01-01", "9999-12-31")
+            .unwrap()
+            .is_empty());
     }
 }

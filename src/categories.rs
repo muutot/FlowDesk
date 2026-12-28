@@ -26,6 +26,19 @@ fn normalize_app(app: &str) -> Result<String, String> {
     }
 }
 
+/// Validate and trim two app names for a rename merge.
+pub(crate) fn validate_merge_names(from: &str, to: &str) -> Result<(String, String), String> {
+    let from = from.trim();
+    let to = to.trim();
+    if from.is_empty() || from.len() > 160 || to.is_empty() || to.len() > 160 {
+        return Err("进程名不能为空或过长".into());
+    }
+    if from.eq_ignore_ascii_case(to) {
+        return Err("不能合并到自身".into());
+    }
+    Ok((from.to_string(), to.to_string()))
+}
+
 /// A user-visible category. `id` is a stable short slug (`work`, `focus`, ...).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CategoryDef {
@@ -338,17 +351,15 @@ impl CategoryStore {
         Ok(())
     }
 
-    /// Redirect a renamed app to an existing identity in the category index.
-    /// Usage history is rewritten separately; this keeps future samples
-    /// (and any assignment on the old name) under the target's category.
-    pub fn merge_app(&self, from: &str, to: &str) -> Result<(), String> {
-        let from = normalize_app(from)?;
-        let to = normalize_app(to)?;
-        if from == to {
-            return Err("不能合并到自身".into());
-        }
-        let mut conn = self.conn.lock().unwrap();
-        let mut stmt = conn
+    /// Move the category assignment in a caller-owned transaction so the
+    /// caller can commit usage buckets and the mapping atomically. Returns the
+    /// assignment carried to the target, if any.
+    pub(crate) fn merge_app_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        from: &str,
+        to: &str,
+    ) -> Result<Option<String>, String> {
+        let mut stmt = tx
             .prepare("SELECT category_id FROM app_category WHERE process_name=?1 COLLATE NOCASE")
             .map_err(|e| e.to_string())?;
         let target_category = stmt
@@ -363,7 +374,6 @@ impl CategoryStore {
         // Prefer the target's existing classification; otherwise carry the
         // source's assignment across the rename instead of dropping it.
         let moved_category = target_category.or(source_category);
-        let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute(
             "DELETE FROM app_category WHERE process_name=?1 COLLATE NOCASE",
             params![from],
@@ -377,13 +387,31 @@ impl CategoryStore {
             )
             .map_err(|e| e.to_string())?;
         }
+        Ok(moved_category)
+    }
+
+    /// Keep the in-memory index in sync after `merge_app_in_tx` commits.
+    pub(crate) fn apply_merged_index(&self, from: &str, to: &str, moved_category: Option<&str>) {
+        let mut index = self.index.write().unwrap();
+        if let Some(category_id) = moved_category {
+            index.insert(to.to_ascii_lowercase(), category_id.to_string());
+        }
+        index.remove(&from.to_ascii_lowercase());
+    }
+
+    /// Redirect a renamed app to an existing identity in the category index.
+    /// Usage history is rewritten separately; this keeps future samples
+    /// (and any assignment on the old name) under the target's category.
+    pub fn merge_app(&self, from: &str, to: &str) -> Result<(), String> {
+        let (from, to) = validate_merge_names(from, to)?;
+        let from = from.to_ascii_lowercase();
+        let to = to.to_ascii_lowercase();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let moved_category = Self::merge_app_in_tx(&tx, &from, &to)?;
         tx.commit().map_err(|e| e.to_string())?;
         drop(conn);
-        let mut index = self.index.write().unwrap();
-        if let Some(category_id) = &moved_category {
-            index.insert(to.clone(), category_id.clone());
-        }
-        index.remove(&from);
+        self.apply_merged_index(&from, &to, moved_category.as_deref());
         Ok(())
     }
 

@@ -159,6 +159,14 @@ impl ActivityStore {
         })?;
         Ok(rows)
     }
+    /// Drop decoded archive-day summaries retained for report caching. Called
+    /// when all UI windows close so idle tray memory stays bounded.
+    pub fn clear_archive_cache(&self) {
+        self.archive_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
     fn invalidate_archive_days(&self, days: impl IntoIterator<Item = i64>) {
         let mut cache = self
             .archive_cache
@@ -456,6 +464,13 @@ impl ActivityStore {
     pub(crate) fn archive_decode_count_for_test(&self) -> u64 {
         self.archive_decode_count
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(test)]
+    pub(crate) fn archive_cache_len_for_test(&self) -> usize {
+        self.archive_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len()
     }
     #[cfg(test)]
     pub(crate) fn persisted_base_calls_for_test(&self) -> u64 {

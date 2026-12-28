@@ -198,6 +198,16 @@ impl MonitorData {
         }
         // One relaxed atomic per event: cheap enough for the input hot path and
         // lets report consumers cache results between event bursts.
+        self.record_event_at(sec, key_name, kind, app);
+    }
+
+    fn record_event_at(
+        &mut self,
+        sec: i64,
+        key_name: &str,
+        kind: EventKind,
+        app: &Arc<str>,
+    ) {
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.activity.record_at(sec, kind, app);
         // Hot path: key labels come from a tiny fixed set. Avoid allocating a
@@ -244,6 +254,111 @@ impl MonitorData {
             }
             EventKind::Other => {}
         }
+    }
+
+    /// True while any day still needs its persisted base loaded before a full
+    /// snapshot may be written. Used to suppress absolute count pushes that
+    /// would otherwise expose a delta-only total.
+    pub fn needs_base(&self) -> bool {
+        if self.current_need_base {
+            return true;
+        }
+        self.pending_need_base
+            .iter()
+            .any(|date| self.pending_days.iter().any(|day| &day.date == date))
+    }
+
+    /// Dates whose persisted base must be loaded for the current in-memory
+    /// state. Returned without holding any lock so callers can perform DB I/O
+    /// outside the data lock and apply the results afterward.
+    pub(crate) fn needed_day_bases(&self) -> Vec<String> {
+        let mut needed = Vec::new();
+        if self.current_need_base {
+            needed.push(self.today.clone());
+        }
+        for date in &self.pending_need_base {
+            if needed.iter().any(|existing| existing == date) {
+                continue;
+            }
+            if self.pending_days.iter().any(|day| &day.date == date) {
+                needed.push(date.clone());
+            }
+        }
+        needed
+    }
+
+    /// Advance the wall-clock date, then report the dates whose persisted base
+    /// must be loaded. Used by flush/snapshot paths that may rotate first.
+    pub(crate) fn sync_date_and_needed_bases(&mut self) -> Vec<String> {
+        self.sync_local_date();
+        self.needed_day_bases()
+    }
+
+    /// Apply a base loaded without holding the data lock. Merges additively
+    /// into whatever increments accumulated meanwhile, and ignores dates whose
+    /// need was already satisfied or changed by a concurrent rotation.
+    pub(crate) fn apply_loaded_day_base(&mut self, date: &str, base: DayBase) {
+        let DayBase {
+            counts,
+            peaks,
+            apps,
+        } = base;
+        let base_peaks = peaks.unwrap_or((0, 0));
+        let pending_index = self.pending_days.iter().position(|day| day.date == date);
+        let applies_pending = pending_index.is_some()
+            && self
+                .pending_need_base
+                .contains(date);
+        let applies_current = self.current_need_base && self.today == date;
+        if applies_current && applies_pending {
+            self.merge_pending_base(date, counts.clone(), apps.clone(), base_peaks);
+            self.base_counts = counts;
+            self.app_base = apps;
+            self.peak_kps = self.peak_kps.max(base_peaks.0);
+            self.peak_cps = self.peak_cps.max(base_peaks.1);
+            self.current_need_base = false;
+        } else if applies_current {
+            self.base_counts = counts;
+            self.app_base = apps;
+            self.peak_kps = self.peak_kps.max(base_peaks.0);
+            self.peak_cps = self.peak_cps.max(base_peaks.1);
+            self.current_need_base = false;
+        } else if applies_pending {
+            self.merge_pending_base(date, counts, apps, base_peaks);
+        } else if self.pending_need_base.contains(date) {
+            self.pending_need_base.remove(date);
+        }
+    }
+
+    fn merge_pending_base(
+        &mut self,
+        date: &str,
+        base_counts: HashMap<String, u64>,
+        base_apps: HashMap<String, (u64, u64)>,
+        base_peaks: (u64, u64),
+    ) {
+        let Some(index) = self.pending_days.iter().position(|day| day.date == date) else {
+            self.pending_need_base.remove(date);
+            return;
+        };
+        let mut counts = base_counts;
+        for (key, value) in &self.pending_days[index].counts {
+            *counts.entry(key.clone()).or_insert(0) += *value;
+        }
+        let mut apps = base_apps;
+        for (app, (keys, clicks)) in &self.pending_days[index].apps {
+            let entry = apps.entry(app.clone()).or_insert((0, 0));
+            entry.0 += *keys;
+            entry.1 += *clicks;
+        }
+        let pending_peaks = self.pending_days[index].peaks;
+        self.pending_days[index].counts = counts;
+        self.pending_days[index].apps = apps;
+        self.pending_days[index].peaks = (
+            base_peaks.0.max(pending_peaks.0),
+            base_peaks.1.max(pending_peaks.1),
+        );
+        self.pending_need_base.remove(date);
     }
 
     /// Rotate at the EVENT boundary, not at the save timer; midnight input must
@@ -350,50 +465,34 @@ impl MonitorData {
     /// Called with the database lock held (outside the input hot path) before
     /// reading a report, writing a flush or exporting a snapshot. Fails without
     /// mutating flags on read errors so a later retry cannot overwrite a day
-    /// whose persisted counts could not be read.
+    /// whose persisted counts could not be read. Runtime read paths use the
+    /// two-phase `needed_day_bases`/`apply_loaded_day_base` helpers instead so
+    /// DB I/O never runs under the data write lock.
     pub fn ensure_day_bases(&mut self, db: &Database) -> Result<(), String> {
-        if self.current_need_base {
-            let base = db
-                .load_day_base_checked(&self.today)
-                .map_err(|e| format!("读取 {} 基础统计失败：{e}", self.today))?;
-            self.base_counts = base.counts;
-            self.app_base = base.apps;
-            if let Some((peak_kps, peak_cps)) = base.peaks {
-                self.peak_kps = self.peak_kps.max(peak_kps);
-                self.peak_cps = self.peak_cps.max(peak_cps);
-            }
-            self.current_need_base = false;
+        let needed = self.needed_day_bases();
+        if needed.is_empty() {
+            self.prune_stale_pending_need_base();
+            return Ok(());
         }
-        let pending_dates: Vec<String> = self.pending_need_base.iter().cloned().collect();
-        for date in pending_dates {
-            let Some(index) = self.pending_days.iter().position(|d| d.date == date) else {
-                self.pending_need_base.remove(&date);
-                continue;
-            };
+        let mut loaded = Vec::with_capacity(needed.len());
+        for date in &needed {
             let base = db
-                .load_day_base_checked(&date)
+                .load_day_base_checked(date)
                 .map_err(|e| format!("读取 {date} 基础统计失败：{e}"))?;
-            let mut counts = base.counts;
-            for (key, value) in &self.pending_days[index].counts {
-                *counts.entry(key.clone()).or_insert(0) += *value;
-            }
-            let mut apps = base.apps;
-            for (app, (keys, clicks)) in &self.pending_days[index].apps {
-                let entry = apps.entry(app.clone()).or_insert((0, 0));
-                entry.0 += *keys;
-                entry.1 += *clicks;
-            }
-            let pending_peaks = self.pending_days[index].peaks;
-            let base_peaks = base.peaks.unwrap_or((0, 0));
-            self.pending_days[index].counts = counts;
-            self.pending_days[index].apps = apps;
-            self.pending_days[index].peaks = (
-                base_peaks.0.max(pending_peaks.0),
-                base_peaks.1.max(pending_peaks.1),
-            );
-            self.pending_need_base.remove(&date);
+            loaded.push((date.clone(), base));
         }
+        for (date, base) in loaded {
+            self.apply_loaded_day_base(&date, base);
+        }
+        self.prune_stale_pending_need_base();
         Ok(())
+    }
+
+    fn prune_stale_pending_need_base(&mut self) {
+        let pending_dates: HashSet<String> =
+            self.pending_days.iter().map(|day| day.date.clone()).collect();
+        self.pending_need_base
+            .retain(|date| pending_dates.contains(date));
     }
     /// Monotonic revision of report-relevant in-memory data.
     pub fn revision(&self) -> u64 {
@@ -528,6 +627,17 @@ impl MonitorData {
         self.sync_local_date();
         self.build_flush_batch()
     }
+    /// Sync the local date and build a flush batch only once no day still needs
+    /// its persisted base loaded. The runtime loads missing bases outside the
+    /// data lock and calls this in a short critical section.
+    pub(crate) fn prepare_flush_if_ready(&mut self) -> Option<FlushBatch> {
+        self.sync_local_date();
+        if self.needs_base() {
+            None
+        } else {
+            Some(self.build_flush_batch())
+        }
+    }
     /// Prepare a flush after loading any deferred persisted day bases. Callers
     /// with a database handle must use this (rather than `prepare_flush`) so a
     /// rollback to an earlier day cannot overwrite that day with a delta-only
@@ -614,6 +724,46 @@ impl MonitorData {
             *total.entry(key.clone()).or_insert(0) += value;
         }
         total
+    }
+
+    #[cfg(test)]
+    pub(crate) fn rotate_day_for_test(&mut self, date: &str) {
+        self.rotate_day(date);
+        self.today_minute = now_secs_i64().div_euclid(60);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_current_need_base_for_test(&mut self, date: &str) {
+        self.today = date.to_string();
+        self.today_minute = now_secs_i64().div_euclid(60);
+        self.base_counts.clear();
+        self.incremental_counts.clear();
+        self.app_base.clear();
+        self.app_incr.clear();
+        self.peak_kps = 0;
+        self.peak_cps = 0;
+        self.cur_sec_keys = 0;
+        self.cur_sec_clicks = 0;
+        self.cur_sec_epoch = now_secs();
+        self.pending_days.clear();
+        self.pending_need_base.clear();
+        self.current_need_base = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn record_event_on_day_for_test(
+        &mut self,
+        date: &str,
+        sec: i64,
+        key_name: &str,
+        kind: EventKind,
+        app: &Arc<str>,
+    ) {
+        if self.today != date {
+            self.rotate_day(date);
+        }
+        self.today_minute = sec.div_euclid(60);
+        self.record_event_at(sec, key_name, kind, app);
     }
 }
 

@@ -73,17 +73,22 @@ pub fn process_event(event_type: &EventType, cb: &CallbackData) {
         }
         let app = cb.app_monitor.current_app();
         data.record_event(name, kind, &app);
-        // No subscriber in tray -> no payload allocation or IPC work.
-        let update =
-            cb.feedback
-                .as_ref()
-                .filter(|f| f.counts_active())
-                .map(|_| super::CountUpdate {
-                    key: name.clone(),
-                    count: data.key_count(name),
-                    date: data.today.clone(),
-                    revision: data.revision(),
-                });
+        // No subscriber in tray -> no payload allocation or IPC work. While a
+        // deferred day base is still unloaded, suppress absolute snapshots so
+        // a subscriber cannot replace its last known day with a delta-only
+        // total; change_tx still wakes consumers to fetch the authoritative
+        // value once the base has been loaded.
+        let needs_base = data.needs_base();
+        let update = cb
+            .feedback
+            .as_ref()
+            .filter(|f| f.counts_active() && !needs_base)
+            .map(|_| super::CountUpdate {
+                key: name.clone(),
+                count: data.key_count(name),
+                date: data.today.clone(),
+                revision: data.revision(),
+            });
         drop(data);
         if let Some(update) = update {
             cb.feedback.as_ref().unwrap().publish_count(update);
@@ -162,6 +167,27 @@ mod tests {
         drop(rx);
         assert!(!bus.is_active());
     }
+    #[test]
+    fn absolute_counts_are_suppressed_while_day_base_is_pending() {
+        let cb = callback();
+        let bus = cb.feedback.as_ref().unwrap();
+        let mut counts = bus.subscribe_counts();
+        let changes = cb.change_tx.subscribe();
+        {
+            let mut data = cb.data.write();
+            let date = data.today.clone();
+            data.force_current_need_base_for_test(&date);
+            data.base_counts.insert("a".into(), 100);
+        }
+        process_event(&EventType::KeyRelease(rdev::Key::KeyA), &cb);
+        assert!(
+            counts.try_recv().is_err(),
+            "delta-only counts must not be published before the base loads"
+        );
+        assert!(changes.has_changed().unwrap());
+        assert_eq!(cb.data.read().key_count("a"), 101);
+    }
+
     #[test]
     fn paused_input_and_mouse_motion_never_notify_statistics() {
         let cb = callback();

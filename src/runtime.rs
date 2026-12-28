@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
+    io::Write,
     path::{Component, Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -59,6 +60,10 @@ struct ImportJournal {
     signature: String,
     mode: String,
     completed: Vec<String>,
+    /// Merge stage whose commit was started but not yet confirmed in the
+    /// journal. Legacy journals omit this field and load as `None`.
+    #[serde(default)]
+    pending_stage: Option<String>,
 }
 
 impl ImportJournal {
@@ -85,7 +90,9 @@ pub enum RuntimeMode {
     /// adopted once.
     DesktopPortable,
     /// Optional localhost API service rooted at its working directory: reads
-    /// `config.json` there when present, but never inherits desktop fallbacks.
+    /// `config.json` there when present, adopts a bare working-directory
+    /// `monitor.sqlite` when creating the first config, and never inherits the
+    /// executable/per-user desktop fallbacks.
     CompatService,
     /// Smoke/resource verification: always uses defaults under an isolated
     /// temp root and never reads user config, working-directory databases or
@@ -151,6 +158,10 @@ pub struct Runtime {
     /// revision. Live input events only add the tiny in-memory overlay, so
     /// typing never rescans summary tables, archives or raw minute rows.
     history_cache: Mutex<Vec<HistoryCacheEntry>>,
+    #[cfg(test)]
+    day_base_load_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
+    #[cfg(test)]
+    journal_completion_failure: Mutex<Option<String>>,
 }
 impl Runtime {
     pub async fn start(data_dir: PathBuf) -> Result<Arc<Self>, String> {
@@ -279,6 +290,10 @@ impl Runtime {
             report_cache: Mutex::new(None),
             previous_cache: Mutex::new(None),
             history_cache: Mutex::new(Vec::new()),
+            #[cfg(test)]
+            day_base_load_hook: Mutex::new(None),
+            #[cfg(test)]
+            journal_completion_failure: Mutex::new(None),
         });
         if capture {
             listener::start_with_feedback(
@@ -296,6 +311,62 @@ impl Runtime {
         *runtime.timer.lock() = Some(timer);
         Ok(runtime)
     }
+    #[cfg(test)]
+    fn invoke_day_base_load_hook(&self, date: &str) {
+        let hook = self.day_base_load_hook.lock().clone();
+        if let Some(hook) = hook {
+            hook(date);
+        }
+    }
+
+    #[cfg(not(test))]
+    fn invoke_day_base_load_hook(&self, _date: &str) {}
+
+    fn load_day_base_outside_data_lock(
+        &self,
+        db: &Database,
+        date: &str,
+    ) -> Result<crate::database::DayBase, String> {
+        self.invoke_day_base_load_hook(date);
+        db.load_day_base_checked(date)
+    }
+
+    /// Load any deferred persisted day bases while holding the database lock
+    /// but never holding the data write lock across DB I/O. A rotation during
+    /// the unlocked load changes the pending set; loop until it is stable.
+    fn ensure_day_bases_for_db(
+        &self,
+        db: &Database,
+        sync_date: bool,
+    ) -> Result<(), String> {
+        loop {
+            let needed = {
+                let mut data = self.data.write();
+                if sync_date {
+                    data.sync_date_and_needed_bases()
+                } else {
+                    data.needed_day_bases()
+                }
+            };
+            if needed.is_empty() {
+                return Ok(());
+            }
+            let mut loaded = Vec::with_capacity(needed.len());
+            for date in needed {
+                let base = self
+                    .load_day_base_outside_data_lock(db, &date)
+                    .map_err(|e| format!("读取 {date} 基础统计失败：{e}"))?;
+                loaded.push((date, base));
+            }
+            let mut data = self.data.write();
+            for (date, base) in loaded {
+                data.apply_loaded_day_base(&date, base);
+            }
+            if !data.needs_base() {
+                return Ok(());
+            }
+        }
+    }
     pub fn flush(&self) -> Result<(), String> {
         let _operation = self.operation.lock();
         // Even a clean flush retries a degraded database connection so pending
@@ -311,9 +382,12 @@ impl Runtime {
         let result: Result<(), String> = (|| {
             if data_dirty {
                 let mut db = self.db.lock();
-                let batch = {
+                let batch = loop {
+                    self.ensure_day_bases_for_db(&db, true)?;
                     let mut data = self.data.write();
-                    data.prepare_flush_checked(&db)?
+                    if let Some(batch) = data.prepare_flush_if_ready() {
+                        break batch;
+                    }
                 };
                 batch.persist(&mut db)?;
                 drop(db);
@@ -461,7 +535,7 @@ impl Runtime {
     /// stats refresh, for no consumer.
     pub fn status(&self) -> Value {
         let paused = self.data.read().paused;
-        json!({"paused":paused,"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"log_path":self.config.log.file,"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs,
+        json!({"paused":paused,"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"log_path":self.config.log.file,"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs,"foreground_error":self.foreground.last_error(),
             "activity_archive": {"enabled":self.config.activity_archive.enabled,"keep_days":self.config.activity_archive.keep_days,"status":*self.archive_status.lock()}})
     }
     /// Foreground app usage time report, independent of the input journal.
@@ -615,11 +689,10 @@ impl Runtime {
         }
         result
     }
-    /// Merge a renamed app into another identity. Category mapping and all
-    /// historical usage buckets must both succeed before caches are cleared.
+    /// Merge a renamed app into another identity. Usage buckets and category
+    /// mapping move in one foreground-store transaction before caches clear.
     pub fn merge_app(&self, from: &str, to: &str) -> Result<(), String> {
         self.foreground.merge_app(from, to)?;
-        self.category_store().merge_app(from, to)?;
         *self.report_cache.lock() = None;
         *self.previous_cache.lock() = None;
         self.history_cache.lock().clear();
@@ -638,24 +711,37 @@ impl Runtime {
         self.report_cache.lock().take();
         self.previous_cache.lock().take();
         self.history_cache.lock().clear();
+        self.activity.lock().clear_archive_cache();
     }
     /// Memory-only catch-up on show/subscribe or a lagged bounded stream.
     pub fn live_key_counts(&self) -> Vec<listener::CountUpdate> {
-        let data = self.data.read();
-        let revision = data.revision();
-        data.counts_in_range("0001-01-01", "9999-12-31")
-            .into_iter()
-            .flat_map(|(date, counts)| {
-                counts
-                    .into_iter()
-                    .map(move |(key, count)| listener::CountUpdate {
-                        key: key.into(),
-                        count,
-                        date: date.clone(),
-                        revision,
-                    })
-            })
-            .collect()
+        loop {
+            {
+                let data = self.data.read();
+                if !data.needs_base() {
+                    let revision = data.revision();
+                    return data
+                        .counts_in_range("0001-01-01", "9999-12-31")
+                        .into_iter()
+                        .flat_map(|(date, counts)| {
+                            counts
+                                .into_iter()
+                                .map(move |(key, count)| listener::CountUpdate {
+                                    key: key.into(),
+                                    count,
+                                    date: date.clone(),
+                                    revision,
+                                })
+                        })
+                        .collect();
+                }
+            }
+            let db = self.db.lock();
+            if let Err(error) = self.ensure_day_bases_for_db(&db, false) {
+                twarn!("runtime", "加载实时按键计数的基础统计失败：{error}");
+                return Vec::new();
+            }
+        }
     }
     pub fn change_receiver(&self) -> watch::Receiver<()> {
         self.change_tx.subscribe()
@@ -682,12 +768,25 @@ impl Runtime {
         // Reuse the last report while in-memory data is unchanged. Revision is
         // bumped on every event/flush/import, so this is always fresh.
         let revision = self.data.read().revision();
-        // Avoid allocating two Strings on every cache hit (the common case
-        // during idle/focus refresh): compare borrowed keys in place.
-        if let Some(cached) = self.report_cache.lock().as_ref() {
-            let (cs, ce, cr) = &cached.0;
-            if *cr == revision && cs == start && ce == end {
-                return Ok(cached.1.clone());
+        // A cached report is only reusable while the database is healthy: a
+        // degraded fallback result (or unsynced state) must be recomputed so
+        // recovery and fallback data are never served stale. Aggregated
+        // history is dropped as well; the previous-period cache only ever
+        // holds healthy results and remains valid historical data.
+        let was_degraded = {
+            let db = self.db.lock();
+            db.read_degraded() || db.needs_sync()
+        };
+        if was_degraded {
+            *self.report_cache.lock() = None;
+            self.history_cache.lock().clear();
+        } else {
+            let cached = self.report_cache.lock();
+            if let Some(cached) = cached.as_ref() {
+                let (cs, ce, cr) = &cached.0;
+                if *cr == revision && cs == start && ce == end {
+                    return Ok(cached.1.clone());
+                }
             }
         }
         let key = (start.to_string(), end.to_string(), revision);
@@ -699,37 +798,51 @@ impl Runtime {
         let current = self.period(start, end)?;
         // Historical previous period is immutable while typing: reuse the
         // cached result unless persisted data changed (flush/import/rollover).
+        // Only a non-degraded result may enter the cache so fallback values do
+        // not outlive the failure that required them.
         let prev_rev = self.data.read().persist_revision();
-        let previous = {
+        let (previous, new_previous_entry) = {
             let cached = self.previous_cache.lock();
             let hit = cached.as_ref().map_or(false, |((s, e, r), _)| {
                 *r == prev_rev && s == &previous_start && e == &previous_end
             });
             if hit {
-                cached.as_ref().unwrap().1.clone()
+                (cached.as_ref().unwrap().1.clone(), None)
             } else {
                 // Release the cache lock before the DB query (no reentrancy).
                 drop(cached);
                 let value = self.period(&previous_start, &previous_end)?;
                 let shared = Arc::new(value);
-                *self.previous_cache.lock() = Some((
-                    (previous_start.clone(), previous_end.clone(), prev_rev),
+                (
                     shared.clone(),
-                ));
-                shared
+                    Some((
+                        (previous_start.clone(), previous_end.clone(), prev_rev),
+                        shared,
+                    )),
+                )
             }
         };
-        // Unwrap the shared previous-period value once per cache miss (the
-        // previous_cache keeps its own Arc); `json!` needs an owned Value.
-        let previous = Arc::unwrap_or_clone(previous);
         let degraded = {
             let db = self.db.lock();
             db.read_degraded() || db.needs_sync()
         };
+        if !degraded {
+            if let Some(entry) = new_previous_entry {
+                *self.previous_cache.lock() = Some(entry);
+            }
+        }
+        // Unwrap the shared previous-period value once per cache miss (the
+        // previous_cache keeps its own Arc); `json!` needs an owned Value.
+        let previous = Arc::unwrap_or_clone(previous);
         let value = Arc::new(json!({
             "start":start,"end":end,"previous_start":previous_start,"previous_end":previous_end,"current":current,"previous":previous,"degraded":degraded
         }));
-        *self.report_cache.lock() = Some((key, value.clone()));
+        if degraded {
+            *self.report_cache.lock() = None;
+            self.history_cache.lock().clear();
+        } else {
+            *self.report_cache.lock() = Some((key, value.clone()));
+        }
         Ok(value)
     }
     fn persisted_period(
@@ -791,15 +904,18 @@ impl Runtime {
         });
         let mut cache = self.history_cache.lock();
         cache.retain(|entry| entry.persist_revision == persist_revision);
-        if cache.len() >= 4 {
-            cache.remove(0);
+        if !degraded {
+            cache.retain(|entry| entry.start.as_str() != start || entry.end.as_str() != end);
+            if cache.len() >= 4 {
+                cache.remove(0);
+            }
+            cache.push(HistoryCacheEntry {
+                start: start.to_string(),
+                end: end.to_string(),
+                persist_revision,
+                period: period.clone(),
+            });
         }
-        cache.push(HistoryCacheEntry {
-            start: start.to_string(),
-            end: end.to_string(),
-            persist_revision,
-            period: period.clone(),
-        });
         Ok(period)
     }
     fn period(&self, start: &str, end: &str) -> Result<Value, String> {
@@ -814,17 +930,24 @@ impl Runtime {
             persist_revision,
         ) = {
             let db = self.db.lock();
-            let mut d = self.data.write();
-            d.ensure_day_bases(&db)?;
-            let snapshot = (
-                d.counts_in_range(start, end),
-                d.apps_in_range(start, end),
-                d.peaks_in_range(start, end),
-                d.pending_in_range(start, end),
-                d.revision(),
-                d.persist_revision(),
-            );
-            drop(d);
+            let snapshot = loop {
+                self.ensure_day_bases_for_db(&db, true)?;
+                let d = self.data.read();
+                if d.needs_base() {
+                    drop(d);
+                    continue;
+                }
+                let snapshot = (
+                    d.counts_in_range(start, end),
+                    d.apps_in_range(start, end),
+                    d.peaks_in_range(start, end),
+                    d.pending_in_range(start, end),
+                    d.revision(),
+                    d.persist_revision(),
+                );
+                drop(d);
+                break snapshot;
+            };
             drop(db);
             snapshot
         };
@@ -908,14 +1031,21 @@ impl Runtime {
         let (days, pending, unflushed) = {
             let db = self.db.lock();
             db.reset_read_degraded();
-            let mut data = self.data.write();
-            data.ensure_day_bases(&db)?;
-            let snapshot = (
-                data.snapshot_days(),
-                data.activity.pending.clone(),
-                data.has_pending_changes(),
-            );
-            drop(data);
+            let snapshot = loop {
+                self.ensure_day_bases_for_db(&db, true)?;
+                let data = self.data.read();
+                if data.needs_base() {
+                    drop(data);
+                    continue;
+                }
+                let snapshot = (
+                    data.snapshot_days(),
+                    data.activity.pending.clone(),
+                    data.has_pending_changes(),
+                );
+                drop(data);
+                break snapshot;
+            };
             drop(db);
             snapshot
         };
@@ -1037,23 +1167,22 @@ impl Runtime {
         };
         match journal {
             Some(journal) => {
+                let serialized =
+                    serde_json::to_string(journal).map_err(|e| e.to_string())?;
                 let tmp = path.with_extension("json.tmp");
-                std::fs::write(
-                    &tmp,
-                    serde_json::to_string(journal).map_err(|e| e.to_string())?,
-                )
-                .map_err(|e| format!("写入导入日志失败：{e}"))?;
-                if let Err(first_err) = std::fs::rename(&tmp, path) {
-                    // Windows rename does not replace an existing file.
-                    if path.exists() {
-                        std::fs::remove_file(path)
-                            .map_err(|e| format!("替换导入日志失败：{e}"))?;
-                        std::fs::rename(&tmp, path)
-                            .map_err(|e| format!("提交导入日志失败：{e}"))?;
-                    } else {
-                        let _ = std::fs::remove_file(&tmp);
-                        return Err(format!("提交导入日志失败：{first_err}"));
-                    }
+                let mut file = std::fs::File::create(&tmp)
+                    .map_err(|e| format!("写入导入日志失败：{e}"))?;
+                file.write_all(serialized.as_bytes())
+                    .map_err(|e| format!("写入导入日志失败：{e}"))?;
+                file.sync_all()
+                    .map_err(|e| format!("同步导入日志失败：{e}"))?;
+                drop(file);
+                // `std::fs::rename` replaces an existing target atomically on
+                // Windows as well; never delete the old journal first or a
+                // failed rename leaves no checkpoint at all.
+                if let Err(error) = std::fs::rename(&tmp, path) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(format!("提交导入日志失败：{error}"));
                 }
                 Ok(())
             }
@@ -1093,31 +1222,115 @@ impl Runtime {
                 }
             }
         }
-        if let Some(existing) = guard.as_ref() {
+        if let Some(existing) = (*guard).clone() {
             if existing.signature == signature && existing.mode == mode_name {
-                return Ok(existing.clone());
+                if let Some(stage) = &existing.pending_stage {
+                    if mode == ImportMode::Merge {
+                        return Err(format!(
+                            "上次合并导入在阶段 {stage} 完成前中断，无法确认该阶段是否已写入；请确认数据后改用覆盖导入（Overwrite）重试"
+                        ));
+                    }
+                    let mut cleared = existing.clone();
+                    cleared.pending_stage = None;
+                    Self::persist_import_journal_at(path.as_deref(), Some(&cleared))?;
+                    *guard = Some(cleared.clone());
+                    return Ok(cleared);
+                }
+                return Ok(existing);
             }
         }
         let fresh = ImportJournal {
             signature: signature.to_string(),
             mode: mode_name.to_string(),
             completed: Vec::new(),
+            pending_stage: None,
         };
         Self::persist_import_journal_at(path.as_deref(), Some(&fresh))?;
         *guard = Some(fresh.clone());
         Ok(fresh)
     }
 
-    fn record_import_stage(
+    fn run_import_stage<F>(
         &self,
         journal: &mut ImportJournal,
         stage: &str,
-    ) -> Result<(), String> {
-        if !journal.is_done(stage) {
-            journal.completed.push(stage.to_string());
+        mode: ImportMode,
+        commit: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce() -> Result<(), String>,
+    {
+        if journal.is_done(stage) {
+            return Ok(());
         }
-        *self.import_journal.lock() = Some(journal.clone());
-        Self::persist_import_journal_at(self.import_journal_path().as_deref(), Some(journal))
+        if mode == ImportMode::Merge {
+            // Persist intent before the non-idempotent stage commits so a
+            // crash between commit and completion cannot be auto-retried.
+            journal.pending_stage = Some(stage.to_string());
+            if let Err(error) = Self::persist_import_journal_at(
+                self.import_journal_path().as_deref(),
+                Some(journal),
+            ) {
+                journal.pending_stage = None;
+                return Err(error);
+            }
+            *self.import_journal.lock() = Some(journal.clone());
+        }
+        match commit() {
+            Ok(()) => {
+                if !journal.is_done(stage) {
+                    journal.completed.push(stage.to_string());
+                }
+                journal.pending_stage = None;
+                *self.import_journal.lock() = Some(journal.clone());
+                if self.take_journal_completion_failure(stage) {
+                    return Err(format!(
+                        "写入导入日志失败：阶段 {stage} 完成记录落盘中断"
+                    ));
+                }
+                Self::persist_import_journal_at(
+                    self.import_journal_path().as_deref(),
+                    Some(journal),
+                )
+            }
+            Err(error) => {
+                // The stage transaction failed before committing; clear the
+                // unconfirmed intent so an explicit retry can resume from the
+                // previously completed stages.
+                if journal.pending_stage.is_some() {
+                    journal.pending_stage = None;
+                    *self.import_journal.lock() = Some(journal.clone());
+                    if let Err(clear_error) = Self::persist_import_journal_at(
+                        self.import_journal_path().as_deref(),
+                        Some(journal),
+                    ) {
+                        twarn!(
+                            "runtime",
+                            "导入阶段 {} 失败后清除预写日志失败：{}",
+                            stage,
+                            clear_error
+                        );
+                    }
+                }
+                Err(error)
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn take_journal_completion_failure(&self, stage: &str) -> bool {
+        let mut hook = self.journal_completion_failure.lock();
+        if hook.as_deref() == Some(stage) {
+            *hook = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    #[cfg(not(test))]
+    fn take_journal_completion_failure(&self, _stage: &str) -> bool {
+        false
     }
 
     fn clear_import_journal(&self) {
@@ -1198,6 +1411,12 @@ impl Runtime {
             } else {
                 None
             };
+        if let Some(rows) = &foreground_rows {
+            // Validate before writing any other stage or touching the open
+            // foreground session, so a malformed row cannot leave a partial
+            // import that is impossible to retry cleanly.
+            crate::foreground_time::UsageStore::validate_backup_rows(rows, mode)?;
+        }
         // Network traffic is optional too: old backups have no such field and
         // importing one must not wipe already-collected traffic totals.
         let network_rows: Option<Vec<crate::network_monitor::DailyTraffic>> =
@@ -1239,40 +1458,32 @@ impl Runtime {
             })
             .unwrap_or_default();
         let result = (|| {
-            if !journal.is_done("day_stats") {
-                db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates)?;
-                self.record_import_stage(&mut journal, "day_stats")?;
-            }
+            self.run_import_stage(&mut journal, "day_stats", mode, || {
+                db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates)
+            })?;
             for (index, meta) in metadata.into_iter().enumerate() {
                 let stage = format!("metadata:{index}:{}", meta.date);
-                if journal.is_done(&stage) {
-                    continue;
-                }
-                db.import_daily_summary(&meta.date, meta.peak_kps, meta.peak_cps, mode)?;
-                db.import_daily_app_stats(&meta.date, &meta.apps, mode)?;
-                self.record_import_stage(&mut journal, &stage)?;
+                self.run_import_stage(&mut journal, &stage, mode, || {
+                    db.import_daily_summary(&meta.date, meta.peak_kps, meta.peak_cps, mode)?;
+                    db.import_daily_app_stats(&meta.date, &meta.apps, mode)
+                })?;
             }
-            if !journal.is_done("activity") {
-                {
-                    let mut activity = self.activity.lock();
-                    match mode {
-                        ImportMode::Merge => activity.merge_import(&rows)?,
-                        ImportMode::Overwrite => activity.replace_import(&rows)?,
-                    }
+            self.run_import_stage(&mut journal, "activity", mode, || {
+                let mut activity = self.activity.lock();
+                match mode {
+                    ImportMode::Merge => activity.merge_import(&rows),
+                    ImportMode::Overwrite => activity.replace_import(&rows),
                 }
-                self.record_import_stage(&mut journal, "activity")?;
-            }
+            })?;
             if let Some(fg) = &foreground_rows {
-                if !journal.is_done("foreground") {
-                    self.foreground.import_backup(fg, mode)?;
-                    self.record_import_stage(&mut journal, "foreground")?;
-                }
+                self.run_import_stage(&mut journal, "foreground", mode, || {
+                    self.foreground.import_backup(fg, mode)
+                })?;
             }
             if let Some(net) = &network_rows {
-                if !journal.is_done("network") {
-                    self.network.import_backup(net, mode)?;
-                    self.record_import_stage(&mut journal, "network")?;
-                }
+                self.run_import_stage(&mut journal, "network", mode, || {
+                    self.network.import_backup(net, mode)
+                })?;
             }
             Ok::<_, String>(())
         })();
@@ -1533,15 +1744,17 @@ fn load_config(dir: &Path, mode: RuntimeMode) -> Result<Config, String> {
             let cwd = std::env::current_dir().ok();
             load_config_with(dir, exe_dir.as_deref(), cwd.as_deref())
         }
-        RuntimeMode::CompatService => load_config_with(dir, None, None),
+        RuntimeMode::CompatService => load_config_with(dir, None, Some(dir)),
     }
 }
 
 /// Load (or create) `dir/config.json`. Relative database paths are persisted
 /// as relative strings so moving a portable directory keeps pointing at the
 /// moved `db` folder; they are resolved and containment-checked by
-/// [`prepare_runtime_config`]. Legacy executable/cwd fallbacks are only used
-/// when explicit paths are supplied for the portable desktop mode.
+/// [`prepare_runtime_config`]. Legacy executable fallback and bare
+/// working-directory database adoption are only used when explicit paths are
+/// supplied: portable desktop passes its exe/cwd directories, while compat
+/// service passes its working directory as `cwd` to preserve bare-db adoption.
 fn load_config_with(
     dir: &Path,
     exe_dir: Option<&Path>,
@@ -1662,6 +1875,8 @@ mod tests {
             report_cache: Mutex::new(None),
             previous_cache: Mutex::new(None),
             history_cache: Mutex::new(Vec::new()),
+            day_base_load_hook: Mutex::new(None),
+            journal_completion_failure: Mutex::new(None),
         }
     }
     fn runtime() -> Runtime {
@@ -2885,5 +3100,729 @@ mod tests {
         let plain = load_config_with(&plain_data, None, None).unwrap();
         assert_eq!(plain.database.sqlite.path, "monitor.sqlite");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn report_loads_deferred_day_base_without_blocking_input_hot_path() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Barrier;
+        use std::time::{Duration as StdDuration, Instant};
+
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let mut db = Database::new(":memory:");
+        db.upsert_day_snapshot(
+            &today,
+            &HashMap::from([("a".to_string(), 100u64)]),
+            (0, 0),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let rt = Arc::new(runtime_with_db(db));
+        rt.data
+            .write()
+            .force_current_need_base_for_test(&today);
+
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let first = Arc::new(AtomicBool::new(true));
+        {
+            let entered = Arc::clone(&entered);
+            let release = Arc::clone(&release);
+            let first = Arc::clone(&first);
+            let target = today.clone();
+            *rt.day_base_load_hook.lock() = Some(Arc::new(move |date: &str| {
+                if date == target && first.swap(false, Ordering::SeqCst) {
+                    let _ = entered.wait();
+                    let _ = release.wait();
+                }
+            }));
+        }
+
+        let report_rt = Arc::clone(&rt);
+        let report_day = today.clone();
+        let report_handle =
+            std::thread::spawn(move || report_rt.report(&report_day, &report_day));
+        let _ = entered.wait();
+
+        let data = Arc::clone(&rt.data);
+        let (event_done_tx, event_done_rx) = std::sync::mpsc::channel();
+        let event_handle = std::thread::spawn(move || {
+            data.write().record_event(
+                "b",
+                crate::data::EventKind::Keyboard,
+                &Arc::from("test.exe"),
+            );
+            event_done_tx.send(()).unwrap();
+        });
+        let started = Instant::now();
+        let event_result = event_done_rx.recv_timeout(StdDuration::from_millis(1000));
+        let elapsed = started.elapsed();
+        let _ = release.wait();
+        let report = report_handle
+            .join()
+            .unwrap()
+            .expect("report must finish after the base load resumes");
+        event_handle.join().unwrap();
+
+        assert!(
+            event_result.is_ok(),
+            "record_event must not block while a day base is loading ({elapsed:?})"
+        );
+        assert!(elapsed < StdDuration::from_millis(1000), "{elapsed:?}");
+        assert_eq!(report["current"]["counts"]["a"], 100);
+        assert_eq!(report["current"]["counts"]["b"], 1);
+        assert_eq!(report["current"]["totals"]["total"], 101);
+        assert!(!rt.data.read().needs_base());
+
+        rt.flush().unwrap();
+        {
+            let db = rt.db.lock();
+            assert_eq!(db.get_stats_for_day(&today).get("a"), Some(&100));
+            assert_eq!(db.get_stats_for_day(&today).get("b"), Some(&1));
+        }
+        assert!(!rt.data.read().needs_base());
+        assert!(!rt.data.read().has_pending_changes());
+    }
+
+    #[test]
+    fn report_cache_does_not_keep_degraded_fallback_results() {
+        let day = "2000-01-10";
+        let prev = "2000-01-09";
+        let apps_for = |app: &str, date: &str| {
+            HashMap::from([(
+                date.to_string(),
+                HashMap::from([(app.to_string(), (1u64, 0u64))]),
+            )])
+        };
+        let primary =
+            crate::database::tests::FakeBackend::new(crate::database::BackendType::MongoDb);
+        primary.seed_day(
+            day,
+            HashMap::from([("a".into(), 5)]),
+            Some((1, 1)),
+            apps_for("app.exe", day),
+        );
+        primary.seed_day(
+            prev,
+            HashMap::from([("a".into(), 7)]),
+            Some((1, 1)),
+            apps_for("prev.exe", prev),
+        );
+        let fallback =
+            crate::database::tests::FakeBackend::new(crate::database::BackendType::Sqlite);
+        fallback.seed_day(
+            day,
+            HashMap::from([("a".into(), 3)]),
+            Some((1, 1)),
+            apps_for("fb.exe", day),
+        );
+        fallback.seed_day(
+            prev,
+            HashMap::from([("a".into(), 4)]),
+            Some((1, 1)),
+            apps_for("fbprev.exe", prev),
+        );
+        let db = crate::database::tests::database_with_fake_backends(primary.clone(), fallback);
+        let rt = runtime_with_db(db);
+
+        primary.set_fail_reads(true);
+        let degraded = rt.report(day, day).unwrap();
+        assert_eq!(degraded["degraded"], true);
+        assert_eq!(degraded["current"]["counts"]["a"], 3);
+        assert_eq!(degraded["previous"]["counts"]["a"], 4);
+        assert!(rt.report_cache.lock().is_none());
+        assert!(
+            rt.previous_cache.lock().is_none(),
+            "fallback previous result must not be cached"
+        );
+
+        primary.set_fail_reads(false);
+        rt.db.lock().clear_remote_backoff_for_test();
+        let recovered = rt.report(day, day).unwrap();
+        assert_eq!(recovered["degraded"], false);
+        assert_eq!(recovered["current"]["counts"]["a"], 5);
+        assert_eq!(recovered["previous"]["counts"]["a"], 7);
+        assert!(rt.report_cache.lock().is_some());
+        assert!(rt.previous_cache.lock().is_some());
+
+        // Another observed primary failure invalidates the healthy caches
+        // instead of serving them indefinitely.
+        primary.set_fail_reads(true);
+        rt.db
+            .lock()
+            .stats_by_day_checked(day, day)
+            .expect("fallback has data");
+        let degraded_again = rt.report(day, day).unwrap();
+        assert_eq!(degraded_again["degraded"], true);
+        assert_eq!(degraded_again["current"]["counts"]["a"], 3);
+        assert_eq!(degraded_again["previous"]["counts"]["a"], 7);
+        assert_ne!(degraded_again["previous"]["counts"]["a"], 4);
+        assert!(rt.report_cache.lock().is_none());
+        assert!(rt.history_cache.lock().is_empty());
+    }
+
+    #[test]
+    fn live_key_counts_loads_persisted_base_after_day_rollback() {
+        let d1 = "2000-01-10";
+        let d2 = Local::now().format("%Y-%m-%d").to_string();
+        let mut db = Database::new(":memory:");
+        db.upsert_day_snapshot(
+            d1,
+            &HashMap::from([("a".to_string(), 100u64)]),
+            (0, 0),
+            &HashMap::new(),
+        )
+        .unwrap();
+        let rt = runtime_with_db(db);
+        rt.data.write().rotate_day_for_test(d1);
+        let loaded = rt.live_key_counts();
+        assert!(
+            loaded
+                .iter()
+                .any(|u| u.key == "a" && u.date.as_str() == d1 && u.count == 100),
+            "{loaded:?}"
+        );
+
+        rt.data.write().rotate_day_for_test(&d2);
+        let now_sec = Local::now().timestamp();
+        rt.data.write().record_event_on_day_for_test(
+            &d2,
+            now_sec,
+            "b",
+            crate::data::EventKind::Keyboard,
+            &Arc::from("test.exe"),
+        );
+        rt.flush().unwrap();
+
+        rt.data.write().rotate_day_for_test(d1);
+        rt.data.write().record_event_on_day_for_test(
+            d1,
+            947_462_400,
+            "a",
+            crate::data::EventKind::Keyboard,
+            &Arc::from("test.exe"),
+        );
+        assert!(rt.data.read().needs_base());
+        let updates = rt.live_key_counts();
+        assert!(
+            updates
+                .iter()
+                .any(|u| u.key == "a" && u.date.as_str() == d1 && u.count == 101),
+            "{updates:?}"
+        );
+        assert_eq!(rt.data.read().get_key_counts().get("a"), Some(&101));
+        assert!(!rt.data.read().needs_base());
+        let report = rt.report(d1, d1).unwrap();
+        assert_eq!(report["current"]["counts"]["a"], 101);
+    }
+
+    #[test]
+    fn release_ui_memory_clears_decoded_archive_cache() {
+        let rt = runtime();
+        let archived_at = Local::now() - Duration::days(2);
+        let archived_minute = archived_at.timestamp().div_euclid(60) * 60;
+        let archived_date = archived_at.format("%Y-%m-%d").to_string();
+        {
+            let mut activity = rt.activity.lock();
+            activity
+                .replace_import(&[crate::analytics::Bucket {
+                    minute: archived_minute,
+                    date: archived_date.clone(),
+                    app: "old.exe".into(),
+                    keys: 7,
+                    clicks: 2,
+                    scrolls: 0,
+                    active_mask: 3,
+                }])
+                .unwrap();
+            let cutoff = crate::activity_archive::utc_day(archived_minute) + 1;
+            activity.archive_one_day(cutoff).unwrap().unwrap();
+        }
+        let first = rt.report(&archived_date, &archived_date).unwrap();
+        assert_eq!(first["current"]["activity"]["apps"][0]["app"], "old.exe");
+        assert!(rt.activity.lock().archive_cache_len_for_test() > 0);
+        assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 1);
+
+        rt.release_ui_memory();
+        assert_eq!(rt.activity.lock().archive_cache_len_for_test(), 0);
+        assert!(rt.report_cache.lock().is_none());
+        assert!(rt.previous_cache.lock().is_none());
+        assert!(rt.history_cache.lock().is_empty());
+
+        let second = rt.report(&archived_date, &archived_date).unwrap();
+        assert_eq!(second, first);
+        assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 2);
+        assert_eq!(rt.activity.lock().archive_cache_len_for_test(), 1);
+    }
+
+    #[test]
+    fn invalid_foreground_import_is_rejected_before_any_stage_or_session_change() {
+        let day = "2000-01-10".to_string();
+        let minute = 947_462_400i64;
+        let rt = runtime();
+        let base = crate::foreground_time::now_secs() - 10;
+        rt.foreground
+            .on_focus_change(Arc::from("code.exe"), 0, base)
+            .unwrap();
+        let backup_with_foreground = |foreground: Value| {
+            json!({
+                "schema": "flowdesk-desktop/v1",
+                "legacy": { "records": { &day: { "a": 50u64 } } },
+                "metadata": [{
+                    "date": &day,
+                    "peak_kps": 5u64,
+                    "peak_cps": 4u64,
+                    "apps": { "test.exe": [3u64, 2u64] }
+                }],
+                "activity": [{
+                    "minute": minute,
+                    "date": &day,
+                    "app": "test.exe",
+                    "keys": 9,
+                    "clicks": 0,
+                    "scrolls": 0,
+                    "active_mask": 1
+                }],
+                "foreground": foreground
+            })
+            .to_string()
+        };
+        let duplicate = backup_with_foreground(json!([
+            { "date": &day, "app": "dupe.exe", "seconds": 30u64 },
+            { "date": &day, "app": "dupe.exe", "seconds": 40u64 }
+        ]));
+        let err = rt
+            .import(&duplicate, ImportMode::Overwrite)
+            .expect_err("duplicate foreground rows must be rejected");
+        assert!(err.contains("重复"), "{err}");
+        assert!(!rt.data.read().paused);
+        {
+            let db = rt.db.lock();
+            assert!(db.get_stats_for_day(&day).is_empty());
+            assert_eq!(db.get_daily_summary(&day), None);
+            assert!(db.get_daily_app_stats_range(&day, &day).is_empty());
+        }
+        assert!(rt.foreground.snapshot().unwrap().is_empty());
+        assert!(rt.activity.lock().range(&day, &day).unwrap().is_empty());
+        assert_eq!(
+            rt.foreground.open_session_for_test(),
+            Some(("code.exe".to_string(), base))
+        );
+
+        let invalid_date = backup_with_foreground(json!([
+            { "date": "2000-13-40", "app": "code.exe", "seconds": 30u64 }
+        ]));
+        assert!(rt
+            .import(&invalid_date, ImportMode::Overwrite)
+            .is_err());
+        assert!(!rt.data.read().paused);
+        assert_eq!(
+            rt.foreground.open_session_for_test(),
+            Some(("code.exe".to_string(), base))
+        );
+
+        let corrected = backup_with_foreground(json!([
+            { "date": &day, "app": "code.exe", "seconds": 40u64 },
+            { "date": &day, "app": "chrome.exe", "seconds": 60u64 }
+        ]));
+        rt.import(&corrected, ImportMode::Overwrite).unwrap();
+        assert_eq!(rt.foreground.open_session_for_test(), None);
+        {
+            let db = rt.db.lock();
+            assert_eq!(db.get_stats_for_day(&day).get("a"), Some(&50));
+            assert_eq!(db.get_daily_summary(&day), Some((5, 4)));
+            assert_eq!(
+                db.get_daily_app_stats_range(&day, &day).get("test.exe"),
+                Some(&(3, 2))
+            );
+        }
+        let fg_rows: HashMap<String, u64> = rt
+            .foreground
+            .snapshot()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.date.as_str() == day.as_str())
+            .map(|r| (r.app, r.seconds))
+            .collect();
+        assert_eq!(fg_rows.get("code.exe"), Some(&40));
+        assert_eq!(fg_rows.get("chrome.exe"), Some(&60));
+        assert!(!rt.activity.lock().range(&day, &day).unwrap().is_empty());
+        let report = rt.report(&day, &day).unwrap();
+        assert_eq!(report["current"]["counts"]["a"], 50);
+        assert_eq!(report["current"]["activity"]["apps"][0]["keys"], 9);
+    }
+
+    #[test]
+    fn foreground_sampler_errors_are_exposed_in_status() {
+        let rt = runtime();
+        assert!(rt.status()["foreground_error"].is_null());
+        let base = crate::foreground_time::now_secs() - 20;
+        rt.foreground
+            .on_focus_change(Arc::from("code.exe"), 0, base)
+            .unwrap();
+        rt.foreground.block_writes_for_test();
+        assert!(rt
+            .foreground
+            .on_focus_change(Arc::from("chrome.exe"), 0, base + 5)
+            .is_err());
+        let status = rt.status();
+        let message = status["foreground_error"]
+            .as_str()
+            .expect("status must expose foreground write error");
+        assert!(message.contains("焦点切换"), "{message}");
+        assert!(
+            message.contains("readonly") || message.contains("不可写"),
+            "{message}"
+        );
+
+        assert!(rt
+            .foreground
+            .tick(Some("chrome.exe"), 0, base + 10)
+            .is_err());
+        let status = rt.status();
+        let message = status["foreground_error"]
+            .as_str()
+            .expect("status must update to the tick error");
+        assert!(message.contains("定时采样"), "{message}");
+        rt.foreground.unblock_writes_for_test();
+        rt.foreground.finish_at(base + 15).unwrap();
+    }
+
+    #[test]
+    fn merge_app_commits_usage_and_category_mapping_atomically() {
+        let dir = config_test_dir("merge-app-atomic");
+        let fg_path = dir.join("foreground.sqlite");
+        let mut rt = runtime();
+        rt.foreground =
+            crate::foreground_time::Sampler::new(&fg_path, Arc::new(AppMonitor::new())).unwrap();
+        let categories = rt.foreground.store().categories();
+        categories
+            .create_category(crate::categories::CategoryInput {
+                id: "work".into(),
+                name: "工作".into(),
+                color: "#a78bfa".into(),
+            })
+            .unwrap();
+        categories.assign_app("Old Tool.exe", "work").unwrap();
+
+        let base = 946_684_805i64;
+        rt.foreground
+            .on_focus_change(Arc::from("Old Tool.exe"), 0, base)
+            .unwrap();
+        rt.foreground
+            .on_focus_change(Arc::from("New Tool.exe"), 0, base + 10)
+            .unwrap();
+        rt.foreground.finish_at(base + 20).unwrap();
+        let day = rt.foreground.snapshot().unwrap()[0].date.clone();
+        let app_seconds = |report: &Value| -> HashMap<String, u64> {
+            report["apps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| {
+                    (
+                        a["app"].as_str().unwrap().to_string(),
+                        a["seconds"].as_u64().unwrap(),
+                    )
+                })
+                .collect()
+        };
+        let hour_seconds = |report: &Value| -> u64 {
+            report["by_hour"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|h| h["categories"].as_array().unwrap().iter())
+                .map(|c| c["seconds"].as_u64().unwrap())
+                .sum()
+        };
+
+        let before = rt.foreground_report(&day, &day).unwrap();
+        assert_eq!(before["total_seconds"], 20);
+        let apps = app_seconds(&before);
+        assert_eq!(apps.get("Old Tool.exe"), Some(&10));
+        assert_eq!(apps.get("New Tool.exe"), Some(&10));
+        assert_eq!(hour_seconds(&before), 20);
+        let assignments = categories.list_assignments().unwrap();
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0].process_name, "old tool.exe");
+        assert_eq!(assignments[0].category_id, "work");
+
+        {
+            let conn = rusqlite::Connection::open(&fg_path).unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_app_category_insert BEFORE INSERT ON app_category
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;
+                 CREATE TRIGGER fail_app_category_update BEFORE UPDATE ON app_category
+                 BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+            )
+            .unwrap();
+        }
+        let err = rt
+            .merge_app("Old Tool.exe", "New Tool.exe")
+            .expect_err("category write trigger must fail the merge");
+        assert!(err.contains("injected"), "{err}");
+        let after_error = rt.foreground_report(&day, &day).unwrap();
+        assert_eq!(after_error["total_seconds"], 20);
+        let apps = app_seconds(&after_error);
+        assert_eq!(apps.get("Old Tool.exe"), Some(&10));
+        assert_eq!(apps.get("New Tool.exe"), Some(&10));
+        assert_eq!(hour_seconds(&after_error), 20);
+        assert_eq!(categories.category_of("Old Tool.exe").as_deref(), Some("work"));
+        assert_eq!(categories.category_of("New Tool.exe"), None);
+        let assignments = categories.list_assignments().unwrap();
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0].process_name, "old tool.exe");
+        assert_eq!(assignments[0].category_id, "work");
+        assert_eq!(after_error["assignments"].as_array().unwrap().len(), 1);
+        assert_eq!(after_error["assignments"][0]["app"], "old tool.exe");
+        assert_eq!(after_error["assignments"][0]["category"], "work");
+
+        {
+            let conn = rusqlite::Connection::open(&fg_path).unwrap();
+            conn.execute_batch(
+                "DROP TRIGGER fail_app_category_insert;
+                 DROP TRIGGER fail_app_category_update;",
+            )
+            .unwrap();
+        }
+        rt.merge_app("Old Tool.exe", "New Tool.exe").unwrap();
+        let merged = rt.foreground_report(&day, &day).unwrap();
+        assert_eq!(merged["total_seconds"], 20);
+        let apps = app_seconds(&merged);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps.get("New Tool.exe"), Some(&20));
+        assert_eq!(hour_seconds(&merged), 20);
+        let category_rows = merged["categories"].as_array().unwrap();
+        assert_eq!(category_rows.len(), 1);
+        assert_eq!(category_rows[0]["category"], "work");
+        assert_eq!(category_rows[0]["seconds"], 20);
+        assert_eq!(categories.category_of("Old Tool.exe"), None);
+        assert_eq!(
+            categories.category_of("New Tool.exe").as_deref(),
+            Some("work")
+        );
+        let assignments = categories.list_assignments().unwrap();
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0].process_name, "new tool.exe");
+        assert_eq!(assignments[0].category_id, "work");
+        assert_eq!(
+            merged["assignments"][0]["app"],
+            assignments[0].process_name.as_str()
+        );
+        assert_eq!(
+            merged["assignments"][0]["category"],
+            assignments[0].category_id.as_str()
+        );
+        drop(rt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compat_service_adopts_bare_working_directory_database() {
+        let dir = config_test_dir("compat-bare-db");
+        let bare = dir.join("monitor.sqlite");
+        std::fs::write(&bare, b"bare").unwrap();
+        let cfg = load_config(&dir, RuntimeMode::CompatService).unwrap();
+        assert_eq!(PathBuf::from(&cfg.database.sqlite.path), bare);
+        let written: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("config.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            written["database"]["sqlite"]["path"],
+            bare.to_string_lossy().as_ref()
+        );
+        let (prepared, _db_dir, _log_dir) =
+            prepare_runtime_config(&dir, RuntimeMode::CompatService).unwrap();
+        assert_eq!(PathBuf::from(&prepared.database.sqlite.path), bare);
+
+        let dir2 = config_test_dir("compat-config-db");
+        let mut cfg = Config::default();
+        cfg.database.sqlite.path = "custom.sqlite".into();
+        std::fs::write(
+            dir2.join("config.json"),
+            serde_json::to_string_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(dir2.join("monitor.sqlite"), b"bare").unwrap();
+        let cfg = load_config(&dir2, RuntimeMode::CompatService).unwrap();
+        assert_eq!(cfg.database.sqlite.path, "custom.sqlite");
+        let (prepared, db_dir, _log_dir) =
+            prepare_runtime_config(&dir2, RuntimeMode::CompatService).unwrap();
+        assert_eq!(
+            PathBuf::from(&prepared.database.sqlite.path),
+            db_dir.join("custom.sqlite")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn merge_import_with_unconfirmed_stage_requires_overwrite_after_restart() {
+        let base = std::env::temp_dir().join(format!(
+            "flowdesk-merge-pending-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let db_path = base.join("monitor.sqlite");
+        let db_path_str = db_path.to_string_lossy().to_string();
+        let journal_path = base.join("import_journal.json");
+        let day = "2000-01-10".to_string();
+        let minute = 947_462_400i64;
+        let backup = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": { &day: { "a": 100u64 } } },
+            "metadata": [{
+                "date": &day,
+                "peak_kps": 50u64,
+                "peak_cps": 40u64,
+                "apps": { "test.exe": [3u64, 2u64] }
+            }],
+            "activity": [{
+                "minute": minute,
+                "date": &day,
+                "app": "test.exe",
+                "keys": 9,
+                "clicks": 2,
+                "scrolls": 1,
+                "active_mask": 1
+            }],
+            "foreground": [{ "date": &day, "app": "test.exe", "seconds": 30u64 }]
+        })
+        .to_string();
+        {
+            let mut rt = runtime_with_db(Database::new(&db_path_str));
+            rt.data_dir = base.clone();
+            *rt.journal_completion_failure.lock() = Some("day_stats".into());
+            let err = rt
+                .import(&backup, ImportMode::Merge)
+                .expect_err("injected completion-journal failure");
+            assert!(err.contains("写入导入日志失败"), "{err}");
+            assert_eq!(rt.db.lock().get_stats_for_day(&day).get("a"), Some(&100));
+            let on_disk: ImportJournal = serde_json::from_str(
+                &std::fs::read_to_string(&journal_path).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(on_disk.pending_stage.as_deref(), Some("day_stats"));
+            assert!(on_disk.completed.is_empty());
+            let memory = (*rt.import_journal.lock()).clone().unwrap();
+            assert!(memory.is_done("day_stats"));
+            assert!(memory.pending_stage.is_none());
+        }
+        {
+            let mut rt = runtime_with_db(Database::new(&db_path_str));
+            rt.data_dir = base.clone();
+            let err = rt
+                .import(&backup, ImportMode::Merge)
+                .expect_err("unconfirmed stage must block automatic Merge retry");
+            assert!(err.contains("Overwrite") || err.contains("覆盖"), "{err}");
+            assert_eq!(rt.db.lock().get_stats_for_day(&day).get("a"), Some(&100));
+            assert_eq!(rt.db.lock().get_daily_summary(&day), None);
+            assert!(rt
+                .foreground
+                .snapshot()
+                .unwrap()
+                .iter()
+                .all(|r| r.date.as_str() != day.as_str()));
+            assert!(rt.activity.lock().range(&day, &day).unwrap().is_empty());
+
+            rt.import(&backup, ImportMode::Overwrite).unwrap();
+            assert!(!journal_path.exists());
+            {
+                let db = rt.db.lock();
+                assert_eq!(db.get_stats_for_day(&day).get("a"), Some(&100));
+                assert_eq!(db.get_daily_summary(&day), Some((50, 40)));
+                assert_eq!(
+                    db.get_daily_app_stats_range(&day, &day).get("test.exe"),
+                    Some(&(3, 2))
+                );
+            }
+            let report = rt.report(&day, &day).unwrap();
+            assert_eq!(report["current"]["counts"]["a"], 100);
+            assert_eq!(report["current"]["activity"]["apps"][0]["keys"], 9);
+            let fg = rt.foreground.snapshot().unwrap();
+            assert_eq!(
+                fg.iter()
+                    .filter(|r| r.date.as_str() == day.as_str())
+                    .map(|r| r.seconds)
+                    .sum::<u64>(),
+                30
+            );
+
+            rt.import(&backup, ImportMode::Overwrite).unwrap();
+            {
+                let db = rt.db.lock();
+                assert_eq!(db.get_stats_for_day(&day).get("a"), Some(&100));
+                assert_eq!(db.get_daily_summary(&day), Some((50, 40)));
+                assert_eq!(
+                    db.get_daily_app_stats_range(&day, &day).get("test.exe"),
+                    Some(&(3, 2))
+                );
+            }
+            let report = rt.report(&day, &day).unwrap();
+            assert_eq!(report["current"]["counts"]["a"], 100);
+            assert_eq!(report["current"]["activity"]["apps"][0]["keys"], 9);
+            let fg = rt.foreground.snapshot().unwrap();
+            assert_eq!(
+                fg.iter()
+                    .filter(|r| r.date.as_str() == day.as_str())
+                    .map(|r| r.seconds)
+                    .sum::<u64>(),
+                30
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn import_journal_write_failure_preserves_previous_checkpoint() {
+        let base = std::env::temp_dir().join(format!(
+            "flowdesk-journal-atomic-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+        let path = base.join("import_journal.json");
+        let old = ImportJournal {
+            signature: "old".into(),
+            mode: "merge".into(),
+            completed: vec!["day_stats".into()],
+            pending_stage: None,
+        };
+        Runtime::persist_import_journal_at(Some(&path), Some(&old)).unwrap();
+        let old_text = std::fs::read_to_string(&path).unwrap();
+        let tmp = path.with_extension("json.tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        let next = ImportJournal {
+            signature: "new".into(),
+            mode: "merge".into(),
+            completed: Vec::new(),
+            pending_stage: Some("day_stats".into()),
+        };
+        let err = Runtime::persist_import_journal_at(Some(&path), Some(&next)).unwrap_err();
+        assert!(err.contains("写入导入日志失败"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            old_text,
+            "failed write must leave the previous checkpoint intact"
+        );
+        std::fs::remove_dir_all(&tmp).unwrap();
+        Runtime::persist_import_journal_at(Some(&path), Some(&next)).unwrap();
+        assert!(!tmp.exists(), "atomic replace must not leave the temp file");
+        let parsed: ImportJournal =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed.signature, "new");
+        assert_eq!(parsed.pending_stage.as_deref(), Some("day_stats"));
+        Runtime::persist_import_journal_at(Some(&path), None).unwrap();
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
