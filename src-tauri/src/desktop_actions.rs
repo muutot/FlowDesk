@@ -43,7 +43,27 @@ impl DesktopActions {
                 let result = execute(&app, action);
                 if let Err(error) = &result {
                     eprintln!("Desktop action {action:?} failed: {error}");
-                    let _ = app.emit("desktop-error", error);
+                    let has_windows = !app.webview_windows().is_empty();
+                    // Verification runs must never block on a modal dialog;
+                    // keep the failure on stderr so the smoke harness can read
+                    // it instead.
+                    let isolated = app
+                        .try_state::<super::DesktopState>()
+                        .is_some_and(|state| state.1);
+                    report_action_error(
+                        has_windows,
+                        error,
+                        |error| {
+                            let _ = app.emit("desktop-error", error);
+                        },
+                        |error| {
+                            if isolated {
+                                eprintln!("Desktop action failed in verification mode: {error}");
+                            } else {
+                                super::startup::report_error(error);
+                            }
+                        },
+                    );
                 }
                 if let Some(reply) = reply {
                     let _ = reply.send(result);
@@ -65,6 +85,21 @@ pub(crate) fn dispatch(app: &tauri::AppHandle, action: DesktopAction) {
         if let Err(error) = queue.0.send((action, None)) {
             eprintln!("Cannot queue desktop action: {error}");
         }
+    }
+}
+
+/// Tray callbacks can fail while no window exists, so `desktop-error` would
+/// reach nobody. Report windowless failures through `report` (a native error
+/// dialog) and keep emitting to the UI when a window can show it.
+fn report_action_error<E, R>(has_windows: bool, error: &str, emit: E, report: R)
+where
+    E: FnOnce(&str),
+    R: FnOnce(&str),
+{
+    if has_windows {
+        emit(error);
+    } else {
+        report(error);
     }
 }
 
@@ -133,5 +168,30 @@ mod tests {
             assert_eq!(DesktopAction::from_menu_id(id), Some(action));
         }
         assert_eq!(DesktopAction::from_menu_id("unknown"), None);
+    }
+
+    #[test]
+    fn action_errors_report_without_windows_and_emit_with_windows() {
+        let mut emitted = Vec::new();
+        let mut reported = Vec::new();
+        report_action_error(
+            false,
+            "open failed",
+            |error| emitted.push(error.to_string()),
+            |error| reported.push(error.to_string()),
+        );
+        assert!(emitted.is_empty());
+        assert_eq!(reported, vec!["open failed".to_string()]);
+
+        let mut emitted = Vec::new();
+        let mut reported = Vec::new();
+        report_action_error(
+            true,
+            "open failed",
+            |error| emitted.push(error.to_string()),
+            |error| reported.push(error.to_string()),
+        );
+        assert_eq!(emitted, vec!["open failed".to_string()]);
+        assert!(reported.is_empty());
     }
 }

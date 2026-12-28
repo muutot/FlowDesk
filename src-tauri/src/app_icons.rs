@@ -14,9 +14,11 @@
 //! re-resolves. Lookup order per exe name: running process (source of truth,
 //! always re-extracted so a changed icon self-heals; the result back-fills
 //! both layers) -> this-run memory -> disk cache (the only way an icon
-//! exists for a not-running app). Extraction failures are never cached
-//! anywhere: the next report refresh retries, so an app launched later picks
-//! up its icon without restarting FlowDesk.
+//! exists for a not-running app). Unresolved names are remembered in a short
+//! negative cache so a report containing a closed app does not re-enumerate
+//! every process and probe the disk on every refresh; once the TTL expires
+//! (or the memory cache is cleared), the next refresh retries so an app
+//! launched later still picks up its icon without restarting FlowDesk.
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -35,6 +37,11 @@ const MAX_CACHE_FILE_BYTES: usize = 512 * 1024;
 const DATA_URL_PREFIX: &str = "data:image/png;base64,";
 const MAX_MEMORY_ICONS: usize = 256;
 const MAX_MEMORY_ICON_BYTES: usize = 2 * 1024 * 1024;
+/// How long an app that could not be resolved is skipped before process
+/// enumeration and disk lookup are retried for it.
+const UNRESOLVED_TTL_MS: u64 = 15_000;
+/// Upper bound on remembered unresolved app names.
+const MAX_UNRESOLVED_ENTRIES: usize = 1024;
 
 struct CachedIcon {
     url: String,
@@ -45,6 +52,9 @@ struct CachedIcon {
 /// A small bounded map makes finding the least recently used entry inexpensive.
 struct MemoryIconCache {
     entries: HashMap<String, CachedIcon>,
+    /// Unresolved exe names -> monotonic-millisecond expiry (see
+    /// `UNRESOLVED_TTL_MS`). Cleared with the cache and tied to `generation`.
+    unresolved: HashMap<String, u64>,
     bytes: usize,
     clock: u64,
     generation: u64,
@@ -62,6 +72,7 @@ impl MemoryIconCache {
     fn with_limits(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            unresolved: HashMap::new(),
             bytes: 0,
             clock: 0,
             generation: 0,
@@ -108,12 +119,41 @@ impl MemoryIconCache {
 
     fn insert_for_generation(&mut self, generation: u64, name: String, url: String) {
         if self.generation == generation {
+            self.unresolved.remove(&name);
             self.insert(name, url);
         }
     }
 
+    /// True while `name` is negatively cached and its TTL has not elapsed.
+    /// Expired entries are dropped on read so a retry can happen immediately.
+    fn is_unresolved_recently(&mut self, name: &str, now_ms: u64) -> bool {
+        if let Some(&expires_at) = self.unresolved.get(name) {
+            if now_ms < expires_at {
+                return true;
+            }
+        }
+        self.unresolved.remove(name);
+        false
+    }
+
+    fn note_unresolved(&mut self, generation: u64, name: String, now_ms: u64) {
+        if self.generation != generation {
+            return;
+        }
+        if self.unresolved.len() >= MAX_UNRESOLVED_ENTRIES && !self.unresolved.contains_key(&name)
+        {
+            self.unresolved.retain(|_, expires_at| *expires_at > now_ms);
+            if self.unresolved.len() >= MAX_UNRESOLVED_ENTRIES {
+                self.unresolved.clear();
+            }
+        }
+        self.unresolved
+            .insert(name, now_ms.saturating_add(UNRESOLVED_TTL_MS));
+    }
+
     fn clear(&mut self) {
         self.entries = HashMap::new();
+        self.unresolved = HashMap::new();
         self.bytes = 0;
         self.clock = 0;
         self.generation = self.generation.wrapping_add(1);
@@ -153,6 +193,38 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// re-enumerates every running process — about 11 ms with a few hundred
 /// processes — once per unresolved app, on every report refresh.
 pub fn resolve_many(apps: &[String], cache_dir: Option<&Path>) -> HashMap<String, String> {
+    resolve_many_with(
+        apps,
+        cache_dir,
+        monotonic_millis(),
+        running_process_paths,
+        |key| read_disk_cache(cache_dir, key),
+    )
+}
+
+/// Monotonic millisecond clock used only for the unresolved-name TTL.
+fn monotonic_millis() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+}
+
+/// Core of `resolve_many` with an injectable clock, process enumerator and disk
+/// reader so the negative-cache TTL can be tested without sleeping or touching
+/// the real process table.
+fn resolve_many_with<E, R>(
+    apps: &[String],
+    cache_dir: Option<&Path>,
+    now_ms: u64,
+    enumerate: E,
+    mut read_cache: R,
+) -> HashMap<String, String>
+where
+    E: FnOnce(&[String]) -> HashMap<String, String>,
+    R: FnMut(&str) -> Option<String>,
+{
     let mut resolved = HashMap::new();
     let mut wanted: Vec<String> = Vec::new();
     let generation = {
@@ -162,11 +234,11 @@ pub fn resolve_many(apps: &[String], cache_dir: Option<&Path>) -> HashMap<String
                 continue;
             }
             let key = app.to_ascii_lowercase();
-            match memory.get(&key).cloned() {
-                Some(hit) => {
-                    resolved.insert(key, hit);
-                }
-                None => wanted.push(key),
+            let cached = memory.get(&key).cloned();
+            if let Some(hit) = cached {
+                resolved.insert(key, hit);
+            } else if !memory.is_unresolved_recently(&key, now_ms) {
+                wanted.push(key);
             }
         }
         memory.generation
@@ -176,21 +248,29 @@ pub fn resolve_many(apps: &[String], cache_dir: Option<&Path>) -> HashMap<String
     if wanted.is_empty() {
         return resolved;
     }
-    let running = running_process_paths(&wanted);
+    let running = enumerate(&wanted);
     for key in wanted {
         let url = match running.get(&key) {
             Some(path) => extract_icon_data_url(path).inspect(|url| {
                 write_disk_cache(cache_dir, &key, url);
             }),
             // Not running: the disk cache is the only way an icon exists at all.
-            None => read_disk_cache(cache_dir, &key),
+            None => read_cache(&key),
         };
-        if let Some(url) = url {
-            cache()
-                .lock()
-                .unwrap()
-                .insert_for_generation(generation, key.clone(), url.clone());
-            resolved.insert(key, url);
+        match url {
+            Some(url) => {
+                cache()
+                    .lock()
+                    .unwrap()
+                    .insert_for_generation(generation, key.clone(), url.clone());
+                resolved.insert(key, url);
+            }
+            None => {
+                cache()
+                    .lock()
+                    .unwrap()
+                    .note_unresolved(generation, key, now_ms);
+            }
         }
     }
     resolved
@@ -260,14 +340,38 @@ fn cache_path(cache_dir: &Path, exe_name: &str) -> Option<PathBuf> {
 }
 
 fn read_disk_cache(cache_dir: Option<&Path>, exe_name: &str) -> Option<String> {
+    use std::io::Read;
     let path = cache_dir.and_then(|dir| cache_path(dir, exe_name))?;
-    let bytes = std::fs::read(&path).ok()?;
+    // Check the size before reading so a planted or corrupt huge file is
+    // rejected without loading it into memory; the bounded read also guards
+    // against the file growing between the metadata check and the read.
+    if std::fs::metadata(&path).ok()?.len() > MAX_CACHE_FILE_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut file = std::fs::File::open(&path)
+        .ok()?
+        .take((MAX_CACHE_FILE_BYTES + 1) as u64);
+    file.read_to_end(&mut bytes).ok()?;
     if bytes.len() > MAX_CACHE_FILE_BYTES {
         return None;
     }
     // Decode validates the file is a real PNG: a corrupt or hand-edited
     // cache file must be ignored, not served to the UI.
     data_url_from_png_bytes(&bytes)
+}
+
+/// Publish one cached icon atomically: write the temp file, then rename it
+/// over the target. Any failure removes the temp file so nothing is left
+/// behind, and an existing cache file is never truncated.
+fn publish_cache_file(tmp: &Path, path: &Path, png: &[u8]) {
+    if std::fs::write(tmp, png).is_err() {
+        let _ = std::fs::remove_file(tmp);
+        return;
+    }
+    if std::fs::rename(tmp, path).is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
 }
 
 fn write_disk_cache(cache_dir: Option<&Path>, exe_name: &str, url: &str) {
@@ -290,9 +394,7 @@ fn write_disk_cache(cache_dir: Option<&Path>, exe_name: &str, url: &str) {
         "{name}.tmp{}",
         TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    if std::fs::write(&tmp, &png).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    publish_cache_file(&tmp, &path, &png);
 }
 
 fn data_url_from_png_bytes(bytes: &[u8]) -> Option<String> {
@@ -501,6 +603,10 @@ fn encode_png_data_url(rgba: &[u8], width: u32, height: u32) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// Tests that read or clear the process-global memory cache run serially so
+    /// one test's `clear_memory_cache()` cannot invalidate another's TTL check.
+    static CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn memory_cache_evicts_least_recently_used_and_limits_bytes() {
         let mut memory = MemoryIconCache::with_limits(2, 20);
@@ -607,7 +713,51 @@ mod tests {
     }
 
     #[test]
+    fn disk_cache_rejects_oversize_files_and_cleans_up_temp_files() {
+        let dir = std::env::temp_dir().join(format!("flowdesk-icons-f-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // A huge sparse file is rejected from metadata before being read.
+        let name = "km-oversize-probe.exe";
+        let path = cache_path(&dir, name).unwrap();
+        let sparse = std::fs::File::create(&path).unwrap();
+        sparse.set_len(MAX_CACHE_FILE_BYTES as u64 + 1).unwrap();
+        drop(sparse);
+        assert!(read_disk_cache(Some(&dir), name).is_none());
+        std::fs::remove_file(&path).unwrap();
+
+        // Failure to write the temp file leaves the existing cache untouched
+        // and creates no temp file.
+        let img = image::RgbaImage::from_raw(1, 1, vec![4, 5, 6, 7]).unwrap();
+        let mut png = Cursor::new(Vec::new());
+        img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let url = data_url_from_png_bytes(png.get_ref()).unwrap();
+        write_disk_cache(Some(&dir), name, &url);
+        let before = std::fs::read(&path).unwrap();
+        let missing_tmp = dir.join("missing").join("probe.tmp");
+        publish_cache_file(&missing_tmp, &path, b"replacement");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert!(!missing_tmp.exists());
+
+        // Failure to rename the temp file over a directory removes the temp.
+        let tmp = dir.join("rename-probe.tmp");
+        let target_dir = dir.join("rename-target");
+        std::fs::create_dir_all(&target_dir).unwrap();
+        publish_cache_file(&tmp, &target_dir, b"replacement");
+        assert!(!tmp.exists());
+        let leftover_tmp = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry.file_name().to_string_lossy().contains(".tmp"));
+        assert!(!leftover_tmp, "no temp file may remain after a failed publish");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn resolve_layers_memory_then_disk_then_none() {
+        let _lock = CACHE_TEST_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("flowdesk-icons-r-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let name = "km-resolve-probe.exe"; // not a running process
@@ -615,6 +765,9 @@ mod tests {
         assert!(resolve(name, Some(&dir)).is_none());
         assert!(!cache().lock().unwrap().contains_key(name));
 
+        // The miss is negatively cached so repeated refreshes skip enumeration;
+        // clear it before seeding the disk to simulate the retry after expiry.
+        clear_memory_cache();
         // Seed the disk cache directly (extraction itself needs the real
         // process, which does not exist); resolve must now serve from disk.
         let img = image::RgbaImage::from_raw(1, 1, vec![9, 9, 9, 255]).unwrap();
@@ -635,7 +788,99 @@ mod tests {
     }
 
     #[test]
+    fn unresolved_apps_are_negatively_cached_until_ttl_or_clear() {
+        let _lock = CACHE_TEST_LOCK.lock().unwrap();
+        let name = "km-negative-probe.exe";
+        clear_memory_cache();
+        let apps = vec![name.to_string()];
+        let now = 1_000_000u64;
+        let mut enumerations = 0;
+        let mut disk_reads = 0;
+
+        let first = resolve_many_with(
+            &apps,
+            None,
+            now,
+            |wanted| {
+                enumerations += 1;
+                assert_eq!(wanted.len(), 1);
+                assert_eq!(wanted[0].as_str(), name);
+                HashMap::new()
+            },
+            |key| {
+                disk_reads += 1;
+                assert_eq!(key, name);
+                None
+            },
+        );
+        assert!(first.is_empty());
+        assert_eq!((enumerations, disk_reads), (1, 1));
+
+        // Inside the TTL the same missing app skips both enumeration and disk.
+        let second = resolve_many_with(
+            &apps,
+            None,
+            now + 1,
+            |_| {
+                enumerations += 1;
+                HashMap::new()
+            },
+            |_| {
+                disk_reads += 1;
+                None
+            },
+        );
+        assert!(second.is_empty());
+        assert_eq!((enumerations, disk_reads), (1, 1));
+
+        // Once the TTL expires the lookup is retried exactly once.
+        let third = resolve_many_with(
+            &apps,
+            None,
+            now + UNRESOLVED_TTL_MS + 1,
+            |_| {
+                enumerations += 1;
+                HashMap::new()
+            },
+            |_| {
+                disk_reads += 1;
+                None
+            },
+        );
+        assert!(third.is_empty());
+        assert_eq!((enumerations, disk_reads), (2, 2));
+
+        // Clearing the memory cache drops the negative entry immediately.
+        clear_memory_cache();
+        let fourth = resolve_many_with(
+            &apps,
+            None,
+            now + UNRESOLVED_TTL_MS + 2,
+            |_| {
+                enumerations += 1;
+                HashMap::new()
+            },
+            |_| {
+                disk_reads += 1;
+                None
+            },
+        );
+        assert!(fourth.is_empty());
+        assert_eq!((enumerations, disk_reads), (3, 3));
+
+        // A late unresolved note from before `clear()` must not poison the new
+        // generation either.
+        let mut memory = MemoryIconCache::default();
+        let previous_generation = memory.generation;
+        memory.clear();
+        memory.note_unresolved(previous_generation, "stale.exe".into(), 1_000_000);
+        assert!(!memory.is_unresolved_recently("stale.exe", 1_000_001));
+        clear_memory_cache();
+    }
+
+    #[test]
     fn resolve_many_serves_a_batch_from_one_pass() {
+        let _lock = CACHE_TEST_LOCK.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("flowdesk-icons-b-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let img = image::RgbaImage::from_raw(1, 1, vec![7, 7, 7, 255]).unwrap();

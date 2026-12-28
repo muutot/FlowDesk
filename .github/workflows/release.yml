@@ -97,6 +97,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'AVX-512 guard failed' }
 
       - name: Verify native IPC
+        env:
+          FLOWDESK_REQUIRE_TRAY_VISIBLE: "1"
         run: node scripts/smoke-desktop.mjs target/release/flowdesk-desktop.exe
 
       - name: Generate checksums

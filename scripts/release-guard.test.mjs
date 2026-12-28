@@ -229,6 +229,10 @@ describe("release artifact manifest and checksums", () => {
     );
     expect(workflow).toContain("node scripts/release-guard.mjs avx-check $disasm");
     expect(workflow).toContain("node scripts/release-guard.mjs checksums");
+    expect(workflow).toContain(
+      "node scripts/smoke-desktop.mjs target/release/flowdesk-desktop.exe",
+    );
+    expect(workflow).toContain('FLOWDESK_REQUIRE_TRAY_VISIBLE: "1"');
     expect(workflow).toContain("fail_on_unmatched_files: true");
     expect(workflow).not.toContain("zmm[0-7]");
 
@@ -304,5 +308,32 @@ describe("release artifact manifest and checksums", () => {
       expect(dependabot).toContain(`package-ecosystem: "${ecosystem}"`);
     }
     expect(dependabot.match(/interval:\s*"weekly"/g)).toHaveLength(3);
+  });
+});
+
+describe("Tauri configuration hardening", () => {
+  const config = JSON.parse(
+    readFileSync(
+      path.join(repoRoot, "src-tauri", "tauri.conf.json"),
+      "utf8",
+    ),
+  );
+
+  it("pins restrictive CSP directives and drops the unused asset protocol", () => {
+    const security = config.app.security;
+    const csp = security.csp;
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("base-uri 'none'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("img-src 'self' data:");
+    expect(csp).not.toMatch(/\basset:/);
+    expect(csp).not.toContain("asset.localhost");
+    expect(security.assetProtocol).toBeUndefined();
+  });
+
+  it("keeps the main window hidden until setup finishes", () => {
+    const main = config.app.windows.find((window) => window.label === "main");
+    expect(main).toBeDefined();
+    expect(main.visible).toBe(false);
   });
 });

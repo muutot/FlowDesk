@@ -8,8 +8,8 @@
 //!
 //! Registering the id under HKCU is the portable way: it needs no elevation and
 //! no Start Menu shortcut, and it moves with the executable (the portable layout
-//! this app ships). The per-user key is only written when its DisplayName is
-//! missing, so a normal launch does not rewrite the registry every time.
+//! this app ships). Registration writes DisplayName and IconUri idempotently on
+//! every launch, so a moved executable updates its toast icon and click target.
 #![cfg(windows)]
 
 use std::ffi::OsStr;
@@ -23,6 +23,24 @@ use windows_sys::Win32::System::Registry::{
 };
 
 const AUMID_SUBKEY: &str = "Software\\Classes\\AppUserModelId";
+
+/// Pure description of the per-user AUMID registration: the full HKCU key path
+/// and the two REG_SZ values written under it. Kept separate from the registry
+/// calls so the layout and values can be unit-tested without touching HKCU.
+#[derive(Debug, PartialEq, Eq)]
+struct ToastRegistration {
+    key_path: String,
+    display_name: String,
+    icon_uri: String,
+}
+
+fn registration_for(app_id: &str, display_name: &str, exe: &Path) -> ToastRegistration {
+    ToastRegistration {
+        key_path: format!("{AUMID_SUBKEY}\\{app_id}"),
+        display_name: display_name.to_string(),
+        icon_uri: exe.to_string_lossy().into_owned(),
+    }
+}
 
 fn wide(text: &str) -> Vec<u16> {
     OsStr::new(text)
@@ -58,7 +76,8 @@ pub(crate) fn register(app_id: &str, display_name: &str, exe: &Path) -> Result<(
             .as_ptr());
     }
 
-    let subkey = wide(&format!("{AUMID_SUBKEY}\\{app_id}"));
+    let registration = registration_for(app_id, display_name, exe);
+    let subkey = wide(&registration.key_path);
     let mut key: HKEY = std::ptr::null_mut();
     let mut disposition = 0u32;
     // SAFETY: `key` receives the handle and is closed below on success.
@@ -79,13 +98,33 @@ pub(crate) fn register(app_id: &str, display_name: &str, exe: &Path) -> Result<(
         return Err(format!("无法创建 AppUserModelId 注册表项（{status}）"));
     }
 
-    set_string(key, "DisplayName", display_name);
+    set_string(key, "DisplayName", &registration.display_name);
     // Point the toast at the executable itself so the system has an icon and a
     // click target even before a Start Menu shortcut exists.
-    set_string(key, "IconUri", &exe.to_string_lossy());
+    set_string(key, "IconUri", &registration.icon_uri);
     // SAFETY: `key` came from RegCreateKeyExW above and is not used afterwards.
     unsafe {
         RegCloseKey(key);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toast_registration_uses_expected_aumid_path_and_values() {
+        let exe = Path::new("C:\\Program Files\\FlowDesk\\flowdesk-desktop.exe");
+        let registration = registration_for("dev.input.desktop", "FlowDesk", exe);
+        assert_eq!(
+            registration.key_path,
+            "Software\\Classes\\AppUserModelId\\dev.input.desktop"
+        );
+        assert_eq!(registration.display_name, "FlowDesk");
+        assert_eq!(
+            registration.icon_uri,
+            "C:\\Program Files\\FlowDesk\\flowdesk-desktop.exe"
+        );
+    }
 }
