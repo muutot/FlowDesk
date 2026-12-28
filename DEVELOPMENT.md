@@ -25,7 +25,7 @@
 ## 3. 命名与版本
 
 - 产品显示名统一为「FlowDesk 流迹」；新代码标识符使用 `flowdesk`/`FlowDesk`，不再引入 `keymouse`、`input_desktop` 等旧品牌。兼容旧值只在读取/迁移路径中保留。
-- 版本号目前为 `3.7.0`，发布时需同步 `version`、`package.json`、`package-lock.json`、`Cargo.toml`（workspace 与 `src-tauri/`）、`Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md` 示例/结构说明、`CHANGELOG.md`。提交信息常用 `feat:`、`fix:`、`refactor:`、`style:`、`chore:`、`release:` 前缀，例如 `feat(todos): add Markdown export`。
+- 版本号目前为 `3.7.0`，发布时需同步 `version`、`package.json`、`package-lock.json`、`Cargo.toml`（workspace 与 `src-tauri/`）、`Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md` 示例/结构说明、`DEVELOPMENT.md` 本节版本号、`CHANGELOG.md` 与 `static/icon/app.rc`（由 `scripts/build.rs` 生成的 `FILEVERSION`）；`scripts/check-release-version.mjs` 与 `scripts/docs-consistency.test.mjs` 会校验这些锚点。提交信息常用 `feat:`、`fix:`、`refactor:`、`style:`、`chore:`、`release:` 前缀，例如 `feat(todos): add Markdown export`。
 - `CHANGELOG.md` 顶部按版本记录用户可见变更并附 commit 短哈希；功能性提交要顺手更新对应版本的条目，发布提交再统一 bump 版本。CI 在推送 `version` 文件时读取该版本并抽取 changelog 作为 release notes。
 
 ## 4. 前端（React + TypeScript）
@@ -36,7 +36,7 @@
 - 新增 UI 保持无障碍：`aria-label`、`role`、`aria-pressed`/`role="switch"`、键盘可达操作；尊重系统「减少动态效果」偏好（`prefers-reduced-motion`）。窗口拖动使用专门的 `WindowDragRegion`，不要覆盖可交互控件。
 - 前端必须兼容浏览器预览与桌面两种运行方式：`service.ts` 中 `desktop = isTauri()`，非桌面时用 demo 数据或 fixture。桌面专属 `invoke` 要用 `if (service.desktop)` 或同样方式守卫，不要在浏览器路径直接调用 Tauri API。
 - IPC 命令名与 Rust `#[tauri::command]` 函数一一对应，参数用 camelCase 对象传入；事件用 Tauri `listen()`，effect 清理时必须取消监听（参见 `App.tsx` 对 listen promise 竞态的注释）。前端不假设报表立刻到达，使用版本号/基线防止慢报表回退。
-- 待办数据模型有版本化 JSON schema（当前 `TODO_SCHEMA_VERSION = 8`，见 `src/todo.rs`）；前端字段、导出/导入格式与 Rust 结构必须一起更新，并为旧文件迁移补测试。
+- 待办数据模型有版本化 JSON schema（当前 `TODO_SCHEMA_VERSION = 9`，见 `src/todo.rs`）；前端字段、导出/导入格式与 Rust 结构必须一起更新，并为旧文件迁移补测试。
 
 ## 5. 桌面层（Tauri + Rust）
 
@@ -76,6 +76,6 @@ npm run dist                          # 生产桌面程序与 NSIS 安装包
 
 ## 8. 文档与交接
 
-- `README.md` 包含启动、托盘行为、构建检查、配置表、API/SSE、导出格式、数据持久化与项目结构；新增用户可见功能或配置项时同步更新。
+- `README.md` 包含启动、托盘行为、构建检查、配置表、API/SSE、导出格式、数据持久化与项目结构；新增用户可见功能或配置项时同步更新。`scripts/docs-consistency.test.mjs` 校验 README/DEVELOPMENT 的日志枚举、日志路径语义、`update_mode` 说明、`rawinput` 描述、E2E 说明与 schema 版本同源码一致。
 - `AGENTS.md` 是硬性工作区约束；`TODO.md` 记录已完成事项清单；`CHANGELOG.md` 记录版本变更；这些文件需要保持与代码一致。
 - 对于同一文件并存的其他人/其他会话改动，先确认归属再修改；提交只包含本任务相关文件，不把 `preview-server.log`、`*.reversed`、数据库、构建产物等未跟踪/忽略文件混入提交。

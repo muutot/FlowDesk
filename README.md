@@ -105,16 +105,16 @@ WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免�
 
 ### 本地数据与兼容
 
-- 便携式存储：`config.json` 与日志保存在 exe 同级目录；monitor.sqlite、activity.sqlite、network.sqlite、fallback.sqlite 等数据库统一保存在 exe 同级的 `db` 子目录；网卡选择单独保存在数据目录的 `network-settings.json`。首次运行会把旧版 `%APPDATA%/dev.input.desktop` 里的数据库复制（不删除）到 `db` 目录；桌面端缺少 `config.json` 时会继续使用工作目录中已有的裸 `monitor.sqlite`，不会默默切到空库。新生成的 `config.json` 将数据库路径保存为相对路径并相对 `db` 目录解析，移动便携目录后仍指向新目录；配置中试图用 `..` 逃出 `db` 目录的相对路径会在启动时被拒绝。兼容 API 服务从工作目录读取 `config.json`。可在设置页看到实际目录。
+- 便携式存储：`config.json` 与日志保存在 exe 同级目录；monitor.sqlite、activity.sqlite、network.sqlite、fallback.sqlite 等数据库统一保存在 exe 同级的 `db` 子目录；网卡选择单独保存在数据目录的 `network-settings.json`。首次运行会把旧版 `%APPDATA%/dev.input.desktop` 里的数据库复制（不删除）到 `db` 目录；桌面端缺少 `config.json` 时会继续使用工作目录中已有的裸 `monitor.sqlite`，不会默默切到空库。新生成的 `config.json` 将数据库路径保存为相对路径并相对 `db` 目录解析，移动便携目录后仍指向新目录；配置中试图用 `..` 逃出 `db` 目录的相对路径会在启动时被拒绝。便携模式下新建或读取的 `config.json`、`db` 与 `logs` 目录会尽力收紧为仅当前用户与 SYSTEM 可访问的受保护 DACL（失败时仅告警，不阻断启动）；由于同目录还保存 `todos.json`、`meetings.json`、`reminders.json` 等状态文件，便携目录本身仍应放在用户私有位置，不要放在共享或允许其他用户写入的目录。兼容 API 服务从工作目录读取 `config.json`。可在设置页看到实际目录。
 
-原有 MongoDB / 加密 / fallback 配置继续可用。**新增 activity.sqlite 与 network.sqlite 仅本机保存，暂不参与 MongoDB 同步**；键鼠统计 JSON 备份包含日统计、活动明细、前台时长与每日网络流量。导入只替换文件中包含的日期/分钟-应用/网络日记录，不清空其他历史；重复恢复同一文件不累加计数。恢复前需要明确确认，并建议先备份。
+原有 MongoDB / 加密 / fallback 配置继续可用。**新增 activity.sqlite 与 network.sqlite 仅本机保存，暂不参与 MongoDB 同步**；键鼠统计 JSON 备份包含日统计、活动明细、前台时长与每日网络流量。覆盖导入（overwrite）会按备份覆盖到的每个本地日期整日替换日统计、应用统计、前台时长、分钟活动明细与网络日记录（该日期原有而备份未包含的分钟/应用行也会移除），备份未涉及日期的记录保持不变；合并导入（merge）累加计数；重复恢复同一文件不累加计数。恢复前需要明确确认，并建议先备份。
 
 桌面端只通过受限 Tauri IPC 访问统计，不启动 HTTP API。文件读写权限只由用户打开/保存对话框选择的路径授权，不授予整盘权限。
-待办清单是内置页面，不是可安装扩展：Tauri 2 的插件在编译期静态链接进 exe，运行时无法加载第三方扩展，所以「插件化」需要另建清单格式、页面注入点、沙箱与 CSP 放宽。待办 JSON 导入先在桌面端预览版本和顶层/子项/总条数，确认后才整体替换；“清空已完成”会先确认要删除的已完成行数（含父项和子项），只删除已完成但未归档的条目；归档页签的“清空归档”会单独确认并只删除已归档条目。完成条目不会自动归档：已完成的条目仍留在清单的「已完成」智能视图中，不进入常规清单、日历、四象限等视图；只有点击「已完成」旁的「归档」按钮后才会移入「归档」页签，归档页签可搜索、打开详情、移回已完成、标记为未完成（恢复）或删除。已完成与归档条目都不随常规列表加载，只分别在打开「已完成」或「归档」时按需读取；打开某条待办的详情时，若其子项中有已完成或已归档条目，会按需拉取该条目的家族行，让详情「子项」页签列出全部直接子项并支持完整排序（清单仍只显示未完成子项）；常规视图的「今天完成」、子项进度、已完成与归档计数由后端摘要提供，导出/备份与会议中已关联的已完成/归档待办仍按需读取。桌面端导入、“清空已完成”和“清空归档”前都会保存同一份本机可恢复快照，误操作后可用「恢复清单快照」撤销最后一次操作，浏览器演示模式只预览计数、不会写入本地数据，也不涉及云同步。待办条目单独保存在 exe 同级的 `todos.json`（schema v9；先写 `.tmp` 再 rename 原子替换，损坏文件改名为 `.bad` 保留现场，版本号高于本程序的文件一律不改动且暂停待办写入（导入有效备份后恢复），读取失败且无法保留原文件的损坏文件同样暂停写入），不进入键鼠统计与 JSON 备份。旧版 v1–v5 文件在读取时补默认值；v6 新增 `sort_order` 保存手动排列的子项顺序（现在也保存未完成顶层条目的手动顺序，顶层完成后清除对应槽位，重新打开时回到视图顺序），旧文件按原有顺序编号；v7 新增 `recurrence_anchor_day` 保存每月重复的锚点日，旧文件按当前截止日推导，短月落到月末后仍回到原锚点日；v8 新增 `manual_complete`（默认关闭）保存父项的「手动完成」开关，旧文件缺省为关闭；v9 新增 `archived`（默认 false）区分已完成与已归档，旧文件中的已完成条目读取为未归档，下一次写入落盘为 v9。子项支持多层嵌套，含顶层最多 5 层，每个父项最多 100 个直接子项；顶层上限 500 条，总条数沿用 50500 条上限；标题 200 字符、备注 2000 字符、单个标签 24 字符且最多 8 个、进展单条 500 字符且最多 200 条，前后端用同一套字符计数规则校验。会议单独保存在 exe 同级的 `meetings.json`（schema v3，独立于 `todos.json` 与待办快照；同样先写 `.tmp` 再 rename 原子替换，损坏文件改名为 `.bad` 保留现场，版本较新或无法安全读取时暂停会议写入并提示修复或移走文件后重启），不进入键鼠统计与 JSON 备份。会议按系列保存而不是展开为逐条实例：每天重复支持间隔 1–99 天；每周重复锚定起始日期所在周、按间隔周数重复并可多选周一到周日；每月重复锚定起始日，短月落到当月最后一天，回到有该日的月份仍使用原日期；结束日期包含当天。v3 将地点、备注、会议总结和关联待办从系列级字段移入按 `YYYY-MM-DD` 索引的 `occurrences`，每个周期日期各自保存、互不共享；读取 v1/v2 文件时旧系列级内容在内存中挂到下一次（含今天）发生的日程上，已结束的系列挂到最后一次日程，一次性会议保留原日期，原文件不改动、下一次写入自动升级为 v3；内容全空的周期记录不保存。标题 200 字符、地点 200 字符、备注 2000 字符、会议总结 10000 字符，时长 1–1440 分钟，最多 500 个会议系列，单个会议最多保存 1000 个周期记录；每次日程最多关联 50 条待办（`occurrences[date].todo_ids`，去重并裁剪空白，单个 ID 最多 128 字符），关联只保存在会议侧、待办文件与 schema 不变，失效关联在会议编辑弹窗中可一键清理；修改周期规则后不再匹配的日期记录会无损保留但不在日历中显示（待办详情会标记为「不在当前周期」，仍可取消关联），把周期会议改为一次性会议只保留所选日期那一次的内容并在保存前提示其余日期将被删除；前后端使用同一套校验规则。编辑周期会议时，当前编辑的日程与时间收在弹窗标题栏的类型标签旁，修改范围说明收在标签内信息按钮中按需展开，提醒只在需要时显示。
+待办清单是内置页面，不是可安装扩展：Tauri 2 的插件在编译期静态链接进 exe，运行时无法加载第三方扩展，所以「插件化」需要另建清单格式、页面注入点、沙箱与 CSP 放宽。待办 JSON 导入先在桌面端预览版本和顶层/子项/总条数，确认后才整体替换；“清空已完成”会先确认要删除的已完成行数（含父项和子项），只删除已完成但未归档的条目；归档页签的“清空归档”会单独确认并只删除已归档条目。完成条目不会自动归档：已完成的条目仍留在清单的「已完成」智能视图中，不进入常规清单、日历、四象限等视图；只有点击「已完成」旁的「归档」按钮后才会移入「归档」页签，归档页签可搜索、打开详情、移回已完成、标记为未完成（恢复）或删除。已完成与归档条目都不随常规列表加载，只分别在打开「已完成」或「归档」时按需读取；打开某条待办的详情时，若其子项中有已完成或已归档条目，会按需拉取该条目的家族行，让详情「子项」页签列出全部直接子项并支持完整排序（清单仍只显示未完成子项）；常规视图的「今天完成」、子项进度、已完成与归档计数由后端摘要提供，导出/备份与会议中已关联的已完成/归档待办仍按需读取。桌面端导入、“清空已完成”和“清空归档”前都会保存同一份本机可恢复快照，误操作后可用「恢复清单快照」撤销最后一次操作，浏览器演示模式只预览计数、不会写入本地数据，也不涉及云同步。待办条目单独保存在 exe 同级的 `todos.json`（schema v9；先写 `.tmp` 再 rename 原子替换，损坏文件改名为 `.bad` 保留现场，版本号高于本程序的文件一律不改动且暂停待办写入（导入有效备份后恢复），读取失败且无法保留原文件的损坏文件同样暂停写入；只读、加载失败与隔离后的 `.bad` 路径会通过待办页的常驻健康警告显示），不进入键鼠统计与 JSON 备份。旧版 v1–v5 文件在读取时补默认值；v6 新增 `sort_order` 保存手动排列的子项顺序（现在也保存未完成顶层条目的手动顺序，顶层完成后清除对应槽位，重新打开时回到视图顺序），旧文件按原有顺序编号；v7 新增 `recurrence_anchor_day` 保存每月重复的锚点日，旧文件按当前截止日推导，短月落到月末后仍回到原锚点日；v8 新增 `manual_complete`（默认关闭）保存父项的「手动完成」开关，旧文件缺省为关闭；v9 新增 `archived`（默认 false）区分已完成与已归档，旧文件中的已完成条目读取为未归档，下一次写入落盘为 v9。子项支持多层嵌套，含顶层最多 5 层，每个父项最多 100 个直接子项；顶层上限 500 条，总条数沿用 50500 条上限；标题 200 字符、备注 2000 字符、单个标签 24 字符且最多 8 个、进展单条 500 字符且最多 200 条，前后端用同一套字符计数规则校验。会议单独保存在 exe 同级的 `meetings.json`（schema v3，独立于 `todos.json` 与待办快照；同样先写 `.tmp` 再 rename 原子替换，损坏文件改名为 `.bad` 保留现场，版本较新或无法安全读取时暂停会议写入并提示修复或移走文件后重启），不进入键鼠统计与 JSON 备份。会议按系列保存而不是展开为逐条实例：每天重复支持间隔 1–99 天；每周重复锚定起始日期所在周、按间隔周数重复并可多选周一到周日；每月重复锚定起始日，短月落到当月最后一天，回到有该日的月份仍使用原日期；结束日期包含当天。v3 将地点、备注、会议总结和关联待办从系列级字段移入按 `YYYY-MM-DD` 索引的 `occurrences`，每个周期日期各自保存、互不共享；读取 v1/v2 文件时旧系列级内容在内存中挂到下一次（含今天）发生的日程上，已结束的系列挂到最后一次日程，一次性会议保留原日期，原文件不改动、下一次写入自动升级为 v3；内容全空的周期记录不保存。标题 200 字符、地点 200 字符、备注 2000 字符、会议总结 10000 字符，时长 1–1440 分钟，最多 500 个会议系列，单个会议最多保存 1000 个周期记录；每次日程最多关联 50 条待办（`occurrences[date].todo_ids`，去重并裁剪空白，单个 ID 最多 128 字符），关联只保存在会议侧、待办文件与 schema 不变，失效关联在会议编辑弹窗中可一键清理；修改周期规则后不再匹配的日期记录会无损保留但不在日历中显示（待办详情会标记为「不在当前周期」，仍可取消关联），把周期会议改为一次性会议只保留所选日期那一次的内容并在保存前提示其余日期将被删除；前后端使用同一套校验规则。编辑周期会议时，当前编辑的日程与时间收在弹窗标题栏的类型标签旁，修改范围说明收在标签内信息按钮中按需展开，提醒只在需要时显示。
 
 桌面提醒：截止日期/时间临近时弹出 Windows 通知。调度是**到点唤醒**而不是轮询——每轮算出最近的一个将来时刻并精确 sleep 到那一刻（或等到待办列表变化），列表空闲时零唤醒，所以收进托盘、没有任何窗口时也能收到提醒。提前提醒分钟数可在「偏好设置 → 启动与系统」调整（5–120），到点本身会再提醒一次。已过的时刻不会在启动或重新开启提醒时补发。
 
-Windows 只会为**已注册 AppUserModelID** 的应用显示 toast，而这个程序是可移植 exe、默认没有注册——未注册时通知会被**静默丢弃**（不报错、界面无反应）。因此启动时会把 `app.config().identifier` 写到 `HKCU\Software\Classes\AppUserModelId` 并把当前进程设为该 id；不需要管理员权限，也不需要开始菜单快捷方式。命令行可用 `--notify-test` 验证整条投递链路（成功打印 `notify_ok=true` 并退出）。
+Windows 只会为**已注册 AppUserModelID** 的应用显示 toast，而这个程序是可移植 exe、默认没有注册——未注册时通知会被**静默丢弃**（不报错、界面无反应）。因此启动时会把 `app.config().identifier` 写到 `HKCU\Software\Classes\AppUserModelId` 并把当前进程设为该 id；不需要管理员权限，也不需要开始菜单快捷方式。命令行可用 `--notify-test` 验证整条投递链路：成功打印 `notify_ok=true` 并以退出码 0 结束，失败打印 `notify_ok=false` 与原因并以退出码 3 结束；附加 `--dry-run` 只验证 AppUserModelID 注册并打印同一行结果，不创建窗口也不发送通知。
 
 ## 界面设计
 
@@ -206,10 +206,11 @@ cargo run -p flowdesk --bin flowdesk-service
 
 | Key                  | Type   | Default                                    | Description                                                                     |
 | -------------------- | ------ | ------------------------------------------ | ------------------------------------------------------------------------------- |
-| `host`               | string | `"127.0.0.1"`                              | HTTP bind address (use `"0.0.0.0"` only with care — the API is unauthenticated) |
+| `host`               | string | `"127.0.0.1"`                              | HTTP bind address (use `"0.0.0.0"` only with care — the API is then reachable from other machines; set `api_token`) |
 | `port`               | number | `5000`                                     | HTTP server port                                                                |
+| `api_token`          | string (nullable) | `null`                          | Optional shared secret for sensitive API routes (`Authorization: Bearer <token>` or `X-API-Token`) |
 | `listener`           | string | `"rawinput"` (Windows)<br>`"rdev"` (other) | Input event backend                                                             |
-| `update_mode`        | string | `"diff"`                                   | DB save mode: `"diff"` (only changed keys) or `"full"` (snapshot)               |
+| `update_mode`        | string | —                                          | Ignored legacy key; saves always replace the full day and no longer read it     |
 | `save_interval_secs` | number | `60`                                       | Periodic DB save interval                                                       |
 | `log`                | object | (see below)                                | Logging configuration                                                           |
 | `activity_archive`   | object | `{enabled: false, keep_days: 180}`         | Optional lossless compression of old minute activity                            |
@@ -249,39 +250,38 @@ Local SQLite fallback used when MongoDB (as primary) is unreachable.
 
 ### `database.mongodb.sync` fields (E2E encryption)
 
-When `passphrase` is set, data pushed to MongoDB is encrypted with
-AES-256-GCM; the server only ever stores ciphertext. If encryption is
-unavailable or the passphrase cannot derive a key, the backup backend refuses
-to start rather than falling back to plaintext.
+When `passphrase` is set, per-key and per-app data pushed to MongoDB is encrypted with AES-256-GCM (v4 envelopes using a per-vault random 16-byte PBKDF2 salt and 600,000 iterations by default); those collections only store ciphertext. The daily peak summary (`{collection}_summary`: `peak_kps`/`peak_cps`) is still stored in plaintext by design. If encryption is unavailable, `sync.passphrase` is whitespace-only, or the passphrase cannot derive a key, the backup backend refuses to start rather than falling back to plaintext.
 
 | Key          | Type              | Default | Description                                                                                                                |
 | ------------ | ----------------- | ------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `passphrase` | string (nullable) | `null`  | E2E encryption passphrase (empty = plaintext storage). Windows only.                                                       |
+| `passphrase` | string (nullable) | `null`  | E2E encryption passphrase (null or empty string = explicit plaintext storage; whitespace-only values are rejected). Windows only. |
 | `device_id`  | string (nullable) | auto    | Stable per-device id stored in the app data directory (`.device_id`), isolating each machine's data in a shared collection |
 
 ### `log` fields
 
-| Key               | Type   | Default              | Description                                                |
-| ----------------- | ------ | -------------------- | ---------------------------------------------------------- |
-| `level`           | string | `"info"`             | Log level (`trace`, `debug`, `info`, `warn`, `error`)      |
-| `file`            | string | `"logs/monitor.log"` | Log file path (relative to exe)                            |
-| `rotation`        | string | `"daily"`            | Log rotation: `"daily"`, `"hourly"`, `"never"`             |
-| `console`         | bool   | `true`               | Whether to also log to terminal when `--console` is passed |
-| `retention_days`  | number | `30`                 | 保留本应用日志的最近天数                                   |
-| `max_file_bytes`  | number | `10485760`           | 每个日志文件的轮换容量，默认 10 MiB                        |
-| `max_total_bytes` | number | `52428800`           | 本应用日志文件总容量，默认 50 MiB                          |
+| Key               | Type   | Default              | Description                                                                                        |
+| ----------------- | ------ | -------------------- | -------------------------------------------------------------------------------------------------- |
+| `level`           | string | `"info"`             | Log level (`trace`, `debug`, `info`, `warn`, `error`, `off`)                                       |
+| `file`            | string | `"logs/monitor.log"` | Log file path relative to the portable `logs` directory (a leading `logs/` is accepted and not duplicated; absolute paths are kept as-is) |
+| `rotation`        | string | `"daily"`            | Log rotation: `"minutely"`, `"hourly"`, `"daily"`, `"never"`                                       |
+| `console`         | bool   | `true`               | Whether to also log to the terminal (controlled by `config.log.console`)                           |
+| `retention_days`  | number | `30`                 | 保留本应用日志的最近天数                                                                           |
+| `max_file_bytes`  | number | `10485760`           | 每个日志文件的轮换容量，默认 10 MiB                                                                 |
+| `max_total_bytes` | number | `52428800`           | 本应用日志文件总容量，默认 50 MiB                                                                   |
 
 日志在启动、实际写入及轮换时清理，只处理严格匹配本日志名称的普通文件。文件日志在 60 秒内合并相同 ERROR 的重复记录，首条立即保存，后续在到期、轮换或退出时记录抑制数量；不同错误完整保留，控制台照常输出。单条超大事件仍完整保存，或无法删除旧文件时，容量可能暂时超过限制。日志维护不新增轮询定时器。
 
+运行期 panic 会写入数据目录下的 `db/crash.log`（便携模式为 exe 同级 `db/crash.log`，隔离验证模式为临时目录）；每条记录包含本地时间、线程名、panic 位置、消息与可用时的回溯，文件超过 256 KiB 时裁剪最旧记录、只保留最新内容。桌面端与兼容服务都会安装该 panic 记录器；GUI 运行期的其他错误写入解析后的日志文件（路径见状态接口的 `log_path`），而不是不可见的 stderr。
+
 ### `listener` values
 
-| Value        | Platform | Keyboard              | Mouse                                                                    |
-| ------------ | -------- | --------------------- | ------------------------------------------------------------------------ |
-| `"rawinput"` | Windows  | `WH_KEYBOARD_LL` hook | Raw Input (`WM_INPUT`) via hidden message-only window + `RIDEV_NOLEGACY` |
-| `"native"`   | Windows  | `WH_KEYBOARD_LL` hook | `WH_MOUSE_LL` hook                                                       |
-| `"rdev"`     | All      | rdev `listen()`       | rdev `listen()`                                                          |
+| Value        | Platform | Keyboard                                                                   | Mouse                                                                     |
+| ------------ | -------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| `"rawinput"` | Windows  | Raw Input (`WM_INPUT`) via hidden top-level window + `RIDEV_INPUTSINK`     | Raw Input (`WM_INPUT`) via hidden top-level window + `RIDEV_INPUTSINK`    |
+| `"native"`   | Windows  | `WH_KEYBOARD_LL` hook                                                      | `WH_MOUSE_LL` hook                                                        |
+| `"rdev"`     | All      | rdev `listen()`                                                            | rdev `listen()`                                                           |
 
-On non-Windows only `"rdev"` is available and selected automatically. Unknown values fall back to `"rdev"`.
+The `rawinput` backend captures keyboard and mouse through the same hidden top-level window with `RIDEV_INPUTSINK`; it does not install a low-level keyboard hook or suppress legacy mouse messages. On non-Windows only `"rdev"` is available and selected automatically. Unknown values fall back to `"rdev"`.
 
 ## API Endpoints
 
@@ -300,8 +300,7 @@ On non-Windows only `"rdev"` is available and selected automatically. Unknown va
 | `POST` | `/api/import?mode=overwrite\|merge`                                            | Import JSON data from export format                                                                    |
 | `GET`  | `/api/version`                                                                 | `{"version": "3.7.0", "name": "flowdesk"}`                                                             |
 
-The server binds to `127.0.0.1` by default and has **no authentication** — set
-`"host"` in `config.json` only if you intentionally want LAN access.
+The server binds to `127.0.0.1` by default. Every request passes a header guard: the `Host` header must match the configured `host` (or a loopback alias, or any IP literal when bound to a wildcard address) on the configured `port`; any `Origin` header must be the same plain-HTTP origin, and `Sec-Fetch-Site: cross-site` / `same-site` requests are rejected with 403. Set `api_token` in `config.json` to require `Authorization: Bearer <token>` or `X-API-Token` on sensitive routes (`/api/export`, `/api/import`, `/events`, `/keycounts`, `/history`, `/api/daily-totals`, `/api/daily-summary`, `/api/daily-app-stats`, `/api/network` and export progress); missing or wrong tokens return 401. Binding to a non-loopback `host` is still allowed but prints a startup warning because the API becomes reachable from other machines; set `api_token` when doing so. `/api/import` accepts up to 100 MB; date-range routes validate `YYYY-MM-DD` parameters and reject ranges longer than 366 days.
 
 ### SSE format (`/events`)
 
@@ -357,7 +356,7 @@ curl -X POST "http://localhost:5000/api/import?mode=merge" -d @backup.json -H "C
 
 - 默认每 `save_interval_secs`（60 秒）保存日统计和分钟明细；桌面端“保存并退出”会等待保存成功，失败则提示并保留进程。
 - 日统计沿用 SQLite 宽表及旧表兼容读取，或旧 MongoDB 后端；新增分钟活动明细位于独立本地 activity.sqlite，每日网络流量位于独立本地 network.sqlite。
-- JSON 键鼠统计备份包含日键位、应用、峰值、分钟活动、前台时长及可选 `network` 每日流量字段，不包含待办清单、应用分类与偏好设置；恢复时暂停采集，按备份中的日期/分钟-应用/网络日记录覆盖，重复恢复不累加。多个数据库的恢复不是跨库原子事务，失败可重试。
+- JSON 键鼠统计备份包含日键位、应用、峰值、分钟活动、前台时长及可选 `network` 每日流量字段，不包含待办清单、应用分类与偏好设置；恢复时暂停采集，覆盖导入按备份覆盖到的每个本地日期整日替换日统计、应用统计、前台时长、分钟活动与网络日流量（该日原有而备份未含的行也会移除），其他日期保持不变，重复恢复不累加。多个数据库的恢复不是跨库原子事务，失败可重试。
 - 兼容 API 程序仍支持 Ctrl+C 保存退出；不要与桌面端同时采集同一份数据。
 - Windows 发布使用 npm run dist，产出桌面 exe 和 NSIS 安装包。桌面端需要 WebView2 Runtime，安装包会处理缺失的 Runtime；前端随程序内嵌，无需部署网站。
 - CI 在 main 分支 version 文件变更或手动触发时执行前端测试、Rust 工作区测试、Tauri 打包及原生 IPC 冒烟测试，发布 exe、安装包及 SHA-256 校验值。
