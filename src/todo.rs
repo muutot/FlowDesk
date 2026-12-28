@@ -1,7 +1,7 @@
 //! Local to-do list stored as one JSON file next to the other data files.
 //!
-//! The whole list is kept in memory behind a mutex: the top level is capped at
-//! `MAX_ITEMS`, so every mutation re-sorts and rewrites the full file atomically
+//! The whole list is kept in memory behind a mutex: the active top level is
+//! capped at `MAX_ITEMS`, so every mutation re-sorts and rewrites the full file atomically
 //! instead of patching it in place. Sorting happens before the write so the
 //! on-disk order is exactly what `list` returns — an optional client-side sort
 //! reorders only an in-memory copy, never the stored file.
@@ -24,7 +24,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-/// Hard cap on top-level items; keeps the JSON rewrite cost bounded.
+/// Hard cap on active (non-archived) top-level items; keeps the JSON rewrite
+/// cost bounded. Archived rows stay out of this quota but still count toward
+/// `MAX_TOTAL_ITEMS`.
 pub const MAX_ITEMS: usize = 500;
 /// One top-level row plus a full set of direct children each: the whole-list
 /// cap that create, import, restore and recurrence all share. Nesting deeper
@@ -59,7 +61,7 @@ const MAX_REMINDER_LEAD_SECONDS: u32 = 86_400;
 
 const ERR_EMPTY_TITLE: &str = "待办内容不能为空";
 const ERR_TITLE_TOO_LONG: &str = "待办内容最多 200 个字符";
-const ERR_FULL: &str = "待办数量已达上限 500 条";
+const ERR_FULL: &str = "活跃待办已达上限 500 条（归档待办不占此配额）";
 const ERR_MISSING_ID: &str = "待办不存在";
 const ERR_NOT_DONE: &str = "只有已完成的待办才能归档";
 const ERR_NOTES_TOO_LONG: &str = "备注最多 2000 个字符";
@@ -70,6 +72,11 @@ const ERR_BAD_PRIORITY: &str = "优先级必须是 0 到 3";
 const ERR_TOO_MANY_TAGS: &str = "标签最多 8 个";
 const ERR_TAG_TOO_LONG: &str = "单个标签最多 24 个字符";
 const ERR_MISSING_PARENT: &str = "父待办不存在";
+/// A completed or archived row cannot take new children: an active child under
+/// it would surface as a top-level row and turn into an orphan once the parent
+/// is cleared.
+const ERR_FINISHED_PARENT: &str = "已完成或已归档的待办不能添加子项";
+const ERR_FINISHED_NEW_PARENT: &str = "已完成或已归档的待办不能作为父项";
 const ERR_TOO_DEEP: &str = "待办层级最多 5 层（含顶层）";
 const ERR_CYCLE: &str = "待办文件存在循环引用";
 const ERR_TOO_MANY_CHILDREN: &str = "同一父待办下最多 100 个子项";
@@ -293,7 +300,8 @@ pub struct TodoStore {
     changed: watch::Sender<u64>,
     /// Set when load found a file it cannot safely write back: a newer schema,
     /// corrupt JSON that could not be quarantined, or an unreadable file. Never
-    /// cleared by edits — only by an explicit successful import.
+    /// cleared by edits — only by an explicit successful import or snapshot
+    /// restore.
     read_only: AtomicBool,
 }
 
@@ -346,10 +354,8 @@ impl TodoStore {
         }
     }
 
-    /// Read-only stores were built from an empty in-memory list. Importing a
-    /// text payload is possible, but direct snapshot restore is not: its source
-    /// is a file this build could not safely read. Only a successful import
-    /// releases the lock.
+    /// A blank payload has no version stamp, so report it as an unsupported
+    /// file instead of letting JSON parsing fail with a generic syntax error.
     fn check_import(&self, text: &str) -> Result<(), String> {
         if text.trim().is_empty() {
             return Err("待办文件版本不支持".to_string());
@@ -419,12 +425,34 @@ impl TodoStore {
 
     /// Restore the most recent import snapshot. The snapshot is deliberately
     /// retained so a repeated restore is idempotent; it never snapshots itself.
+    /// A read-only store may restore too: the snapshot is an independent file,
+    /// and the unreadable `todos.json` is renamed to a backup beside it before
+    /// the restored list replaces it.
     pub fn restore_todos_snapshot(&self) -> Result<usize, String> {
-        self.check_writable()?;
         let snapshot = sibling(&self.file, ".import-snapshot");
         let text = fs::read_to_string(&snapshot)
             .map_err(|_| "没有可恢复的待办导入快照".to_string())?;
-        self.import_json(&text)
+        self.check_import(&text)?;
+        let mut items = validated_items(&text)?;
+        sort_items(&mut items);
+        let count = items.len();
+        let mut current = self.items.lock();
+        if self.read_only.load(std::sync::atomic::Ordering::Relaxed) {
+            let backup = backup_unreadable_file(&self.file)?;
+            if let Err(error) = self.commit(&mut current, items) {
+                if let Some(backup) = backup {
+                    let _ = fs::remove_file(&self.file);
+                    let _ = fs::rename(&backup, &self.file);
+                }
+                return Err(error);
+            }
+            self.read_only
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            Ok(count)
+        } else {
+            self.commit(&mut current, items)?;
+            Ok(count)
+        }
     }
 
     pub fn list(&self) -> Vec<TodoItem> {
@@ -586,24 +614,33 @@ impl TodoStore {
         let mut items = self.items.lock();
 
         if let Some(parent_id) = input.parent_id.as_deref() {
-            // The parent must exist, sit above the depth cap and not be part of
-            // a parent loop. A dangling parent link inside the chain is already
-            // rejected by check_limits below.
-            let parent_depth = item_depth(&items, parent_id)?;
+            // The parent must exist, still be active (neither completed nor
+            // archived), sit above the depth cap and not be part of a parent
+            // loop. A dangling parent link inside the chain is already rejected
+            // by check_limits below.
+            let tree = TodoIndex::new(&items);
+            let parent_depth = tree.item_depth(parent_id)?;
+            let parent_index = tree
+                .find(parent_id)
+                .ok_or_else(|| ERR_MISSING_PARENT.to_string())?;
+            if items[parent_index].done || items[parent_index].archived {
+                return Err(ERR_FINISHED_PARENT.to_string());
+            }
             if parent_depth >= MAX_DEPTH {
                 return Err(ERR_TOO_DEEP.to_string());
             }
-            let siblings = items
-                .iter()
-                .filter(|item| item.parent_id.as_deref() == Some(parent_id))
-                .count();
-            if siblings >= MAX_CHILDREN {
+            if tree.children_of(parent_id).len() >= MAX_CHILDREN {
                 return Err(ERR_TOO_MANY_CHILDREN.to_string());
             }
             // Slot 0 is the top of the group; existing siblings shift down one
             // slot below once the new row is built.
             sort_order = Some(0);
-        } else if items.iter().filter(|item| !item.is_child()).count() >= MAX_ITEMS {
+        } else if items
+            .iter()
+            .filter(|item| !item.is_child() && !item.archived)
+            .count()
+            >= MAX_ITEMS
+        {
             return Err(ERR_FULL.to_string());
         }
         validate_repeat_eligibility(
@@ -715,26 +752,28 @@ impl TodoStore {
                     if parent_id == id {
                         return Err(ERR_PARENT_LOOP.to_string());
                     }
-                    if !next.iter().any(|item| item.id == parent_id) {
-                        return Err(ERR_MISSING_PARENT.to_string());
+                    let tree = TodoIndex::new(&next);
+                    let parent_index = tree
+                        .find(parent_id)
+                        .ok_or_else(|| ERR_MISSING_PARENT.to_string())?;
+                    if next[parent_index].done || next[parent_index].archived {
+                        return Err(ERR_FINISHED_NEW_PARENT.to_string());
                     }
-                    if descendant_ids(&next, id)
+                    if tree
+                        .descendant_ids(id)
                         .iter()
                         .any(|child| child == parent_id)
                     {
                         return Err(ERR_PARENT_LOOP.to_string());
                     }
-                    let parent_depth = item_depth(&next, parent_id)?;
-                    if parent_depth + subtree_height(&next, id) > MAX_DEPTH {
+                    let parent_depth = tree.item_depth(parent_id)?;
+                    if parent_depth + tree.subtree_height(id) > MAX_DEPTH {
                         return Err(ERR_TOO_DEEP.to_string());
                     }
-                    let siblings = next
-                        .iter()
-                        .filter(|item| item.parent_id.as_deref() == Some(parent_id))
-                        .count();
-                    if siblings >= MAX_CHILDREN {
+                    if tree.children_of(parent_id).len() >= MAX_CHILDREN {
                         return Err(ERR_TOO_MANY_CHILDREN.to_string());
                     }
+                    drop(tree);
                     // Like a newly created child, a moved row takes slot 0 and
                     // pushes the existing siblings down one slot.
                     for sibling in next.iter_mut() {
@@ -786,23 +825,21 @@ impl TodoStore {
         let now = Local::now().to_rfc3339();
         let mut cascaded: Vec<TodoItem> = Vec::new();
 
-        let target = next
-            .iter()
-            .find(|item| item.id == id)
-            .cloned()
-            .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        let tree = TodoIndex::new(&items);
+        let target_index = tree.find(id).ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        let target = next[target_index].clone();
 
-        apply_done(&mut next, id, done, &now);
+        apply_done(&mut next, target_index, done, &now);
 
         // A toggle carries the whole subtree along, however deep it goes.
-        for descendant_id in descendant_ids(&next, id) {
-            let before = next.iter().find(|item| item.id == descendant_id).cloned();
-            apply_done(&mut next, &descendant_id, done, &now);
-            let after = next.iter().find(|item| item.id == descendant_id).cloned();
-            if before != after {
-                if let Some(after) = after {
-                    cascaded.push(after);
-                }
+        for descendant_id in tree.descendant_ids(id) {
+            let Some(descendant_index) = tree.find(&descendant_id) else {
+                continue;
+            };
+            let before = next[descendant_index].clone();
+            apply_done(&mut next, descendant_index, done, &now);
+            if before != next[descendant_index] {
+                cascaded.push(next[descendant_index].clone());
             }
         }
 
@@ -818,40 +855,40 @@ impl TodoStore {
             if !seen.insert(parent_id.clone()) {
                 break;
             }
-            let parent = next.iter().find(|item| item.id == parent_id).cloned();
-            let Some(parent) = parent else { break };
+            let Some(parent_index) = tree.find(&parent_id) else {
+                break;
+            };
+            let parent_manual = next[parent_index].manual_complete;
+            let parent_done = next[parent_index].done;
+            let parent_parent = next[parent_index].parent_id.clone();
             if done {
-                if parent.manual_complete {
+                if parent_manual {
                     break;
                 }
-                let all_children_done = next
+                let all_children_done = tree
+                    .children_of(&parent_id)
                     .iter()
-                    .filter(|item| item.parent_id.as_deref() == Some(parent_id.as_str()))
-                    .all(|item| item.done);
-                if !all_children_done || parent.done {
+                    .all(|&child| next[child].done);
+                if !all_children_done || parent_done {
                     break;
                 }
-                apply_done(&mut next, &parent_id, true, &now);
-                if let Some(after) = next.iter().find(|item| item.id == parent_id) {
-                    cascaded.push(after.clone());
-                }
+                apply_done(&mut next, parent_index, true, &now);
+                cascaded.push(next[parent_index].clone());
             } else {
-                if !parent.done {
+                if !parent_done {
                     break;
                 }
-                apply_done(&mut next, &parent_id, false, &now);
-                if let Some(after) = next.iter().find(|item| item.id == parent_id) {
-                    cascaded.push(after.clone());
-                }
+                apply_done(&mut next, parent_index, false, &now);
+                cascaded.push(next[parent_index].clone());
             }
-            ancestor = parent.parent_id;
+            ancestor = parent_parent;
         }
 
         let item = next
-            .iter()
-            .find(|item| item.id == id)
+            .get(target_index)
             .cloned()
             .ok_or_else(|| ERR_MISSING_ID.to_string())?;
+        drop(tree);
         // Recurrence completes the current cycle and schedules the next one for
         // every top-level root that actually transitioned false -> true in
         // this call, including a parent auto-completed by its last child (a
@@ -874,6 +911,7 @@ impl TodoStore {
         } else {
             Vec::new()
         };
+        let mut generated_occurrence = false;
         for root in completed_roots {
             let (Some(rule), Some(date)) = (root.repeat_rule.as_deref(), root.due_date.as_deref()) else {
                 continue;
@@ -901,6 +939,9 @@ impl TodoStore {
             occurrence.recurrence_anchor_day = anchor_day;
             occurrence.progress = Vec::new();
             next.push(occurrence);
+            generated_occurrence = true;
+        }
+        if generated_occurrence {
             check_limits(&next)?;
         }
         sort_items(&mut next);
@@ -957,12 +998,14 @@ impl TodoStore {
         self.check_writable()?;
         let mut items = self.items.lock();
         let mut next = items.clone();
-        if !next.iter().any(|item| item.id == id) {
+        let tree = TodoIndex::new(&next);
+        if tree.find(id).is_none() {
             return Err(ERR_MISSING_ID.to_string());
         }
         let mut removed_ids: HashSet<String> = HashSet::new();
         removed_ids.insert(id.to_string());
-        removed_ids.extend(descendant_ids(&next, id));
+        removed_ids.extend(tree.descendant_ids(id));
+        drop(tree);
         let before = next.len();
         next.retain(|item| !removed_ids.contains(&item.id));
         let removed = (before - next.len()) as u32;
@@ -1167,19 +1210,23 @@ impl TodoStore {
     /// Split the list into completed-but-unarchived rows and the rows that
     /// remain (active and archived). A finished child under an unfinished
     /// parent is removed on its own. Both clear-completed methods use this
-    /// count so the returned number always matches the commit.
+    /// count so the returned number always matches the commit. Surviving rows
+    /// whose parent was removed are promoted to the top level.
     fn retain_unarchived_done(items: &[TodoItem]) -> (u32, Vec<TodoItem>) {
-        let next: Vec<TodoItem> = items
+        let mut next: Vec<TodoItem> = items
             .iter()
             .filter(|item| !(item.done && !item.archived))
             .cloned()
             .collect();
+        promote_orphans(&mut next);
         ((items.len() - next.len()) as u32, next)
     }
 
-    /// Split the list into archived rows and the rows that remain.
+    /// Split the list into archived rows and the rows that remain. Surviving
+    /// rows whose archived parent was removed are promoted to the top level.
     fn retain_unarchived(items: &[TodoItem]) -> (u32, Vec<TodoItem>) {
-        let next: Vec<TodoItem> = items.iter().filter(|item| !item.archived).cloned().collect();
+        let mut next: Vec<TodoItem> = items.iter().filter(|item| !item.archived).cloned().collect();
+        promote_orphans(&mut next);
         ((items.len() - next.len()) as u32, next)
     }
 
@@ -1236,97 +1283,158 @@ impl TodoFileOut<'_> {
     }
 }
 
+/// Parent links and id lookup indexed once from one list snapshot. Tree walks
+/// use `children_of` instead of scanning the whole table per node, so
+/// completion, reparenting and deletion stay linear in the affected subtree.
+struct TodoIndex<'a> {
+    items: &'a [TodoItem],
+    by_id: HashMap<&'a str, usize>,
+    children: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> TodoIndex<'a> {
+    fn new(items: &'a [TodoItem]) -> Self {
+        let mut by_id = HashMap::with_capacity(items.len());
+        for (index, item) in items.iter().enumerate() {
+            // First row wins on a duplicate id, matching `iter().find`.
+            by_id.entry(item.id.as_str()).or_insert(index);
+        }
+        let mut children: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        for (index, item) in items.iter().enumerate() {
+            if let Some(parent) = item.parent_id.as_deref() {
+                children.entry(parent).or_default().push(index);
+            }
+        }
+        Self { items, by_id, children }
+    }
+
+    fn find(&self, id: &str) -> Option<usize> {
+        self.by_id.get(id).copied()
+    }
+
+    /// Direct children in table order; a parent absent from the table has none.
+    fn children_of(&self, id: &str) -> &[usize] {
+        match self.children.get(id) {
+            Some(children) => children,
+            None => &[],
+        }
+    }
+
+    /// Every id below `id` in the forest, nearest level first. Cycle-safe so a
+    /// hand-edited parent loop cannot make completion or deletion run forever.
+    fn descendant_ids(&self, id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut frontier = vec![id.to_string()];
+        let mut seen: HashSet<String> = HashSet::new();
+        seen.insert(id.to_string());
+        let mut cursor = 0;
+        while cursor < frontier.len() {
+            let parent = frontier[cursor].clone();
+            cursor += 1;
+            for &child_index in self.children_of(&parent) {
+                let child = &self.items[child_index];
+                if seen.insert(child.id.clone()) {
+                    out.push(child.id.clone());
+                    frontier.push(child.id.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Deepest level inside the subtree rooted at `id`, counting `id` itself as
+    /// 1. Cycle-safe so a hand-edited parent loop cannot make a reparent check
+    /// spin.
+    fn subtree_height(&self, id: &str) -> usize {
+        if self.find(id).is_none() {
+            return 0;
+        }
+        let mut height = 0;
+        let mut frontier = vec![(id.to_string(), 1usize)];
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut cursor = 0;
+        while cursor < frontier.len() {
+            let (node, depth) = frontier[cursor].clone();
+            cursor += 1;
+            if !seen.insert(node.clone()) {
+                continue;
+            }
+            height = height.max(depth);
+            for &child_index in self.children_of(&node) {
+                frontier.push((self.items[child_index].id.clone(), depth + 1));
+            }
+        }
+        height
+    }
+
+    /// 1-based level of `id`, counting a top-level row as level 1. A missing row
+    /// is `ERR_MISSING_PARENT` and a parent loop is `ERR_CYCLE`. A dangling link
+    /// further up the chain counts only what exists; `check_limits` rejects the
+    /// missing parent on the next validated write.
+    fn item_depth(&self, id: &str) -> Result<usize, String> {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut current = Some(id);
+        let mut depth = 0;
+        while let Some(node) = current {
+            if !seen.insert(node) {
+                return Err(ERR_CYCLE.to_string());
+            }
+            let Some(index) = self.find(node) else {
+                if depth == 0 {
+                    return Err(ERR_MISSING_PARENT.to_string());
+                }
+                return Ok(depth);
+            };
+            let item = &self.items[index];
+            depth += 1;
+            current = item.parent_id.as_deref();
+        }
+        Ok(depth)
+    }
+}
+
+/// Clear rows whose parent was just removed from the surviving list: they
+/// become top-level rows with no sort slot, so a later limit check never
+/// rejects the whole list as "父待办不存在".
+fn promote_orphans(items: &mut [TodoItem]) {
+    let dangling: Vec<bool> = {
+        let alive: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        items
+            .iter()
+            .map(|item| {
+                item.parent_id
+                    .as_deref()
+                    .is_some_and(|parent| !alive.contains(parent))
+            })
+            .collect()
+    };
+    for (item, dangling) in items.iter_mut().zip(dangling) {
+        if dangling {
+            item.parent_id = None;
+            item.sort_order = None;
+        }
+    }
+}
+
 /// Flip one item's completion flag. Re-applying the same value is a no-op so a
 /// double click cannot move an already-finished row to the top of its group.
 /// Reopening an archived row clears its archived flag so it returns to the
 /// active list; completing an unarchived row leaves it in the completed view.
-fn apply_done(items: &mut [TodoItem], id: &str, done: bool, now: &str) {
-    if let Some(item) = items.iter_mut().find(|item| item.id == id) {
-        if item.done != done {
-            item.done = done;
-            item.done_at = if done { Some(now.to_string()) } else { None };
-            if !done {
-                item.archived = false;
-            }
-            // A finished root leaves the manual top-level order, so reopening
-            // it falls back to the view order instead of an old slot that a
-            // later root drag may already have reused.
-            if done && item.parent_id.is_none() {
-                item.sort_order = None;
-            }
+fn apply_done(items: &mut [TodoItem], index: usize, done: bool, now: &str) {
+    let item = &mut items[index];
+    if item.done != done {
+        item.done = done;
+        item.done_at = if done { Some(now.to_string()) } else { None };
+        if !done {
+            item.archived = false;
+        }
+        // A finished root leaves the manual top-level order, so reopening it
+        // falls back to the view order instead of an old slot that a later
+        // root drag may already have reused.
+        if done && item.parent_id.is_none() {
+            item.sort_order = None;
         }
     }
-}
-
-/// Every id below `id` in the forest, nearest level first. Cycle-safe so a
-/// hand-edited parent loop cannot make completion or deletion run forever.
-fn descendant_ids(items: &[TodoItem], id: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut frontier = vec![id.to_string()];
-    let mut seen: HashSet<String> = HashSet::new();
-    seen.insert(id.to_string());
-    let mut cursor = 0;
-    while cursor < frontier.len() {
-        let parent = frontier[cursor].clone();
-        cursor += 1;
-        for item in items {
-            if item.parent_id.as_deref() == Some(parent.as_str()) && seen.insert(item.id.clone()) {
-                out.push(item.id.clone());
-                frontier.push(item.id.clone());
-            }
-        }
-    }
-    out
-}
-
-/// Deepest level inside the subtree rooted at `id`, counting `id` itself as 1.
-/// Cycle-safe so a hand-edited parent loop cannot make a reparent check spin.
-fn subtree_height(items: &[TodoItem], id: &str) -> usize {
-    if !items.iter().any(|item| item.id == id) {
-        return 0;
-    }
-    let mut height = 0;
-    let mut frontier = vec![(id.to_string(), 1usize)];
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut cursor = 0;
-    while cursor < frontier.len() {
-        let (node, depth) = frontier[cursor].clone();
-        cursor += 1;
-        if !seen.insert(node.clone()) {
-            continue;
-        }
-        height = height.max(depth);
-        for item in items {
-            if item.parent_id.as_deref() == Some(node.as_str()) {
-                frontier.push((item.id.clone(), depth + 1));
-            }
-        }
-    }
-    height
-}
-
-/// 1-based level of `id`, counting a top-level row as level 1. A missing row is
-/// `ERR_MISSING_PARENT` and a parent loop is `ERR_CYCLE`. A dangling link
-/// further up the chain counts only what exists; `check_limits` rejects the
-/// missing parent on the next validated write.
-fn item_depth(items: &[TodoItem], id: &str) -> Result<usize, String> {
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut current = Some(id);
-    let mut depth = 0;
-    while let Some(node) = current {
-        if !seen.insert(node) {
-            return Err(ERR_CYCLE.to_string());
-        }
-        let Some(item) = items.iter().find(|item| item.id == node) else {
-            if depth == 0 {
-                return Err(ERR_MISSING_PARENT.to_string());
-            }
-            return Ok(depth);
-        };
-        depth += 1;
-        current = item.parent_id.as_deref();
-    }
-    Ok(depth)
 }
 
 fn clean_title(title: &str) -> Result<String, String> {
@@ -1520,11 +1628,15 @@ fn validated_items_with_version(text: &str) -> Result<(u32, Vec<TodoItem>), Stri
 }
 
 /// Shared structural/capacity check for every path that can grow the list.
-/// A flat table may hold at most `MAX_ITEMS` top-level rows, `MAX_CHILDREN`
-/// under each parent, `MAX_DEPTH` levels per tree and `MAX_TOTAL_ITEMS` rows in
-/// total. Parent loops are rejected instead of walked forever.
+/// A flat table may hold at most `MAX_ITEMS` non-archived top-level rows,
+/// `MAX_CHILDREN` under each parent, `MAX_DEPTH` levels per tree and
+/// `MAX_TOTAL_ITEMS` rows in total (archived rows included). Parent loops are
+/// rejected instead of walked forever.
 fn check_limits(items: &[TodoItem]) -> Result<(), String> {
-    let top_level = items.iter().filter(|item| !item.is_child()).count();
+    let top_level = items
+        .iter()
+        .filter(|item| !item.is_child() && !item.archived)
+        .count();
     if top_level > MAX_ITEMS {
         return Err(ERR_FULL.to_string());
     }
@@ -1830,6 +1942,24 @@ fn sibling(file: &Path, suffix: &str) -> PathBuf {
     let mut raw = file.as_os_str().to_os_string();
     raw.push(suffix);
     PathBuf::from(raw)
+}
+
+/// Rename an unreadable `todos.json` aside before a read-only snapshot restore
+/// writes over it. A missing file has nothing to preserve; a failed rename
+/// aborts the restore before the file is touched. Existing backups are never
+/// overwritten: `.restore-backup` gets a numeric suffix when already present.
+fn backup_unreadable_file(file: &Path) -> Result<Option<PathBuf>, String> {
+    let mut candidate = sibling(file, ".restore-backup");
+    let mut seq = 1u32;
+    while fs::symlink_metadata(&candidate).is_ok() {
+        candidate = sibling(file, &format!(".restore-backup.{seq}"));
+        seq += 1;
+    }
+    match fs::rename(file, &candidate) {
+        Ok(()) => Ok(Some(candidate)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Move a corrupt file aside, returning whether the bad bytes are preserved.
@@ -2979,7 +3109,11 @@ mod tests {
             )
             .unwrap();
         assert_eq!(placed.parent_id.as_deref(), Some(t4.id.as_str()));
-        assert_eq!(item_depth(&s.list(), &leaf.id).unwrap(), MAX_DEPTH);
+        let listed = s.list();
+        assert_eq!(
+            TodoIndex::new(&listed).item_depth(&leaf.id).unwrap(),
+            MAX_DEPTH
+        );
     }
 
     #[test]
@@ -4280,7 +4414,19 @@ mod tests {
             ..Default::default()
         }).unwrap();
         let first = s.set_done(&parent.id, true).unwrap();
-        let late_child = child(&s, &parent, "后加的子项");
+        // Completed parents no longer accept new children through the public
+        // API; a child present in an imported/legacy list must still follow a
+        // repeated completion toggle.
+        let mut listed = s.list();
+        let mut late_child = row("late-child", "后加的子项", Some(&parent.id));
+        late_child.sort_order = Some(0);
+        listed.push(late_child.clone());
+        let payload = serde_json::to_string(&TodoFileOut {
+            version: TODO_SCHEMA_VERSION,
+            items: &listed,
+        })
+        .unwrap();
+        assert_eq!(s.import_json(&payload).unwrap(), 3);
         let again = s.set_done(&parent.id, true).unwrap();
         assert_eq!(again.cascaded.len(), 1);
         assert_eq!(again.cascaded[0].id, late_child.id);
@@ -4703,6 +4849,661 @@ mod tests {
                 .get(archived.id.as_str())
                 .map(|item| (item.done, item.archived)),
             Some((true, true))
+        );
+    }
+
+    #[test]
+    fn clear_done_promotes_archived_orphans_and_allows_create() {
+        let dir = TempDir::new("clear-done-promote");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let c1 = child(&s, &parent, "C1");
+        let c2 = child(&s, &parent, "C2");
+        s.set_done(&c1.id, true).unwrap();
+        assert_eq!(s.archive_completed().unwrap(), 1);
+        let finished = s.set_done(&c2.id, true).unwrap();
+        assert_eq!(finished.cascaded.len(), 1);
+        assert_eq!(finished.cascaded[0].id, parent.id);
+        assert_eq!(s.clear_done_with_snapshot().unwrap(), 2);
+
+        let archived = s.list_archived();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].id, c1.id);
+        assert_eq!(archived[0].parent_id, None);
+        assert_eq!(archived[0].sort_order, None);
+        assert!(s
+            .list()
+            .iter()
+            .all(|item| item.id != parent.id && item.id != c2.id));
+
+        // The promoted orphan is persisted, so later writes no longer fail with
+        // ERR_MISSING_PARENT.
+        let created = s.create(input("新待办")).unwrap();
+        assert_eq!(created.title, "新待办");
+        drop(s);
+        let reopened = store(&dir);
+        assert_eq!(reopened.list_active().len(), 1);
+        let archived = reopened.list_archived();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].parent_id, None);
+    }
+
+    #[test]
+    fn clear_done_promotes_orphan_after_parent_unarchived() {
+        let dir = TempDir::new("clear-done-unarchived-parent");
+        let s = store(&dir);
+        let parent = s.create(input("归档父")).unwrap();
+        let c = child(&s, &parent, "归档子");
+        s.set_done(&parent.id, true).unwrap();
+        assert_eq!(s.archive_completed().unwrap(), 2);
+        let back = s.set_archived(&parent.id, false).unwrap();
+        assert!(back.done && !back.archived);
+
+        assert_eq!(s.clear_done().unwrap(), 1);
+        let archived = s.list_archived();
+        assert_eq!(archived.len(), 1);
+        assert_eq!(archived[0].id, c.id);
+        assert_eq!(archived[0].parent_id, None);
+        assert_eq!(archived[0].sort_order, None);
+        assert_eq!(s.create(input("新待办")).unwrap().title, "新待办");
+    }
+
+    #[test]
+    fn clear_archived_promotes_active_children_of_an_archived_parent() {
+        let dir = TempDir::new("clear-archived-promote");
+        let s = store(&dir);
+        let payload = serde_json::json!({
+            "version": TODO_SCHEMA_VERSION,
+            "items": [
+                {
+                    "id": "p", "title": "归档父", "done": true, "archived": true,
+                    "created_at": "2026-12-15T09:00:00+08:00",
+                    "done_at": "2026-12-15T10:00:00+08:00",
+                },
+                {
+                    "id": "c", "title": "活跃子", "done": false,
+                    "created_at": "2026-12-15T09:01:00+08:00",
+                    "parent_id": "p",
+                },
+            ],
+        })
+        .to_string();
+        assert_eq!(s.import_json(&payload).unwrap(), 2);
+        assert_eq!(s.clear_archived_with_snapshot().unwrap(), 1);
+        let active = s.list_active();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "c");
+        assert_eq!(active[0].parent_id, None);
+        assert_eq!(active[0].sort_order, None);
+        assert_eq!(s.create(input("新待办")).unwrap().title, "新待办");
+
+        assert_eq!(s.import_json(&payload).unwrap(), 2);
+        assert_eq!(s.clear_archived().unwrap(), 1);
+        let active = s.list_active();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].id, "c");
+        assert_eq!(active[0].parent_id, None);
+        assert_eq!(active[0].sort_order, None);
+    }
+
+    #[test]
+    fn archived_top_level_rows_do_not_consume_active_quota() {
+        let dir = TempDir::new("archived-quota");
+        let s = store(&dir);
+        let mut archived_rows: Vec<TodoItem> = (0..MAX_ITEMS)
+            .map(|i| {
+                let mut item = row(&format!("arch-{i}"), &format!("归档 {i}"), None);
+                item.done = true;
+                item.archived = true;
+                item.done_at = Some("2026-12-15T10:00:00+08:00".into());
+                item
+            })
+            .collect();
+        let payload = serde_json::to_string(&TodoFileOut {
+            version: TODO_SCHEMA_VERSION,
+            items: &archived_rows,
+        })
+        .unwrap();
+        assert_eq!(s.import_json(&payload).unwrap(), MAX_ITEMS);
+        assert_eq!(s.list_archived().len(), MAX_ITEMS);
+        assert_eq!(s.create(input("新顶层")).unwrap().title, "新顶层");
+        assert_eq!(s.list_active().len(), 1);
+        assert_eq!(s.list_archived().len(), MAX_ITEMS);
+
+        // 499 archived top-level rows plus one active repeating root: completing
+        // the root may schedule its next occurrence without tripping the cap.
+        let mut rows: Vec<TodoItem> = archived_rows.drain(..(MAX_ITEMS - 1)).collect();
+        let mut repeating = row("repeat", "重复", None);
+        repeating.due_date = Some("2026-12-09".into());
+        repeating.repeat_rule = Some("daily".into());
+        rows.push(repeating);
+        let payload = serde_json::to_string(&TodoFileOut {
+            version: TODO_SCHEMA_VERSION,
+            items: &rows,
+        })
+        .unwrap();
+        assert_eq!(s.import_json(&payload).unwrap(), MAX_ITEMS);
+        let done = s.set_done("repeat", true).unwrap();
+        assert!(done.item.done);
+        let listed = s.list();
+        assert_eq!(listed.len(), MAX_ITEMS + 1);
+        let occurrence = listed
+            .iter()
+            .find(|item| item.id != "repeat" && item.title == "重复")
+            .expect("完成重复任务应生成下一次实例");
+        assert!(!occurrence.done);
+        assert_eq!(occurrence.due_date.as_deref(), Some("2026-12-10"));
+        assert_eq!(occurrence.parent_id, None);
+        assert_eq!(s.list_archived().len(), MAX_ITEMS - 1);
+        assert!(
+            ERR_FULL.contains("归档"),
+            "上限文案应说明归档不占配额: {ERR_FULL}"
+        );
+    }
+
+    #[test]
+    fn finished_parents_reject_new_and_moved_children() {
+        let dir = TempDir::new("finished-parent-guard");
+        let s = store(&dir);
+        let done_parent = s.create(input("已完成父")).unwrap();
+        s.set_done(&done_parent.id, true).unwrap();
+        let archived_parent = s.create(input("已归档父")).unwrap();
+        s.set_done(&archived_parent.id, true).unwrap();
+        s.set_archived(&archived_parent.id, true).unwrap();
+        let active_parent = s.create(input("活跃父")).unwrap();
+        let moving = s.create(input("待移动")).unwrap();
+        let before = s.list();
+
+        for parent in [&done_parent, &archived_parent] {
+            assert_eq!(
+                s.create(TodoInput {
+                    title: "新子项".into(),
+                    parent_id: Some(parent.id.clone()),
+                    ..Default::default()
+                })
+                .unwrap_err(),
+                ERR_FINISHED_PARENT
+            );
+            assert_eq!(s.list(), before);
+
+            assert_eq!(
+                s.update(
+                    &moving.id,
+                    TodoPatch {
+                        parent_id: Some(Some(parent.id.clone())),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err(),
+                ERR_FINISHED_NEW_PARENT
+            );
+            assert_eq!(s.list(), before);
+        }
+
+        // An unfinished parent keeps accepting both new children and moves.
+        let created = child(&s, &active_parent, "活跃子");
+        assert_eq!(
+            created.parent_id.as_deref(),
+            Some(active_parent.id.as_str())
+        );
+        let moved = s
+            .update(
+                &moving.id,
+                TodoPatch {
+                    parent_id: Some(Some(active_parent.id.clone())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            moved.parent_id.as_deref(),
+            Some(active_parent.id.as_str())
+        );
+    }
+
+    #[test]
+    fn snapshot_restore_recovers_read_only_future_version_file() {
+        let dir = TempDir::new("restore-readonly-future");
+        let snapshot_file = dir.0.join("todos.json.import-snapshot");
+        let snapshot_json = r#"{"version":9,"items":[{"id":"old-1","title":"快照项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(&snapshot_file, snapshot_json).unwrap();
+        let original = r#"{"version":10,"items":[{"id":"future-1","title":"未来项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+        let existing_backup = dir.0.join("todos.json.restore-backup");
+        fs::write(&existing_backup, "既有备份").unwrap();
+
+        let s = store(&dir);
+        assert!(s.list().is_empty());
+        assert_eq!(s.create(input("新待办")).unwrap_err(), ERR_READ_ONLY);
+        assert_eq!(s.restore_todos_snapshot().unwrap(), 1);
+        let restored = s.list();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].id, "old-1");
+        assert_eq!(restored[0].title, "快照项");
+        assert_eq!(s.create(input("恢复后新建")).unwrap().title, "恢复后新建");
+        assert_eq!(fs::read_to_string(&snapshot_file).unwrap(), snapshot_json);
+        assert_eq!(fs::read_to_string(&existing_backup).unwrap(), "既有备份");
+        let backup = dir.0.join("todos.json.restore-backup.1");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), original);
+    }
+
+    #[test]
+    fn snapshot_restore_rejects_unsupported_snapshot_without_touching_file() {
+        let dir = TempDir::new("restore-unsupported-snapshot");
+        let snapshot_file = dir.0.join("todos.json.import-snapshot");
+        let snapshot_json = r#"{"version":10,"items":[{"id":"future-1","title":"未来快照","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(&snapshot_file, snapshot_json).unwrap();
+        let original = r#"{"version":10,"items":[{"id":"future-2","title":"当前未来项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+        let before = fs::read(dir.file()).unwrap();
+
+        let s = store(&dir);
+        assert_eq!(
+            s.restore_todos_snapshot().unwrap_err(),
+            "待办文件版本不支持"
+        );
+        assert_eq!(fs::read(dir.file()).unwrap(), before);
+        assert!(!dir.0.join("todos.json.restore-backup").exists());
+        assert!(!dir.0.join("todos.json.restore-backup.1").exists());
+        assert_eq!(s.create(input("仍被锁定")).unwrap_err(), ERR_READ_ONLY);
+        assert_eq!(fs::read_to_string(&snapshot_file).unwrap(), snapshot_json);
+        assert!(s.list().is_empty());
+    }
+
+    #[test]
+    fn snapshot_restore_write_failure_rolls_back_backup_and_keeps_lock() {
+        let dir = TempDir::new("restore-rollback");
+        let snapshot_file = dir.0.join("todos.json.import-snapshot");
+        let snapshot_json = r#"{"version":9,"items":[{"id":"old-1","title":"快照项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(&snapshot_file, snapshot_json).unwrap();
+        let original = r#"{"version":10,"items":[{"id":"future-1","title":"未来项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(dir.file(), original).unwrap();
+        // A directory at the temp write path makes persist fail after the
+        // original file has been renamed aside.
+        fs::create_dir(dir.0.join("todos.json.tmp")).unwrap();
+
+        let s = store(&dir);
+        assert!(s.restore_todos_snapshot().is_err());
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
+        assert!(!dir.0.join("todos.json.restore-backup").exists());
+        assert_eq!(s.create(input("仍被锁定")).unwrap_err(), ERR_READ_ONLY);
+        assert!(s.list().is_empty());
+        assert_eq!(fs::read_to_string(&snapshot_file).unwrap(), snapshot_json);
+    }
+
+    #[test]
+    fn large_five_level_tree_operations_scale_linearly() {
+        fn children_by_parent(rows: &[TodoItem]) -> HashMap<String, Vec<usize>> {
+            let mut children: HashMap<String, Vec<usize>> = HashMap::new();
+            for (index, item) in rows.iter().enumerate() {
+                if let Some(parent) = item.parent_id.as_deref() {
+                    children.entry(parent.to_string()).or_default().push(index);
+                }
+            }
+            for indices in children.values_mut() {
+                indices.sort_by_key(|&index| rows[index].sort_order.unwrap_or(usize::MAX));
+            }
+            children
+        }
+        fn preorder(rows: &[TodoItem]) -> Vec<String> {
+            fn walk(
+                rows: &[TodoItem],
+                children: &HashMap<String, Vec<usize>>,
+                parent: &str,
+                out: &mut Vec<String>,
+            ) {
+                let Some(indices) = children.get(parent) else {
+                    return;
+                };
+                for &index in indices {
+                    out.push(rows[index].id.clone());
+                    walk(rows, children, rows[index].id.as_str(), out);
+                }
+            }
+            let children = children_by_parent(rows);
+            let mut out = Vec::new();
+            for item in rows.iter().filter(|item| item.parent_id.is_none()) {
+                out.push(item.id.clone());
+                walk(rows, &children, item.id.as_str(), &mut out);
+            }
+            out
+        }
+        fn bfs_descendants(rows: &[TodoItem], start: &str) -> Vec<String> {
+            let children = children_by_parent(rows);
+            let mut out = Vec::new();
+            let mut frontier = vec![start.to_string()];
+            let mut seen: HashSet<String> = HashSet::new();
+            seen.insert(start.to_string());
+            let mut cursor = 0;
+            while cursor < frontier.len() {
+                let parent = frontier[cursor].clone();
+                cursor += 1;
+                if let Some(indices) = children.get(&parent) {
+                    for &index in indices {
+                        let child = &rows[index];
+                        if seen.insert(child.id.clone()) {
+                            out.push(child.id.clone());
+                            frontier.push(child.id.clone());
+                        }
+                    }
+                }
+            }
+            out
+        }
+
+        const L2: usize = 10;
+        const L3: usize = 10;
+        const L4: usize = 10;
+        const L5: usize = 9;
+        let mut rows: Vec<TodoItem> = Vec::with_capacity(
+            1 + L2 + L2 * L3 + L2 * L3 * L4 + L2 * L3 * L4 * L5,
+        );
+        rows.push(row("root", "根", None));
+        for c in 0..L2 {
+            let mut item = row(&format!("c{c}"), &format!("二级 {c}"), Some("root"));
+            item.sort_order = Some(c);
+            rows.push(item);
+        }
+        for c in 0..L2 {
+            let parent = format!("c{c}");
+            for g in 0..L3 {
+                let mut item = row(
+                    &format!("{parent}-g{g}"),
+                    &format!("三级 {c}-{g}"),
+                    Some(&parent),
+                );
+                item.sort_order = Some(g);
+                rows.push(item);
+            }
+        }
+        for c in 0..L2 {
+            for g in 0..L3 {
+                let parent = format!("c{c}-g{g}");
+                for h in 0..L4 {
+                    let mut item = row(
+                        &format!("{parent}-h{h}"),
+                        &format!("四级 {c}-{g}-{h}"),
+                        Some(&parent),
+                    );
+                    item.sort_order = Some(h);
+                    rows.push(item);
+                }
+            }
+        }
+        for c in 0..L2 {
+            for g in 0..L3 {
+                for h in 0..L4 {
+                    let parent = format!("c{c}-g{g}-h{h}");
+                    for l in 0..L5 {
+                        let mut item = row(
+                            &format!("{parent}-l{l}"),
+                            &format!("五级 {c}-{g}-{h}-{l}"),
+                            Some(&parent),
+                        );
+                        item.sort_order = Some(l);
+                        rows.push(item);
+                    }
+                }
+            }
+        }
+        let total = 1 + L2 + L2 * L3 + L2 * L3 * L4 + L2 * L3 * L4 * L5;
+        assert_eq!(rows.len(), total);
+
+        let started = std::time::Instant::now();
+        let dir = TempDir::new("large-five-level-tree");
+        let s = store(&dir);
+        let payload = serde_json::to_string(&TodoFileOut {
+            version: TODO_SCHEMA_VERSION,
+            items: &rows,
+        })
+        .unwrap();
+        assert_eq!(s.import_json(&payload).unwrap(), total);
+        let expected_order = preorder(&rows);
+        assert_eq!(
+            s.list().into_iter().map(|item| item.id).collect::<Vec<_>>(),
+            expected_order
+        );
+
+        let descendants = bfs_descendants(&rows, "root");
+        assert_eq!(descendants.len(), total - 1);
+        let done = s.set_done("root", true).unwrap();
+        assert_eq!(done.item.id, "root");
+        assert!(done.item.done);
+        assert_eq!(
+            done.cascaded
+                .iter()
+                .map(|item| item.id.clone())
+                .collect::<Vec<_>>(),
+            descendants
+        );
+        assert!(done.cascaded.iter().all(|item| item.done));
+        assert_eq!(
+            s.list().into_iter().map(|item| item.id).collect::<Vec<_>>(),
+            expected_order
+        );
+
+        let reopened = s.set_done("root", false).unwrap();
+        assert!(!reopened.item.done);
+        assert!(reopened.item.done_at.is_none());
+        assert_eq!(
+            reopened
+                .cascaded
+                .iter()
+                .map(|item| item.id.clone())
+                .collect::<Vec<_>>(),
+            descendants
+        );
+        assert!(reopened
+            .cascaded
+            .iter()
+            .all(|item| !item.done && !item.archived));
+        assert_eq!(
+            s.list().into_iter().map(|item| item.id).collect::<Vec<_>>(),
+            expected_order
+        );
+
+        let moved_id = "c0-g0-h0";
+        let target_parent = "c0-g1";
+        for item in rows.iter_mut() {
+            if item.parent_id.as_deref() == Some(target_parent) {
+                item.sort_order = Some(item.sort_order.unwrap_or(0) + 1);
+            }
+        }
+        let moved_row = rows.iter_mut().find(|item| item.id == moved_id).unwrap();
+        moved_row.parent_id = Some(target_parent.to_string());
+        moved_row.sort_order = Some(0);
+        let moved = s
+            .update(
+                moved_id,
+                TodoPatch {
+                    parent_id: Some(Some(target_parent.to_string())),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(moved.parent_id.as_deref(), Some(target_parent));
+        assert_eq!(moved.sort_order, Some(0));
+        let listed = s.list();
+        assert_eq!(listed.len(), total);
+        assert_eq!(
+            listed
+                .iter()
+                .filter(|item| item.parent_id.as_deref() == Some(moved_id))
+                .count(),
+            L5
+        );
+        assert_eq!(
+            listed.into_iter().map(|item| item.id).collect::<Vec<_>>(),
+            preorder(&rows)
+        );
+
+        let before_reject = s.list();
+        assert_eq!(
+            s.update(
+                "c0-g2",
+                TodoPatch {
+                    parent_id: Some(Some("c0-g3".into())),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err(),
+            ERR_TOO_DEEP
+        );
+        assert_eq!(s.list(), before_reject);
+
+        let subtree_size = 1 + L3 + L3 * L4 + L3 * L4 * L5;
+        assert_eq!(s.delete("c9").unwrap(), subtree_size as u32);
+        let remaining = s.list();
+        assert_eq!(remaining.len(), total - subtree_size);
+        assert!(remaining.iter().all(|item| !item.id.starts_with("c9")));
+        assert_eq!(
+            s.delete("root").unwrap(),
+            (total - subtree_size) as u32
+        );
+        assert!(s.list().is_empty());
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(60),
+            "约 1 万行的树操作应在宽松超时内完成"
+        );
+    }
+
+    #[test]
+    fn sort_items_covers_duplicate_ids_self_links_ties_and_deep_trees() {
+        fn assert_same_rows(before: &[TodoItem], after: &[TodoItem]) {
+            let mut expected: Vec<(String, String)> = before
+                .iter()
+                .map(|item| (item.id.clone(), item.title.clone()))
+                .collect();
+            let mut actual: Vec<(String, String)> = after
+                .iter()
+                .map(|item| (item.id.clone(), item.title.clone()))
+                .collect();
+            expected.sort();
+            actual.sort();
+            assert_eq!(actual, expected, "排序不能丢项或重复");
+        }
+
+        // Duplicate ids: both rows survive, the first input row owns the parent
+        // link, and fully tied view fields keep the original input order.
+        let mut dup_a = row("dup", "重复 A", None);
+        dup_a.created_at = "2026-12-15T09:00:00+08:00".into();
+        let mut dup_b = row("dup", "重复 B", None);
+        dup_b.created_at = "2026-12-15T09:00:00+08:00".into();
+        let mut dup_child = row("kid", "子", Some("dup"));
+        dup_child.sort_order = Some(0);
+        let mut normal = row("norm", "普通根", None);
+        normal.created_at = "2026-12-01T09:00:00+08:00".into();
+        let before = vec![dup_a, dup_b, dup_child, normal];
+        let mut items = before.clone();
+        sort_items(&mut items);
+        assert_same_rows(&before, &items);
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            vec!["普通根", "重复 A", "子", "重复 B"],
+            "首行优先持有子项，重复 id 保留原索引 tie-break"
+        );
+
+        // A self-referencing parent_id is treated as a root and emitted once.
+        let mut self_ref = row("self", "自引用", Some("self"));
+        self_ref.created_at = "2026-12-10T09:00:00+08:00".into();
+        let mut other = row("other", "普通", None);
+        other.created_at = "2026-12-12T09:00:00+08:00".into();
+        let before = vec![self_ref, other];
+        let mut items = before.clone();
+        sort_items(&mut items);
+        assert_same_rows(&before, &items);
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["self", "other"]);
+
+        // Tied sort_order falls back to view order, then original index.
+        let parent = row("p", "父", None);
+        let mut child_b = row("cb", "子 B", Some("p"));
+        child_b.sort_order = Some(0);
+        child_b.created_at = "2026-12-09T09:00:00+08:00".into();
+        let mut child_a = row("ca", "子 A", Some("p"));
+        child_a.sort_order = Some(0);
+        child_a.created_at = "2026-12-10T09:00:00+08:00".into();
+        let mut tie_first = row("ct", "并列 1", Some("p"));
+        tie_first.sort_order = Some(0);
+        tie_first.created_at = "2026-12-15T09:00:00+08:00".into();
+        let mut tie_second = row("ct", "并列 2", Some("p"));
+        tie_second.sort_order = Some(0);
+        tie_second.created_at = "2026-12-15T09:00:00+08:00".into();
+        // Put the second duplicate before the first so the index tie-break is
+        // observable: equal sort_order and equal view fields.
+        let before = vec![parent, tie_second, child_b, tie_first, child_a];
+        let mut items = before.clone();
+        sort_items(&mut items);
+        assert_same_rows(&before, &items);
+        let titles: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, vec!["父", "子 B", "子 A", "并列 2", "并列 1"]);
+
+        // A shuffled 5-level tree comes out in complete depth-first order with
+        // every parent directly before its subtree.
+        let mut root = row("r", "根", None);
+        root.created_at = "2026-12-01T09:00:00+08:00".into();
+        let mut l2 = row("l2", "二层", Some("r"));
+        l2.sort_order = Some(0);
+        let mut l2b = row("l2b", "二层 B", Some("r"));
+        l2b.sort_order = Some(1);
+        let mut l3 = row("l3", "三层", Some("l2"));
+        l3.sort_order = Some(0);
+        let mut l4 = row("l4", "四层", Some("l3"));
+        l4.sort_order = Some(0);
+        let mut l5 = row("l5", "五层", Some("l4"));
+        l5.sort_order = Some(0);
+        let mut ladder_other = row("other", "另一根", None);
+        ladder_other.created_at = "2026-12-02T09:00:00+08:00".into();
+        let before = vec![
+            l4.clone(),
+            ladder_other.clone(),
+            l5.clone(),
+            l2b.clone(),
+            l3.clone(),
+            l2.clone(),
+            root.clone(),
+        ];
+        let mut items = before.clone();
+        sort_items(&mut items);
+        assert_same_rows(&before, &items);
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["r", "l2", "l3", "l4", "l5", "l2b", "other"]);
+    }
+
+    #[test]
+    fn sort_items_orders_normal_trees_before_promoted_loops() {
+        let mut normal_root = row("zroot", "正常根", None);
+        normal_root.created_at = "2026-12-20T09:00:00+08:00".into();
+        let mut normal_mid = row("zmid", "中间", Some("zroot"));
+        normal_mid.sort_order = Some(0);
+        let mut normal_leaf = row("zleaf", "叶子", Some("zmid"));
+        normal_leaf.sort_order = Some(0);
+        let mut loop_a = row("a", "环 A", Some("b"));
+        loop_a.sort_order = Some(0);
+        loop_a.created_at = "2026-12-01T09:00:00+08:00".into();
+        let mut loop_b = row("b", "环 B", Some("a"));
+        loop_b.sort_order = Some(0);
+        loop_b.created_at = "2026-12-02T09:00:00+08:00".into();
+        let before = vec![loop_a, normal_leaf, loop_b, normal_mid, normal_root];
+        let mut items = before.clone();
+        sort_items(&mut items);
+        let mut expected: Vec<(String, String)> = before
+            .iter()
+            .map(|item| (item.id.clone(), item.title.clone()))
+            .collect();
+        let mut actual: Vec<(String, String)> = items
+            .iter()
+            .map(|item| (item.id.clone(), item.title.clone()))
+            .collect();
+        expected.sort();
+        actual.sort();
+        assert_eq!(actual, expected, "正常树和环中的行都不能丢失或重复");
+        let ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["zroot", "zmid", "zleaf", "a", "b"],
+            "正常多级树整体先输出，环在剩余行中按视图顺序提升"
         );
     }
 }
