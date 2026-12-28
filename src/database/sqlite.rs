@@ -160,10 +160,11 @@ impl SqliteBackend {
         if !exists {
             self.create_wide_table();
         }
-        // Legacy long-format tables (`data` JSON blob) must be migrated before
-        // any read/write: leaving a NOT NULL `data` column makes every new
-        // wide-table INSERT fail. Migration is transactional and keeps a
-        // backup table of the original rows.
+        // Legacy tables must be migrated before any read/write: a long-format
+        // `data` JSON blob or the v2.x flat `(date, key, count)` layout leaves
+        // wide-table reads empty and `ON CONFLICT(date)` writes failing.
+        // Migration is transactional and keeps a backup table of the original
+        // rows.
         if let Err(err) = self.migrate_legacy_schema() {
             panic!(
                 "SQLite 旧版日统计表迁移失败（表 {}）：{}",
@@ -181,6 +182,15 @@ impl SqliteBackend {
         let columns = self.table_columns();
         let has_data = columns.iter().any(|c| c.eq_ignore_ascii_case("data"));
         if !has_data {
+            let has_key = columns.iter().any(|c| c.eq_ignore_ascii_case("key"));
+            let has_count = columns.iter().any(|c| c.eq_ignore_ascii_case("count"));
+            if has_key && has_count {
+                twarn!(
+                    "sqlite",
+                    "检测到 v2.x 扁平日统计表（date/key/count），正在事务内迁移到宽表并保留备份表。"
+                );
+                return self.rebuild_legacy_flat_table();
+            }
             return Ok(());
         }
         let wide_columns: Vec<String> = columns
@@ -367,6 +377,162 @@ impl SqliteBackend {
         tinfo!(
             "sqlite",
             "Legacy table '{}' migrated: {} rows, {} columns; original kept as '{}'.",
+            self.table_name,
+            rows.len(),
+            all_columns.len(),
+            backup_table
+        );
+        Ok(())
+    }
+
+    /// Migrate a v2.x flat table `(date, key, count)` into the wide layout
+    /// inside one transaction: validate every row, normalize historical label
+    /// aliases to wide-table columns, aggregate per date with overflow checks,
+    /// rename the original table to `<table>_legacy_backup`, create the wide
+    /// schema, write the aggregated rows, then commit. Any invalid row rolls
+    /// back so startup can report an actionable error without touching either
+    /// table.
+    fn rebuild_legacy_flat_table(&self) -> Result<(), String> {
+        let backup_table = format!("{}_legacy_backup", self.table_name);
+        let backup_exists: bool = self
+            .conn
+            .prepare_cached(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            )
+            .map_err(|e| e.to_string())?
+            .query_row([&backup_table], |row| row.get::<_, i64>(0))
+            .map_err(|e| e.to_string())?
+            > 0;
+        if backup_exists {
+            return Err(format!(
+                "备份表 {} 已存在，拒绝覆盖；请先手动检查旧版数据",
+                backup_table
+            ));
+        }
+
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|e| format!("开始迁移事务失败：{e}"))?;
+
+        let mut all_columns: Vec<String> = Vec::new();
+        let mut rows: HashMap<String, HashMap<String, u64>> = HashMap::new();
+        {
+            let mut stmt = tx
+                .prepare(&format!(
+                    "SELECT date, \"key\", \"count\" FROM {} ORDER BY date, \"key\"",
+                    self.table_name
+                ))
+                .map_err(|e| format!("读取旧版扁平日统计表失败：{e}"))?;
+            let mut query = stmt
+                .query([])
+                .map_err(|e| format!("查询旧版扁平日统计表失败：{e}"))?;
+            while let Some(row) = query
+                .next()
+                .map_err(|e| format!("读取旧版扁平日统计行失败：{e}"))?
+            {
+                let date: Option<String> = row
+                    .get(0)
+                    .map_err(|e| format!("旧版扁平日统计日期列无效：{e}"))?;
+                let date = date.ok_or_else(|| "旧版扁平日统计存在空日期".to_string())?;
+                validate_import_date(&date)
+                    .map_err(|e| format!("旧版扁平日统计日期无效：{e}"))?;
+                let label: Option<String> = row
+                    .get(1)
+                    .map_err(|e| format!("旧版扁平日统计 {} 的 key 列无效：{e}", date))?;
+                let label = label.ok_or_else(|| format!("旧版扁平日统计 {} 存在空 key", date))?;
+                let raw_count: Option<i64> = row
+                    .get(2)
+                    .map_err(|e| format!("旧版扁平日统计 {}（{}）的 count 列无效：{e}", date, label))?;
+                let raw_count = raw_count
+                    .ok_or_else(|| format!("旧版扁平日统计 {}（{}）的 count 为空", date, label))?;
+                let count = u64::try_from(raw_count).map_err(|_| {
+                    format!(
+                        "旧版扁平日统计 {}（{}）的计数无效：{}",
+                        date, label, raw_count
+                    )
+                })?;
+                validate_import_count(count)
+                    .map_err(|e| format!("旧版扁平日统计 {}（{}）：{}", date, label, e))?;
+                let Some(column) = label_to_column(&label) else {
+                    return Err(format!(
+                        "旧版扁平日统计 {} 的标签 '{}' 无法映射到宽表列",
+                        date, label
+                    ));
+                };
+                let column = column.into_owned();
+                if !all_columns.contains(&column) {
+                    all_columns.push(column.clone());
+                }
+                let entry = rows.entry(date.clone()).or_default();
+                let mut incoming = HashMap::new();
+                incoming.insert(column, count);
+                checked_merge_counts(entry, &incoming, &date)
+                    .map_err(|e| format!("旧版扁平日统计 {}（{}）聚合失败：{}", date, label, e))?;
+            }
+        }
+
+        tx.execute_batch(&format!(
+            "ALTER TABLE {} RENAME TO {}",
+            self.table_name, backup_table
+        ))
+        .map_err(|e| format!("重命名旧版表失败：{e}"))?;
+
+        let mut create_sql = format!("CREATE TABLE {} (date TEXT PRIMARY KEY", self.table_name);
+        for column in &all_columns {
+            create_sql.push_str(&format!(", {} INTEGER NOT NULL DEFAULT 0", column));
+        }
+        create_sql.push(')');
+        tx.execute_batch(&create_sql)
+            .map_err(|e| format!("创建宽表失败：{e}"))?;
+
+        let mut dates: Vec<String> = rows.keys().cloned().collect();
+        dates.sort();
+        if all_columns.is_empty() {
+            let mut insert = tx
+                .prepare(&format!(
+                    "INSERT INTO {} (date) VALUES (?1)",
+                    self.table_name
+                ))
+                .map_err(|e| format!("准备迁移写入失败：{e}"))?;
+            for date in &dates {
+                insert
+                    .execute([date])
+                    .map_err(|e| format!("迁移日期 {} 失败：{e}", date))?;
+            }
+        } else {
+            let placeholders = (0..=all_columns.len())
+                .map(|i| format!("?{}", i + 1))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut insert = tx
+                .prepare(&format!(
+                    "INSERT INTO {} (date, {}) VALUES ({})",
+                    self.table_name,
+                    all_columns.join(", "),
+                    placeholders
+                ))
+                .map_err(|e| format!("准备迁移写入失败：{e}"))?;
+            for date in &dates {
+                let values = rows.get(date.as_str()).expect("migrated flat row");
+                let mut bind: Vec<rusqlite::types::Value> =
+                    Vec::with_capacity(all_columns.len() + 1);
+                bind.push(rusqlite::types::Value::Text(date.clone()));
+                for column in &all_columns {
+                    let value = values.get(column).copied().unwrap_or(0);
+                    let value = i64::try_from(value)
+                        .map_err(|_| format!("迁移日期 {} 的计数超出范围", date))?;
+                    bind.push(rusqlite::types::Value::Integer(value));
+                }
+                insert
+                    .execute(rusqlite::params_from_iter(bind.iter()))
+                    .map_err(|e| format!("迁移日期 {} 失败：{e}", date))?;
+            }
+        }
+        tx.commit().map_err(|e| format!("提交迁移事务失败：{e}"))?;
+        tinfo!(
+            "sqlite",
+            "Legacy flat table '{}' migrated: {} rows, {} columns; original kept as '{}'.",
             self.table_name,
             rows.len(),
             all_columns.len(),
@@ -1374,9 +1540,8 @@ impl DatabaseBackend for SqliteBackend {
             } else {
                 let mut map = HashMap::new();
                 for date in &dates {
-                    if let Ok(row) = self.read_wide_row(date) {
-                        map.insert((*date).to_string(), row);
-                    }
+                    let row = self.read_wide_row(date)?;
+                    map.insert((*date).to_string(), row);
                 }
                 map
             }
@@ -1471,7 +1636,7 @@ impl DatabaseBackend for SqliteBackend {
     }
 
     fn get_dates(&self) -> Result<Vec<String>, String> {
-        let sql = format!("SELECT date FROM {} ORDER BY date", self.table_name);
+        let sql = format!("SELECT DISTINCT date FROM {} ORDER BY date", self.table_name);
         let mut stmt = self
             .conn
             .prepare_cached(&sql)
@@ -1942,6 +2107,209 @@ mod tests {
         drop(backend);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn legacy_flat_v2_table_migrates_and_stays_writable() {
+        let dir = std::env::temp_dir().join(format!(
+            "km-legacy-flat-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("legacy.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE daily_stats (date TEXT, key TEXT, count INTEGER, \
+             PRIMARY KEY (date, key)); \
+             INSERT INTO daily_stats VALUES ('2024-01-01', 'a', 10); \
+             INSERT INTO daily_stats VALUES ('2024-01-01', 'enter', 5); \
+             INSERT INTO daily_stats VALUES ('2024-01-01', 'cmd_r', 3); \
+             INSERT INTO daily_stats VALUES ('2024-01-01', 'meta_r', 4); \
+             INSERT INTO daily_stats VALUES ('2024-01-02', 'a', 2);",
+        )
+        .unwrap();
+        drop(conn);
+
+        let backend = SqliteBackend::new(&test_cfg(path.to_str().unwrap()));
+        let day1 = backend.get_stats_for_day("2024-01-01").unwrap();
+        assert_eq!(day1.get("a"), Some(&10));
+        assert_eq!(day1.get("enter"), Some(&5));
+        assert_eq!(
+            day1.get("meta_r"),
+            Some(&7),
+            "cmd_r and meta_r must aggregate into one column"
+        );
+        assert!(!day1.contains_key("cmd_r"));
+        assert_eq!(
+            backend.get_stats_for_day("2024-01-02").unwrap().get("a"),
+            Some(&2)
+        );
+        assert_eq!(
+            backend.get_dates().unwrap(),
+            vec!["2024-01-01".to_string(), "2024-01-02".to_string()]
+        );
+
+        // Wide-table snapshots with new columns must work after migration.
+        let snapshot = HashMap::from([("a".to_string(), 12u64), ("b".to_string(), 1u64)]);
+        backend
+            .upsert_day_snapshot("2024-01-01", &snapshot, (4, 1), &HashMap::new())
+            .unwrap();
+        assert_eq!(backend.get_stats_for_day("2024-01-01").unwrap(), snapshot);
+        drop(backend);
+
+        // Original flat rows are preserved in the backup table and the main
+        // table no longer has the flat schema.
+        let conn = Connection::open(&path).unwrap();
+        let backup_rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM daily_stats_legacy_backup",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(backup_rows, 5);
+        let backup_cmd: i64 = conn
+            .query_row(
+                "SELECT \"count\" FROM daily_stats_legacy_backup \
+                 WHERE date='2024-01-01' AND \"key\"='cmd_r'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(backup_cmd, 3);
+        let main_cols: Vec<String> = conn
+            .prepare("PRAGMA table_info(daily_stats)")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(1))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .collect();
+        assert!(main_cols.iter().any(|c| c.eq_ignore_ascii_case("date")));
+        assert!(
+            !main_cols.iter().any(|c| c.eq_ignore_ascii_case("key")),
+            "migrated table must not keep the flat key column"
+        );
+        drop(conn);
+
+        // Re-opening the migrated database is a no-op (idempotent migration).
+        let reopened = SqliteBackend::new(&test_cfg(path.to_str().unwrap()));
+        assert_eq!(reopened.get_stats_for_day("2024-01-01").unwrap(), snapshot);
+        assert_eq!(
+            reopened.get_stats_for_day("2024-01-02").unwrap().get("a"),
+            Some(&2)
+        );
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn assert_flat_legacy_migration_fails(
+        case: &str,
+        inserts: &str,
+        expected_rows: &[(&str, &str, i64)],
+        expected_error: &str,
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "km-legacy-flat-{}-{}-{}",
+            case,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("legacy.sqlite");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE daily_stats (date TEXT, key TEXT, count INTEGER, \
+             PRIMARY KEY (date, key)); {inserts}"
+        ))
+        .unwrap();
+        drop(conn);
+
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = SqliteBackend::new(&test_cfg(path.to_str().unwrap()));
+        }));
+        let payload = result
+            .err()
+            .expect("invalid legacy flat table must fail startup");
+        let message = payload
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| payload.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            message.contains(expected_error),
+            "unexpected startup error: {message}"
+        );
+
+        let conn = Connection::open(&path).unwrap();
+        let rows: Vec<(String, String, i64)> = conn
+            .prepare("SELECT date, \"key\", \"count\" FROM daily_stats ORDER BY date, \"key\"")
+            .unwrap()
+            .query_map([], |row| -> rusqlite::Result<(String, String, i64)> {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let expected: Vec<(String, String, i64)> = expected_rows
+            .iter()
+            .map(|(date, key, count)| (date.to_string(), key.to_string(), *count))
+            .collect();
+        assert_eq!(rows, expected, "failed migration must keep original rows");
+        let backup_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master \
+                 WHERE type='table' AND name='daily_stats_legacy_backup'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(backup_exists, 0, "no backup table may be left behind");
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_flat_invalid_count_fails_and_keeps_original_table() {
+        assert_flat_legacy_migration_fails(
+            "bad-count",
+            "INSERT INTO daily_stats VALUES ('2024-01-01', 'a', 10); \
+             INSERT INTO daily_stats VALUES ('2024-01-02', 'a', -5);",
+            &[("2024-01-01", "a", 10), ("2024-01-02", "a", -5)],
+            "计数无效",
+        );
+    }
+
+    #[test]
+    fn legacy_flat_unmappable_label_fails_and_keeps_original_table() {
+        assert_flat_legacy_migration_fails(
+            "bad-label",
+            "INSERT INTO daily_stats VALUES ('2024-01-01', 'a', 10); \
+             INSERT INTO daily_stats VALUES ('2024-01-01', 'bogus_key', 3);",
+            &[("2024-01-01", "a", 10), ("2024-01-01", "bogus_key", 3)],
+            "无法映射到宽表列",
+        );
+    }
+
+    #[test]
+    fn legacy_flat_aggregate_overflow_fails_and_keeps_original_table() {
+        assert_flat_legacy_migration_fails(
+            "overflow",
+            "INSERT INTO daily_stats VALUES ('2024-01-02', 'cmd_r', 9223372036854775807); \
+             INSERT INTO daily_stats VALUES ('2024-01-02', 'meta_r', 1);",
+            &[
+                ("2024-01-02", "cmd_r", i64::MAX),
+                ("2024-01-02", "meta_r", 1),
+            ],
+            "聚合失败",
+        );
+    }
+
     #[test]
     fn import_rejects_counts_outside_supported_range() {
         let mut backend = SqliteBackend::new(&test_cfg(":memory:"));
@@ -1988,6 +2356,47 @@ mod tests {
             backend.get_stats_for_day("2024-01-01").unwrap().get("a"),
             Some(&(i64::MAX as u64 - 1))
         );
+    }
+
+    #[test]
+    fn merge_import_propagates_read_row_error() {
+        let mut backend = SqliteBackend::new(&test_cfg(":memory:"));
+        let date = "2024-01-01";
+        let a_col = label_to_column("a").unwrap().into_owned();
+        let b_col = label_to_column("b").unwrap().into_owned();
+        backend
+            .upsert_day_stats(
+                date,
+                &HashMap::from([("a".to_string(), 10u64), ("b".to_string(), 4u64)]),
+            )
+            .unwrap();
+        // Store TEXT in a data column so `read_wide_row` fails with a type error.
+        backend
+            .conn
+            .execute_batch(&format!(
+                "UPDATE daily_stats SET {a_col} = 'not-an-integer' WHERE date = '{date}'"
+            ))
+            .unwrap();
+
+        let err = backend
+            .import_from_json(
+                &format!("{{\"records\":{{\"{date}\":{{\"b\":7}}}}}}"),
+                ImportMode::Merge,
+            )
+            .unwrap_err();
+        assert!(err.starts_with("row:"), "unexpected merge error: {err}");
+
+        // A failed Merge read must neither delete nor partially rewrite the row.
+        let (a_raw, b_raw): (String, i64) = backend
+            .conn
+            .query_row(
+                &format!("SELECT {a_col}, {b_col} FROM daily_stats WHERE date = ?1"),
+                [date],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap();
+        assert_eq!(a_raw, "not-an-integer");
+        assert_eq!(b_raw, 4);
     }
 
     #[test]
