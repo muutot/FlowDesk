@@ -10,7 +10,7 @@ use flowdesk_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
     checked_merge_counts, update_export_progress, validate_import_count, validate_import_date,
-    write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportMode,
+    write_json_str, BackendType, DatabaseBackend, ExportProgress, ImportFailure, ImportMode,
 };
 
 fn validate_identifier(name: &str, label: &str) -> Result<(), String> {
@@ -57,6 +57,7 @@ struct ColumnCache {
 
 pub struct SqliteBackend {
     conn: Connection,
+    path: String,
     pub(crate) table_name: String,
     /// Data columns (`c{N}` / `m{N}`) that currently have a physical column in
     /// the table. Kept in sync lazily via [`SqliteBackend::ensure_columns`].
@@ -84,6 +85,7 @@ impl SqliteBackend {
         let table_name = cfg.table.clone();
         let backend = Self {
             conn,
+            path: cfg.path.clone(),
             table_name,
             known_columns: RefCell::new(HashSet::new()),
             data_cols: RefCell::new(Vec::new()),
@@ -175,6 +177,7 @@ impl SqliteBackend {
         self.load_known_columns();
         self.init_summary_table();
         self.init_app_stats_table();
+        self.init_mirror_table();
         tinfo!("sqlite", "Database initialization complete.");
     }
 
@@ -737,6 +740,33 @@ impl SqliteBackend {
         Ok(())
     }
 
+    /// Replace a day's peak summary exactly (no MAX), so a snapshot or sync
+    /// that carries a lowered peak (for example after an Overwrite import)
+    /// is not raised back to a stale stored peak.
+    fn write_daily_summary_replace(
+        &self,
+        conn: &Connection,
+        date: &str,
+        peaks: (u64, u64),
+    ) -> Result<(), String> {
+        let peak_kps =
+            i64::try_from(peaks.0).map_err(|_| "daily peak exceeds supported range".to_string())?;
+        let peak_cps =
+            i64::try_from(peaks.1).map_err(|_| "daily peak exceeds supported range".to_string())?;
+        let table = self.summary_table();
+        let sql = format!(
+            "INSERT INTO {table} (date, peak_kps, peak_cps) VALUES (?1, ?2, ?3) \
+             ON CONFLICT(date) DO UPDATE SET \
+             peak_kps = excluded.peak_kps, peak_cps = excluded.peak_cps \
+             WHERE peak_kps IS NOT excluded.peak_kps OR peak_cps IS NOT excluded.peak_cps"
+        );
+        conn.prepare_cached(&sql)
+            .map_err(|e| format!("prepare replace daily summary: {e}"))?
+            .execute(rusqlite::params![date, peak_kps, peak_cps])
+            .map_err(|e| format!("replace daily summary: {e}"))?;
+        Ok(())
+    }
+
     fn write_daily_apps(
         &self,
         conn: &Connection,
@@ -877,11 +907,29 @@ impl SqliteBackend {
             .expect("Failed to create app-stats table");
         tinfo!("sqlite", "Created daily app-stats table '{}'.", app_stats);
     }
+
+    /// Name of the table recording which days were completely mirrored from
+    /// a primary. Its marker is written last so a partial mirror is untrusted.
+    fn mirror_table(&self) -> String {
+        format!("{}_mirror", self.table_name)
+    }
+
+    fn init_mirror_table(&self) {
+        let mirror = self.mirror_table();
+        let sql = format!("CREATE TABLE IF NOT EXISTS {mirror} (date TEXT PRIMARY KEY)");
+        self.conn
+            .execute_batch(&sql)
+            .expect("Failed to create mirror marker table");
+    }
 }
 
 impl DatabaseBackend for SqliteBackend {
     fn backend_type(&self) -> BackendType {
         BackendType::Sqlite
+    }
+
+    fn identity(&self) -> String {
+        format!("sqlite:{}:{}", self.path, self.table_name)
     }
 
     fn try_ping(&self) -> Result<(), String> {
@@ -1076,7 +1124,7 @@ impl DatabaseBackend for SqliteBackend {
             .unchecked_transaction()
             .map_err(|e| format!("begin day snapshot: {e}"))?;
         self.write_day_stats(&tx, date_str, &columns)?;
-        self.write_daily_summary(&tx, date_str, peaks)?;
+        self.write_daily_summary_replace(&tx, date_str, peaks)?;
         self.write_daily_apps(&tx, date_str, apps)?;
         tx.commit().map_err(|e| format!("commit day snapshot: {e}"))
     }
@@ -1163,22 +1211,7 @@ impl DatabaseBackend for SqliteBackend {
         peak_kps: u64,
         peak_cps: u64,
     ) -> Result<(), String> {
-        let peak_kps =
-            i64::try_from(peak_kps).map_err(|_| "daily peak exceeds supported range".to_string())?;
-        let peak_cps =
-            i64::try_from(peak_cps).map_err(|_| "daily peak exceeds supported range".to_string())?;
-        let table = self.summary_table();
-        let sql = format!(
-            "INSERT INTO {table} (date, peak_kps, peak_cps) VALUES (?1, ?2, ?3) \
-             ON CONFLICT(date) DO UPDATE SET \
-             peak_kps = excluded.peak_kps, peak_cps = excluded.peak_cps"
-        );
-        self.conn
-            .prepare_cached(&sql)
-            .map_err(|e| format!("prepare replace daily summary: {e}"))?
-            .execute(rusqlite::params![date_str, peak_kps, peak_cps])
-            .map_err(|e| format!("replace daily summary: {e}"))?;
-        Ok(())
+        self.write_daily_summary_replace(&self.conn, date_str, (peak_kps, peak_cps))
     }
 
     fn get_daily_summary(&self, date_str: &str) -> Result<Option<(u64, u64)>, String> {
@@ -1468,7 +1501,11 @@ impl DatabaseBackend for SqliteBackend {
         Ok(out)
     }
 
-    fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String> {
+    fn import_from_json(
+        &mut self,
+        json_str: &str,
+        mode: ImportMode,
+    ) -> Result<(), ImportFailure> {
         let value: serde_json::Value =
             serde_json::from_str(json_str).map_err(|e| format!("parse json: {e}"))?;
 
@@ -1487,7 +1524,8 @@ impl DatabaseBackend for SqliteBackend {
                             "Invalid counts for '{}': values must not exceed {}",
                             date,
                             i64::MAX
-                        ));
+                        )
+                        .into());
                     }
                     map.insert(date.clone(), data);
                 }
@@ -1521,7 +1559,9 @@ impl DatabaseBackend for SqliteBackend {
             }
             _ => {
                 return Err(
-                    "Import JSON 'records' must be an object (nested) or array (flat)".to_string(),
+                    "Import JSON 'records' must be an object (nested) or array (flat)"
+                        .to_string()
+                        .into(),
                 );
             }
         };
@@ -1658,6 +1698,7 @@ impl DatabaseBackend for SqliteBackend {
             self.table_name.clone(),
             self.summary_table(),
             self.app_stats_table(),
+            self.mirror_table(),
         ] {
             let exists: bool = {
                 let mut stmt = tx
@@ -1692,6 +1733,7 @@ impl DatabaseBackend for SqliteBackend {
             self.table_name.clone(),
             self.summary_table(),
             self.app_stats_table(),
+            self.mirror_table(),
         ] {
             let exists: bool = {
                 let mut stmt = tx
@@ -1715,6 +1757,31 @@ impl DatabaseBackend for SqliteBackend {
         tx.commit()
             .map_err(|e| format!("clear fallback commit: {e}"))
     }
+
+    fn mark_day_mirrored(&self, date_str: &str) -> Result<(), String> {
+        let table = self.mirror_table();
+        let sql = format!("INSERT INTO {table} (date) VALUES (?1) ON CONFLICT(date) DO NOTHING");
+        self.conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare mirror marker: {e}"))?
+            .execute(rusqlite::params![date_str])
+            .map_err(|e| format!("mark day mirrored: {e}"))?;
+        Ok(())
+    }
+
+    fn is_day_mirrored(&self, date_str: &str) -> Result<bool, String> {
+        let table = self.mirror_table();
+        let sql = format!("SELECT 1 FROM {table} WHERE date = ?1");
+        let mut stmt = self
+            .conn
+            .prepare_cached(&sql)
+            .map_err(|e| format!("prepare mirror marker select: {e}"))?;
+        match stmt.query_row([date_str], |_| Ok(())) {
+            Ok(()) => Ok(true),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+            Err(e) => Err(format!("query mirror marker: {e}")),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1731,7 +1798,7 @@ mod tests {
     }
 
     #[test]
-    fn day_snapshot_skips_unchanged_rows_and_preserves_peaks() {
+    fn day_snapshot_skips_unchanged_rows_and_replaces_lowered_peaks() {
         let backend = SqliteBackend::new(&test_cfg(":memory:"));
         let date = "2026-12-14";
         let counts = HashMap::from([("a".into(), 10)]);
@@ -1756,14 +1823,15 @@ mod tests {
             .unwrap();
         assert_eq!(
             backend.conn.total_changes(),
-            saved,
-            "smaller peaks must neither decrease nor rewrite the saved peaks"
+            saved + 1,
+            "a lowered peak replaces the stored summary row exactly once"
         );
-        assert_eq!(backend.get_daily_summary(date).unwrap(), Some((3, 2)));
+        assert_eq!(backend.get_daily_summary(date).unwrap(), Some((1, 0)));
+        let saved = backend.conn.total_changes();
 
         apps.insert("editor.exe".into(), (9, 0));
         backend
-            .upsert_day_snapshot(date, &counts, (3, 2), &apps)
+            .upsert_day_snapshot(date, &counts, (1, 0), &apps)
             .unwrap();
         assert_eq!(
             backend.conn.total_changes() - saved,
@@ -2349,7 +2417,7 @@ mod tests {
             )
             .unwrap_err();
         assert!(
-            err.contains("overflow") || err.contains("maximum supported"),
+            err.message.contains("overflow") || err.message.contains("maximum supported"),
             "{err}"
         );
         assert_eq!(
@@ -2384,7 +2452,10 @@ mod tests {
                 ImportMode::Merge,
             )
             .unwrap_err();
-        assert!(err.starts_with("row:"), "unexpected merge error: {err}");
+        assert!(
+            err.message.starts_with("row:"),
+            "unexpected merge error: {err}"
+        );
 
         // A failed Merge read must neither delete nor partially rewrite the row.
         let (a_raw, b_raw): (String, i64) = backend
@@ -2495,5 +2566,32 @@ mod tests {
         let got = backend.get_stats_for_day("2024-01-01").unwrap();
         assert_eq!(got.get("a"), Some(&15));
         assert_eq!(got.get("b"), Some(&3));
+    }
+
+    #[test]
+    fn upsert_day_snapshot_lowers_peak() {
+        let cfg = test_cfg(":memory:");
+        let backend = SqliteBackend::new(&cfg);
+        backend.upsert_daily_summary("2024-01-01", 500, 400).unwrap();
+        // Incremental summary upserts stay monotonic.
+        backend.upsert_daily_summary("2024-01-01", 100, 80).unwrap();
+        assert_eq!(
+            backend.get_daily_summary("2024-01-01").unwrap(),
+            Some((500, 400))
+        );
+        // A full-day snapshot replaces the stored peak, matching Overwrite
+        // import semantics so an old high peak cannot come back.
+        backend
+            .upsert_day_snapshot(
+                "2024-01-01",
+                &HashMap::from([("a".to_string(), 10u64)]),
+                (100, 80),
+                &HashMap::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            backend.get_daily_summary("2024-01-01").unwrap(),
+            Some((100, 80))
+        );
     }
 }
