@@ -25,6 +25,7 @@ import {
 } from "react";
 import type {
   CSSProperties,
+  KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
   ReactNode,
   Ref,
@@ -92,6 +93,21 @@ export function filterDropdownOptions<T extends string | number>(
   );
 }
 
+/** Next active option index, wrapping at both ends. Home/End clamp directly;
+ *  an empty option list has no active index. */
+export function nextOptionIndex(
+  current: number,
+  delta: number | "home" | "end",
+  count: number,
+): number {
+  if (count <= 0) return -1;
+  if (delta === "home") return 0;
+  if (delta === "end") return count - 1;
+  const valid = Number.isInteger(current) && current >= 0 && current < count;
+  if (!valid) return delta < 0 ? count - 1 : 0;
+  return (((current + delta) % count) + count) % count;
+}
+
 export function DropdownSelect<T extends string | number>({
   value,
   options,
@@ -110,12 +126,15 @@ export function DropdownSelect<T extends string | number>({
   searchable?: boolean;
   searchPlaceholder?: string;
 }) {
+  const listboxId = useId();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(-1);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
   const [menuPos, setMenuPos] = useState<{
     left: number;
     top: number;
@@ -126,13 +145,100 @@ export function DropdownSelect<T extends string | number>({
   const visibleOptions = searchable
     ? filterDropdownOptions(options, query)
     : options;
+  const effectiveActiveIndex =
+    visibleOptions.length === 0
+      ? -1
+      : activeIndex >= 0 && activeIndex < visibleOptions.length
+        ? activeIndex
+        : 0;
+  const optionId = (index: number) => `${listboxId}-option-${index}`;
+  const activeOptionId =
+    open && effectiveActiveIndex >= 0
+      ? optionId(effectiveActiveIndex)
+      : undefined;
   useEscapeDismiss(open, () => {
     setOpen(false);
     triggerRef.current?.focus();
   });
+  const openMenu = (edge?: "start" | "end") => {
+    setQuery("");
+    const selectedIndex = options.findIndex((option) => option.value === value);
+    setActiveIndex(
+      edge === "start"
+        ? 0
+        : edge === "end"
+          ? Math.max(0, options.length - 1)
+          : selectedIndex >= 0
+            ? selectedIndex
+            : 0,
+    );
+    setOpen(true);
+  };
+  const closeMenu = () => {
+    setOpen(false);
+    setQuery("");
+    triggerRef.current?.focus();
+  };
   const choose = (next: T) => {
     onChange(next);
-    setOpen(false);
+    closeMenu();
+  };
+  const moveActive = (delta: number | "home" | "end") => {
+    const next = nextOptionIndex(
+      effectiveActiveIndex,
+      delta,
+      visibleOptions.length,
+    );
+    if (next >= 0) setActiveIndex(next);
+  };
+  const handleMenuKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
+    switch (event.key) {
+      case "ArrowDown":
+        event.preventDefault();
+        moveActive(1);
+        return;
+      case "ArrowUp":
+        event.preventDefault();
+        moveActive(-1);
+        return;
+      case "Home":
+        event.preventDefault();
+        moveActive("home");
+        return;
+      case "End":
+        event.preventDefault();
+        moveActive("end");
+        return;
+      case "Enter": {
+        const target =
+          visibleOptions[effectiveActiveIndex] ?? visibleOptions[0];
+        if (target) {
+          event.preventDefault();
+          choose(target.value);
+        }
+        return;
+      }
+      case "Escape":
+        event.preventDefault();
+        event.stopPropagation();
+        closeMenu();
+        return;
+    }
+  };
+  const onTriggerKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (open) {
+      handleMenuKeyDown(event);
+      return;
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      openMenu();
+      return;
+    }
+    if (event.key === "Home" || event.key === "End") {
+      event.preventDefault();
+      openMenu(event.key === "Home" ? "start" : "end");
+    }
   };
   const place = useCallback(() => {
     const box = triggerRef.current?.getBoundingClientRect();
@@ -201,6 +307,9 @@ export function DropdownSelect<T extends string | number>({
     }
     if (searchable) searchRef.current?.focus();
   }, [open, searchable]);
+  useEffect(() => {
+    if (open) activeOptionRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [open, activeIndex]);
   const current = options.find((option) => option.value === value);
   const menu = open ? (
     <div
@@ -212,36 +321,65 @@ export function DropdownSelect<T extends string | number>({
         width: menuPos?.width,
         maxHeight: menuPos?.maxHeight ?? DROPDOWN_MAX_HEIGHT,
       }}
+      onKeyDown={handleMenuKeyDown}
     >
       {searchable && (
         <div className="app-sort-search">
           <Search size={12} aria-hidden="true" />
           <input
             ref={searchRef}
+            role="combobox"
             aria-label={`搜索${ariaLabel}`}
+            aria-expanded={open}
+            aria-controls={listboxId}
+            aria-autocomplete="list"
+            aria-activedescendant={activeOptionId}
             placeholder={searchPlaceholder ?? "搜索…"}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && visibleOptions.length > 0) {
-                e.preventDefault();
-                choose(visibleOptions[0].value);
-              }
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActiveIndex(0);
             }}
           />
         </div>
       )}
-      <ul className="app-sort-list" role="listbox" aria-label={ariaLabel}>
+      <ul
+        id={listboxId}
+        className="app-sort-list"
+        role="listbox"
+        aria-label={ariaLabel}
+        aria-activedescendant={activeOptionId}
+      >
         {visibleOptions.length === 0 ? (
           <li className="app-sort-empty">无匹配项</li>
         ) : (
-          visibleOptions.map((option) => (
-            <li key={option.value}>
+          visibleOptions.map((option, index) => (
+            <li key={option.value} role="presentation">
               <button
+                ref={
+                  index === effectiveActiveIndex ? activeOptionRef : undefined
+                }
+                id={optionId(index)}
                 type="button"
                 role="option"
                 aria-selected={option.value === value}
-                className={option.value === value ? "selected" : ""}
+                tabIndex={-1}
+                style={
+                  index === effectiveActiveIndex
+                    ? {
+                        background: "var(--selected-bg)",
+                        color: "var(--selected-text)",
+                      }
+                    : undefined
+                }
+                className={
+                  option.value === value
+                    ? "selected"
+                    : index === effectiveActiveIndex
+                      ? "active"
+                      : ""
+                }
+                onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => choose(option.value)}
               >
                 {option.label}
@@ -257,15 +395,28 @@ export function DropdownSelect<T extends string | number>({
       className={"app-sort-box" + (open ? " open" : "")}
       ref={rootRef}
       data-window-drag-block
+      onBlur={(event) => {
+        const next = event.relatedTarget;
+        if (
+          next instanceof Node &&
+          !rootRef.current?.contains(next) &&
+          !menuRef.current?.contains(next)
+        )
+          setOpen(false);
+      }}
     >
       <button
         type="button"
         ref={triggerRef}
+        role="combobox"
         className="app-sort-trigger"
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={listboxId}
+        aria-activedescendant={activeOptionId}
         aria-label={ariaLabel}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => (open ? closeMenu() : openMenu())}
+        onKeyDown={onTriggerKeyDown}
       >
         {triggerLabel ?? current?.label ?? ""}
         <ChevronDown size={12} aria-hidden="true" />
@@ -1360,9 +1511,16 @@ function FgBarPlot({
   /** Absolute tick values (seconds, ascending, last = yMax). Defaults to quarters. */
   ticks?: number[];
 }) {
-  const tickVals = ticks ?? [0.25, 0.5, 0.75, 1].map((t) => Math.round(yMax * t));
-  const [hover, setHover] = useState<{ key: string; x: number; y: number } | null>(null);
-  const active = hover ? (columns.find((c) => c.key === hover.key) ?? null) : null;
+  const tickVals =
+    ticks ?? [0.25, 0.5, 0.75, 1].map((t) => Math.round(yMax * t));
+  const [hover, setHover] = useState<{
+    key: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const active = hover
+    ? (columns.find((c) => c.key === hover.key) ?? null)
+    : null;
   // Anchor above the column when there is room, else below; x clamped so the
   // translateX(-50%) card never pokes out of the viewport.
   const onColEnter = (key: string, e: ReactMouseEvent<HTMLDivElement>) => {
@@ -1421,10 +1579,7 @@ function FgBarPlot({
       <div className="fg-plot-area">
         <div className="fg-y-axis">
           {tickVals.map((v) => (
-            <span
-              key={v}
-              style={{ bottom: `${(v / yMax) * 100}%` }}
-            >
+            <span key={v} style={{ bottom: `${(v / yMax) * 100}%` }}>
               {fgAxisTick(v)}
             </span>
           ))}
@@ -1496,9 +1651,10 @@ export function HourStackChart({
   // top snapped up to a whole step so every gridline label stays round. A 31m
   // peak gets a 45m axis instead of a mostly-empty 1h one.
   const hour = 3600;
-  const step = ([900, 1800, hour, 2 * hour, 3 * hour, 4 * hour].find(
-    (s) => peak <= 4 * s,
-  ) ) ?? 4 * hour;
+  const step =
+    [900, 1800, hour, 2 * hour, 3 * hour, 4 * hour].find(
+      (s) => peak <= 4 * s,
+    ) ?? 4 * hour;
   const yMax = peak <= 0 ? hour : Math.max(2, Math.ceil(peak / step)) * step;
   const ticks = Array.from({ length: yMax / step }, (_, i) => (i + 1) * step);
   const columns = hours.map((h) => {
@@ -1554,7 +1710,10 @@ export function DayStackChart({
     const sum = categories.reduce((s, c) => s + c.seconds, 0);
     columns.push({
       key,
-      label: labelMode === "weekday" ? WEEKDAYS[(d.getDay() + 6) % 7] : String(d.getDate()),
+      label:
+        labelMode === "weekday"
+          ? WEEKDAYS[(d.getDay() + 6) % 7]
+          : String(d.getDate()),
       title:
         labelMode === "weekday"
           ? `${key} 周${WEEKDAYS[(d.getDay() + 6) % 7]}`
@@ -1565,9 +1724,20 @@ export function DayStackChart({
   }
   const peak = Math.max(0, ...columns.map((c) => c.sum));
   const hour = 3600;
-  const steps = [hour, 2 * hour, 3 * hour, 4 * hour, 6 * hour, 8 * hour, 10 * hour, 12 * hour];
+  const steps = [
+    hour,
+    2 * hour,
+    3 * hour,
+    4 * hour,
+    6 * hour,
+    8 * hour,
+    10 * hour,
+    12 * hour,
+  ];
   const yMax =
-    peak <= 0 ? 4 * hour : steps.find((s) => peak <= s) ?? Math.ceil(peak / hour) * hour;
+    peak <= 0
+      ? 4 * hour
+      : (steps.find((s) => peak <= s) ?? Math.ceil(peak / hour) * hour);
   const xLabels = columns
     .map((col, i) => ({ col, i }))
     .filter(({ col, i }) => {
@@ -1612,10 +1782,7 @@ export function CategoryDonut({
   });
 
   /** Rounded annular sector path (12 o'clock start, clockwise). */
-  const arcPath = (
-    startRad: number,
-    endRad: number,
-  ): string => {
+  const arcPath = (startRad: number, endRad: number): string => {
     const da = endRad - startRad;
     if (da <= 0) return "";
     const rc = Math.min(5, thickness / 2); // small corner, not a full pill
@@ -1690,7 +1857,12 @@ export function CategoryDonut({
             const d = arcPath(a0, a1);
             if (!d) return null;
             return (
-              <path key={c.category} d={d} fill={fgColor(c.category)} data-tip={`${fgLabel(c.category)} · ${duration(c.seconds)}`} />
+              <path
+                key={c.category}
+                d={d}
+                fill={fgColor(c.category)}
+                data-tip={`${fgLabel(c.category)} · ${duration(c.seconds)}`}
+              />
             );
           })}
       </svg>
@@ -1806,7 +1978,9 @@ export function ForegroundCategories({
             className={`fg-cat-btn${selected === cat.category ? " selected" : ""}`}
             aria-pressed={selected === cat.category}
             data-tip={`只看 ${fgLabel(cat.category)} 的应用`}
-            onClick={() => onSelect?.(selected === cat.category ? null : cat.category)}
+            onClick={() =>
+              onSelect?.(selected === cat.category ? null : cat.category)
+            }
           >
             <span className="fg-rank-no">{i + 1}</span>
             <span
@@ -1890,7 +2064,20 @@ export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
   const weeks: Cell[][] = [];
   for (let i = 0; i < cells.length; i += 7) weeks.push(cells.slice(i, i + 7));
 
-  const MONTHS = ["1月","2月","3月","4月","5月","6月","7月","8月","9月","10月","11月","12月"];
+  const MONTHS = [
+    "1月",
+    "2月",
+    "3月",
+    "4月",
+    "5月",
+    "6月",
+    "7月",
+    "8月",
+    "9月",
+    "10月",
+    "11月",
+    "12月",
+  ];
   // 列头标签：该列里有"1 号"的那列写当月；首列不是 1 号开头时补首列月份。
   const monthCols: { month: number; col: number }[] = [];
   weeks.forEach((week, col) => {
@@ -1903,12 +2090,16 @@ export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
     !firstReal.date.endsWith("-01") &&
     !monthCols.some((m) => m.col <= 2)
   ) {
-    monthCols.unshift({ month: Number(firstReal.date.slice(5, 7)) - 1, col: 0 });
+    monthCols.unshift({
+      month: Number(firstReal.date.slice(5, 7)) - 1,
+      col: 0,
+    });
   }
   // 右缝线：该格与右侧格子不同月。
   const monthLine = (col: number, row: number) =>
     weeks[col][row] &&
-    weeks[col][row]!.date.slice(0, 7) !== weeks[col + 1]?.[row]?.date.slice(0, 7);
+    weeks[col][row]!.date.slice(0, 7) !==
+      weeks[col + 1]?.[row]?.date.slice(0, 7);
   // 下缝线：该格与下方格子不同月（同列内垂直边界，如 1/31 → 2/1）。
   const monthLineBelow = (col: number, row: number) =>
     !!weeks[col][row] &&
@@ -1944,21 +2135,19 @@ export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
             <span
               key={`${col}-${row}`}
               className={`fg-heat-cell${item ? "" : " blank"}`}
-              style={
-                {
-                  ...(item && item.level > 0
-                    ? { backgroundColor: shades[item.level] }
-                    : {}),
-                  ...(monthLine(col, row)
-                    ? ({ "--heat-month-edge": "1" } as React.CSSProperties)
-                    : {}),
-                  // 月份边界也发生在同一列内垂直方向（1/31 → 2/1 相邻两行），
-                  // 那条分割线画在该格下缝。
-                  ...(monthLineBelow(col, row)
-                    ? ({ "--heat-month-bottom": "1" } as React.CSSProperties)
-                    : {}),
-                }
-              }
+              style={{
+                ...(item && item.level > 0
+                  ? { backgroundColor: shades[item.level] }
+                  : {}),
+                ...(monthLine(col, row)
+                  ? ({ "--heat-month-edge": "1" } as React.CSSProperties)
+                  : {}),
+                // 月份边界也发生在同一列内垂直方向（1/31 → 2/1 相邻两行），
+                // 那条分割线画在该格下缝。
+                ...(monthLineBelow(col, row)
+                  ? ({ "--heat-month-bottom": "1" } as React.CSSProperties)
+                  : {}),
+              }}
               data-tip={
                 item ? `${item.date} · ${duration(item.secs)}` : undefined
               }

@@ -12,8 +12,12 @@ import {
   linkedMeetingsForTodo,
   meetingCalendarTitle,
   meetingCalendarWindow,
+  meetingCollapsePlan,
+  meetingCollapseWarning,
   meetingDefaultOccurrenceDate,
+  meetingDraftHasContent,
   meetingDurationLabel,
+  meetingEditedOccurrenceWarning,
   meetingEndTimeLabel,
   meetingEventsForRange,
   meetingKind,
@@ -27,9 +31,8 @@ import {
   meetingTimeRange,
   meetingToDraft,
   meetingToInput,
+  meetingVisibleRange,
   meetingWeekdayLabel,
-  organizeMeetings,
-  scheduleMeeting,
   setMeetingTodoLink,
   setTodoLink,
   shiftMeetingAnchor,
@@ -167,7 +170,8 @@ describe("会议表单校验与规范化", () => {
       }),
     );
     expect(defaulted.ok).toBe(true);
-    if (defaulted.ok) expect(defaulted.input.occurrence_date).toBe("2026-12-21");
+    if (defaulted.ok)
+      expect(defaulted.input.occurrence_date).toBe("2026-12-21");
 
     const explicit = draftToMeetingInput(
       draft({
@@ -207,9 +211,10 @@ describe("会议表单校验与规范化", () => {
     );
     expect(paddedMax.ok).toBe(true);
 
-    expect(
-      draftToMeetingInput(draft({ location: "地".repeat(201) })),
-    ).toEqual({ ok: false, error: "地点最多 200 个字符" });
+    expect(draftToMeetingInput(draft({ location: "地".repeat(201) }))).toEqual({
+      ok: false,
+      error: "地点最多 200 个字符",
+    });
     expect(draftToMeetingInput(draft({ notes: "注".repeat(2001) }))).toEqual({
       ok: false,
       error: "备注最多 2000 个字符",
@@ -237,37 +242,33 @@ describe("会议表单校验与规范化", () => {
       ).toEqual({ ok: false, error: "会议时长必须是 1 到 1440 分钟的整数" });
     }
     for (const duration of ["1", "1440", " 90 "]) {
-      const result = draftToMeetingInput(
-        draft({ duration_minutes: duration }),
-      );
+      const result = draftToMeetingInput(draft({ duration_minutes: duration }));
       expect(result.ok).toBe(true);
     }
   });
 
   it("校验重复间隔、每周日期与结束日期", () => {
     expect(
-      draftToMeetingInput(
-        draft({ repeat: "daily", repeat_interval: "0" }),
-      ),
+      draftToMeetingInput(draft({ repeat: "daily", repeat_interval: "0" })),
     ).toEqual({ ok: false, error: "重复间隔必须是 1 到 99 的整数" });
     expect(
-      draftToMeetingInput(
-        draft({ repeat: "daily", repeat_interval: "100" }),
-      ),
+      draftToMeetingInput(draft({ repeat: "daily", repeat_interval: "100" })),
     ).toEqual({ ok: false, error: "重复间隔必须是 1 到 99 的整数" });
     expect(
       draftToMeetingInput(draft({ repeat: "weekly", repeat_weekdays: [] })),
     ).toEqual({ ok: false, error: "每周重复至少选择一天" });
     expect(
-      draftToMeetingInput(
-        draft({ repeat: "weekly", repeat_weekdays: [0] }),
-      ),
+      draftToMeetingInput(draft({ repeat: "weekly", repeat_weekdays: [0] })),
     ).toEqual({ ok: false, error: "每周重复日期必须是周一到周日" });
     expect(
-      draftToMeetingInput(draft({ repeat: "daily", repeat_until: "2026-13-01" })),
+      draftToMeetingInput(
+        draft({ repeat: "daily", repeat_until: "2026-13-01" }),
+      ),
     ).toEqual({ ok: false, error: "结束日期格式应为 YYYY-MM-DD" });
     expect(
-      draftToMeetingInput(draft({ repeat: "daily", repeat_until: "2026-12-16" })),
+      draftToMeetingInput(
+        draft({ repeat: "daily", repeat_until: "2026-12-16" }),
+      ),
     ).toEqual({ ok: false, error: "结束日期不能早于会议日期" });
   });
 
@@ -340,7 +341,8 @@ describe("会议表单校验与规范化", () => {
     });
     const input = draftToMeetingInput(draft({ todo_ids: ["t1", "t2"] }));
     expect(input.ok).toBe(true);
-    if (input.ok) expect(input.input.occurrence?.todo_ids).toEqual(["t1", "t2"]);
+    if (input.ok)
+      expect(input.input.occurrence?.todo_ids).toEqual(["t1", "t2"]);
   });
 
   it("meetingToDraft / meetingToInput 按周期日期读取内容，默认取首次实际发生日", () => {
@@ -562,9 +564,7 @@ describe("日期与周期展开", () => {
   });
 
   it("首次发生日按锚点所在周的重复间隔对齐", () => {
-    expect(firstOccurrenceDate("2026-12-17", "none", 1, [])).toBe(
-      "2026-12-17",
-    );
+    expect(firstOccurrenceDate("2026-12-17", "none", 1, [])).toBe("2026-12-17");
     expect(firstOccurrenceDate("2026-12-17", "daily", 5, [])).toBe(
       "2026-12-17",
     );
@@ -589,12 +589,12 @@ describe("日期与周期展开", () => {
 
   it("一次性会议只落在锚点当天", () => {
     const spec = series({ repeat: "none", date: "2026-12-17" });
-    expect(
-      meetingOccurrenceDates(spec, "2026-12-01", "2026-12-31"),
-    ).toEqual(["2026-12-17"]);
-    expect(
-      meetingOccurrenceDates(spec, "2026-12-18", "2026-12-31"),
-    ).toEqual([]);
+    expect(meetingOccurrenceDates(spec, "2026-12-01", "2026-12-31")).toEqual([
+      "2026-12-17",
+    ]);
+    expect(meetingOccurrenceDates(spec, "2026-12-18", "2026-12-31")).toEqual(
+      [],
+    );
   });
 
   it("每天重复支持间隔与中途开始的范围", () => {
@@ -603,12 +603,17 @@ describe("日期与周期展开", () => {
       date: "2026-12-17",
       repeat_interval: 3,
     });
-    expect(
-      meetingOccurrenceDates(spec, "2026-12-15", "2026-12-28"),
-    ).toEqual(["2026-12-17", "2026-12-20", "2026-12-23", "2026-12-26"]);
-    expect(
-      meetingOccurrenceDates(spec, "2026-12-19", "2026-12-28"),
-    ).toEqual(["2026-12-20", "2026-12-23", "2026-12-26"]);
+    expect(meetingOccurrenceDates(spec, "2026-12-15", "2026-12-28")).toEqual([
+      "2026-12-17",
+      "2026-12-20",
+      "2026-12-23",
+      "2026-12-26",
+    ]);
+    expect(meetingOccurrenceDates(spec, "2026-12-19", "2026-12-28")).toEqual([
+      "2026-12-20",
+      "2026-12-23",
+      "2026-12-26",
+    ]);
   });
 
   it("每周重复按锚点周对齐间隔，并跳过锚点之前的日期", () => {
@@ -619,9 +624,11 @@ describe("日期与周期展开", () => {
       repeat_weekdays: [1, 4],
     });
     // 第 0 周：周一 12-14 在锚点前跳过，周四 12-17 保留；第 2 周：12-28、12-31。
-    expect(
-      meetingOccurrenceDates(spec, "2026-12-14", "2027-01-05"),
-    ).toEqual(["2026-12-17", "2026-12-28", "2026-12-31"]);
+    expect(meetingOccurrenceDates(spec, "2026-12-14", "2027-01-05")).toEqual([
+      "2026-12-17",
+      "2026-12-28",
+      "2026-12-31",
+    ]);
 
     const sundayAnchor = series({
       repeat: "weekly",
@@ -658,9 +665,10 @@ describe("日期与周期展开", () => {
       date: "2024-01-31",
       repeat_interval: 1,
     });
-    expect(
-      meetingOccurrenceDates(leap, "2024-02-01", "2024-03-31"),
-    ).toEqual(["2024-02-29", "2024-03-31"]);
+    expect(meetingOccurrenceDates(leap, "2024-02-01", "2024-03-31")).toEqual([
+      "2024-02-29",
+      "2024-03-31",
+    ]);
 
     const everyOther = series({
       repeat: "monthly",
@@ -678,9 +686,11 @@ describe("日期与周期展开", () => {
       date: "2026-12-14",
       repeat_until: "2026-12-16",
     });
-    expect(
-      meetingOccurrenceDates(spec, "2026-12-01", "2026-12-31"),
-    ).toEqual(["2026-12-14", "2026-12-15", "2026-12-16"]);
+    expect(meetingOccurrenceDates(spec, "2026-12-01", "2026-12-31")).toEqual([
+      "2026-12-14",
+      "2026-12-15",
+      "2026-12-16",
+    ]);
     expect(
       meetingOccurrenceDates(
         series({ repeat: "daily", date: "2026-12-14" }),
@@ -723,18 +733,21 @@ describe("进行中、下一次与已结束判断", () => {
       duration_minutes: 60,
     });
     const activeNow = new Date(2026, 11, 17, 10, 30);
-    const active = scheduleMeeting(item, activeNow);
-    expect(active.state).toBe("active");
-    expect(active.next?.date).toBe("2026-12-17");
-    expect(active.upcoming.map((entry) => entry.date)).toEqual([
+    const active = upcomingMeetingOccurrences(item, activeNow);
+    expect(active[0].date).toBe("2026-12-17");
+    expect(active[0].active).toBe(true);
+    expect(active.map((entry) => entry.date)).toEqual([
       "2026-12-17",
       "2026-12-18",
       "2026-12-19",
     ]);
 
-    const after = scheduleMeeting(item, new Date(2026, 11, 17, 11, 0));
-    expect(after.state).toBe("upcoming");
-    expect(after.next?.date).toBe("2026-12-18");
+    const after = upcomingMeetingOccurrences(
+      item,
+      new Date(2026, 11, 17, 11, 0),
+    );
+    expect(after[0].date).toBe("2026-12-18");
+    expect(after[0].active).toBe(false);
 
     const night = series({
       repeat: "none",
@@ -749,64 +762,21 @@ describe("进行中、下一次与已结束判断", () => {
     expect(midnight).toHaveLength(1);
     expect(midnight[0].date).toBe("2026-12-16");
     expect(midnight[0].active).toBe(true);
-    expect(scheduleMeeting(night, new Date(2026, 11, 17, 0, 30)).state).toBe(
-      "active",
-    );
-    expect(scheduleMeeting(night, new Date(2026, 11, 17, 1, 0)).state).toBe(
-      "ended",
-    );
+    expect(
+      upcomingMeetingOccurrences(night, new Date(2026, 11, 17, 1, 0)),
+    ).toEqual([]);
   });
 
-  it("已结束系列不返回下一次；进行中排在即将开始之前", () => {
+  it("已结束系列不返回下一次", () => {
     const ended = series({
       repeat: "none",
       date: "2026-12-01",
       start_time: "09:00",
       duration_minutes: 30,
     });
-    const scheduled = scheduleMeeting(ended, new Date(2026, 11, 17, 9, 0));
-    expect(scheduled).toMatchObject({ state: "ended", next: null, upcoming: [] });
-
-    const now = new Date(2026, 11, 17, 10, 30);
-    const active = series({
-      id: "active",
-      title: "正在开会",
-      repeat: "none",
-      date: "2026-12-17",
-      start_time: "10:00",
-      duration_minutes: 60,
-    });
-    const later = series({
-      id: "later",
-      title: "下午同步",
-      repeat: "none",
-      date: "2026-12-17",
-      start_time: "14:00",
-      duration_minutes: 30,
-    });
-    const tomorrow = series({
-      id: "tomorrow",
-      title: "明日评审",
-      repeat: "none",
-      date: "2026-12-18",
-      start_time: "09:00",
-      duration_minutes: 30,
-    });
-    const past = series({
-      id: "past",
-      title: "昨天复盘",
-      repeat: "none",
-      date: "2026-12-16",
-      start_time: "09:00",
-      duration_minutes: 30,
-    });
-    const organized = organizeMeetings([tomorrow, later, past, active], now);
-    expect(organized.upcoming.map((entry) => entry.meeting.id)).toEqual([
-      "active",
-      "later",
-      "tomorrow",
-    ]);
-    expect(organized.past.map((entry) => entry.meeting.id)).toEqual(["past"]);
+    expect(
+      upcomingMeetingOccurrences(ended, new Date(2026, 11, 17, 9, 0)),
+    ).toEqual([]);
   });
 });
 
@@ -849,6 +819,25 @@ describe("日历窗口、分桶与文案", () => {
     expect(march).toHaveLength(42);
     expect(march[0]).toBe("2026-02-23");
     expect(march[march.length - 1]).toBe("2026-04-05");
+  });
+
+  it("月视图可见范围覆盖补位日，日/周沿用日历窗口", () => {
+    expect(meetingVisibleRange("month", "2026-12-17")).toEqual({
+      start: "2026-11-30",
+      end: "2027-01-03",
+    });
+    expect(meetingVisibleRange("day", "2026-12-17")).toEqual({
+      start: "2026-12-17",
+      end: "2026-12-17",
+    });
+    expect(meetingVisibleRange("week", "2026-12-17")).toEqual({
+      start: "2026-12-14",
+      end: "2026-12-20",
+    });
+    expect(meetingVisibleRange("month", "bad")).toEqual({
+      start: "bad",
+      end: "bad",
+    });
   });
 
   it("标题随尺度变化，并在当天标明今天", () => {
@@ -914,10 +903,7 @@ describe("日历窗口、分桶与文案", () => {
       "2026-12-31",
     ]);
     const dec17 = buckets.get("2026-12-17") ?? [];
-    expect(dec17.map((entry) => entry.meeting.id)).toEqual([
-      "weekly",
-      "once",
-    ]);
+    expect(dec17.map((entry) => entry.meeting.id)).toEqual(["weekly", "once"]);
     expect(dec17[0].occurrence.active).toBe(true);
     expect(dec17[1].occurrence.active).toBe(false);
     const dec31 = buckets.get("2026-12-31") ?? [];
@@ -935,9 +921,9 @@ describe("日历窗口、分桶与文案", () => {
     expect(
       meetingEventsForRange([meeting()], "2026-12-20", "2026-12-14").size,
     ).toBe(0);
-    expect(
-      meetingEventsForRange([meeting()], "bad", "2026-12-14").size,
-    ).toBe(0);
+    expect(meetingEventsForRange([meeting()], "bad", "2026-12-14").size).toBe(
+      0,
+    );
   });
 
   it("周期与一次性会议的标签和颜色分类", () => {
@@ -1034,9 +1020,7 @@ describe("日历窗口、分桶与文案", () => {
       "明天 · 12月18日 周五",
     );
     expect(formatMeetingDateLabel("2026-12-20", now)).toBe("12月20日 周日");
-    expect(formatMeetingDateLabel("2027-01-01", now)).toBe(
-      "2027年1月1日 周五",
-    );
+    expect(formatMeetingDateLabel("2027-01-01", now)).toBe("2027年1月1日 周五");
     expect(formatMeetingShortDate("2026-12-17", now)).toBe("12.17 周四");
     expect(formatMeetingShortDate("2027-01-01", now)).toBe("2027.1.1 周五");
   });
@@ -1054,19 +1038,15 @@ describe("墙钟时长与防御性结束日期", () => {
     const atEnd = new Date(2026, 11, 17, 23, 30);
     // 结束时间与文案“次日 HH:MM”一致：12-17 23:30（本地墙钟）。
     expect(meetingEndTimeLabel("23:30", 1440)).toBe("次日 23:30");
-    expect(
-      upcomingMeetingOccurrences(allDay, beforeEnd).map((entry) => entry.date),
-    ).toEqual(["2026-12-16"]);
-    expect(
-      scheduleMeeting(allDay, beforeEnd).next?.end.getHours(),
-    ).toBe(23);
-    expect(scheduleMeeting(allDay, beforeEnd).next?.end.getMinutes()).toBe(30);
-    expect(scheduleMeeting(allDay, beforeEnd).state).toBe("active");
-    expect(scheduleMeeting(allDay, atEnd).state).toBe("ended");
+    const upcoming = upcomingMeetingOccurrences(allDay, beforeEnd);
+    expect(upcoming.map((entry) => entry.date)).toEqual(["2026-12-16"]);
+    expect(upcoming[0].end.getHours()).toBe(23);
+    expect(upcoming[0].end.getMinutes()).toBe(30);
+    expect(upcoming[0].active).toBe(true);
+    expect(upcomingMeetingOccurrences(allDay, atEnd)).toEqual([]);
 
     const exactStart = new Date(2026, 11, 16, 23, 30);
-    expect(scheduleMeeting(allDay, exactStart).state).toBe("active");
-    expect(upcomingMeetingOccurrences(allDay, atEnd)).toEqual([]);
+    expect(upcomingMeetingOccurrences(allDay, exactStart)[0].active).toBe(true);
   });
 
   it("不重复会议忽略残留的结束日期，空的结束日期不会清空系列", () => {
@@ -1104,14 +1084,237 @@ describe("墙钟时长与防御性结束日期", () => {
   });
 });
 
+describe("夏令时跳变下的发生时间", () => {
+  // 模拟 America/New_York 2027-03-14 02:00 EST 跳到 03:00 EDT：02:xx 的本地
+  // 墙钟被 Date 顺延到 03:xx，偏移从 -5 变为 -4。通过注入构造器覆盖，不依赖
+  // 测试进程所在时区。
+  const buildNyLocal = (
+    year: number,
+    monthIndex: number,
+    day: number,
+    hour: number,
+    minute: number,
+  ): Date => {
+    let localHour = hour;
+    if (year === 2027 && monthIndex === 2 && day === 14 && localHour === 2)
+      localHour += 1;
+    const offsetHours =
+      year === 2027 && monthIndex === 2 && day === 14 && localHour >= 3
+        ? -4
+        : -5;
+    const timestamp =
+      Date.UTC(year, monthIndex, day, localHour, minute) -
+      offsetHours * 3_600_000;
+    return {
+      getTime: () => timestamp,
+      getFullYear: () => year,
+      getMonth: () => monthIndex,
+      getDate: () => day,
+      getHours: () => localHour,
+      getMinutes: () => minute,
+    } as unknown as Date;
+  };
+
+  it("春季跳变时结束时间保持有效时长，会议仍可进行中且不提前结束", () => {
+    const cases = [
+      {
+        item: series({
+          repeat: "none",
+          date: "2027-03-14",
+          start_time: "02:30",
+          duration_minutes: 30,
+        }),
+        minutes: 30,
+      },
+      {
+        item: series({
+          repeat: "none",
+          date: "2027-03-14",
+          start_time: "02:30",
+          duration_minutes: 60,
+        }),
+        minutes: 60,
+      },
+    ];
+    const beforeStart = new Date(Date.UTC(2027, 2, 14, 6, 55)); // 01:55 EST
+    const afterGap = new Date(Date.UTC(2027, 2, 14, 7, 5)); // 03:05 EDT
+    const during = new Date(Date.UTC(2027, 2, 14, 7, 35)); // 03:35 EDT
+    for (const { item, minutes } of cases) {
+      for (const now of [beforeStart, afterGap]) {
+        const upcoming = upcomingMeetingOccurrences(item, now, 3, buildNyLocal);
+        expect(upcoming).toHaveLength(1);
+        expect(upcoming[0].date).toBe("2027-03-14");
+        expect(upcoming[0].start.getHours()).toBe(3);
+        expect(upcoming[0].start.getMinutes()).toBe(30);
+        expect(upcoming[0].end.getTime()).toBeGreaterThan(
+          upcoming[0].start.getTime(),
+        );
+        expect(upcoming[0].end.getTime() - upcoming[0].start.getTime()).toBe(
+          minutes * 60_000,
+        );
+        expect(upcoming[0].active).toBe(false);
+      }
+      const current = upcomingMeetingOccurrences(item, during, 3, buildNyLocal);
+      expect(current).toHaveLength(1);
+      expect(current[0].active).toBe(true);
+    }
+  });
+});
+
+describe("周期会议折叠为单次时的保存计划与提示", () => {
+  const recurring = () =>
+    series({
+      repeat: "weekly",
+      date: "2026-12-17",
+      repeat_interval: 1,
+      repeat_weekdays: [4],
+      occurrences: {
+        "2026-12-17": occurrence("A 会议室", "备注 A"),
+        "2026-12-24": occurrence("B 会议室", "备注 B"),
+      },
+    });
+
+  it("切不重复不改日期：保留当前日期并删除其他有内容周期", () => {
+    const plan = meetingCollapsePlan(
+      recurring(),
+      draft({
+        repeat: "none",
+        date: "2026-12-17",
+        occurrence_date: "",
+        location: "A 会议室",
+        notes: "备注 A",
+      }),
+      "2026-12-17",
+    );
+    expect(plan).toEqual({
+      targetDate: "2026-12-17",
+      sourceDate: "2026-12-17",
+      hasContent: true,
+      sourceHadContent: true,
+      overwrittenDates: [],
+      droppedDates: ["2026-12-24"],
+    });
+    const warning = meetingCollapseWarning(plan);
+    expect(warning).toContain("当前编辑的内容将保存到 2026-12-17");
+    expect(warning).toContain("其余 1 个周期（2026-12-24）");
+    expect(warning).toContain("将被删除");
+    expect(warning).not.toContain("将被覆盖");
+  });
+
+  it("改到已有内容的日期：列出被覆盖的目标日，不把源日算作删除", () => {
+    const plan = meetingCollapsePlan(
+      recurring(),
+      draft({
+        repeat: "none",
+        date: "2026-12-24",
+        location: "A 会议室",
+        notes: "备注 A",
+      }),
+      "2026-12-17",
+    );
+    expect(plan).toEqual({
+      targetDate: "2026-12-24",
+      sourceDate: "2026-12-17",
+      hasContent: true,
+      sourceHadContent: true,
+      overwrittenDates: ["2026-12-24"],
+      droppedDates: [],
+    });
+    const warning = meetingCollapseWarning(plan);
+    expect(warning).toContain("原 2026-12-17 编辑的内容将保存到 2026-12-24");
+    expect(warning).toContain("目标日期 2026-12-24");
+    expect(warning).toContain("将被覆盖");
+    expect(warning).not.toContain("将被删除");
+  });
+
+  it("改到无内容日期：只提示其他有内容日期将被删除", () => {
+    const plan = meetingCollapsePlan(
+      recurring(),
+      draft({
+        repeat: "none",
+        date: "2026-12-25",
+        location: "A 会议室",
+        notes: "备注 A",
+      }),
+      "2026-12-17",
+    );
+    expect(plan).toEqual({
+      targetDate: "2026-12-25",
+      sourceDate: "2026-12-17",
+      hasContent: true,
+      sourceHadContent: true,
+      overwrittenDates: [],
+      droppedDates: ["2026-12-24"],
+    });
+    const warning = meetingCollapseWarning(plan);
+    expect(warning).toContain("原 2026-12-17 编辑的内容将保存到 2026-12-25");
+    expect(warning).toContain("其余 1 个周期（2026-12-24）");
+    expect(warning).not.toContain("将被覆盖");
+  });
+
+  it("清空四字段：提示内容为空与已有记录被清除", () => {
+    const empty = draft({
+      repeat: "none",
+      date: "2026-12-17",
+      location: "  ",
+      notes: "",
+      summary: "",
+      todo_ids: [],
+    });
+    expect(meetingDraftHasContent(empty)).toBe(false);
+    expect(meetingDraftHasContent(draft({ todo_ids: ["t1"] }))).toBe(true);
+    const plan = meetingCollapsePlan(recurring(), empty, "2026-12-17");
+    expect(plan).toEqual({
+      targetDate: "2026-12-17",
+      sourceDate: "2026-12-17",
+      hasContent: false,
+      sourceHadContent: true,
+      overwrittenDates: [],
+      droppedDates: ["2026-12-24"],
+    });
+    const warning = meetingCollapseWarning(plan);
+    expect(warning).toContain("当前编辑的内容为空");
+    expect(warning).toContain(
+      "2026-12-17 原有的地点、备注、会议总结和关联待办将被清除",
+    );
+    expect(warning).toContain("其余 1 个周期（2026-12-24）");
+  });
+
+  it("改到已有内容日期且清空内容时提示目标记录被清除", () => {
+    const plan = meetingCollapsePlan(
+      recurring(),
+      draft({ repeat: "none", date: "2026-12-24" }),
+      "2026-12-17",
+    );
+    expect(plan.overwrittenDates).toEqual(["2026-12-24"]);
+    expect(plan.droppedDates).toEqual([]);
+    const warning = meetingCollapseWarning(plan);
+    expect(warning).toContain("当前编辑的内容为空");
+    expect(warning).toContain("原 2026-12-17 的日程内容将被清除");
+    expect(warning).toContain(
+      "目标日期 2026-12-24 原有的地点、备注、会议总结和关联待办将被清除",
+    );
+  });
+
+  it("不再属于周期的编辑日按草稿是否为空给出保留或清除提示", () => {
+    expect(meetingEditedOccurrenceWarning("2026-12-21", true)).toContain(
+      "这次填写的内容仍会保留为该日期的独立记录",
+    );
+    expect(meetingEditedOccurrenceWarning("2026-12-21", true)).not.toContain(
+      "将被清除",
+    );
+    const emptyWarning = meetingEditedOccurrenceWarning("2026-12-21", false);
+    expect(emptyWarning).toContain("当前没有填写内容");
+    expect(emptyWarning).toContain("该日期的独立记录将被清除");
+  });
+});
+
 describe("单次内容与关联选择器", () => {
   it("meetingOccurrenceData 对缺失记录返回空内容并复制关联数组", () => {
     const data = meetingOccurrenceData(meeting(), "2026-12-17");
     expect(data).toEqual(occurrence());
     data.todo_ids.push("t1");
-    expect(meetingOccurrenceData(meeting(), "2026-12-17").todo_ids).toEqual(
-      [],
-    );
+    expect(meetingOccurrenceData(meeting(), "2026-12-17").todo_ids).toEqual([]);
   });
 
   it("isMeetingOccurrenceDate 判断日期是否属于当前周期", () => {
@@ -1151,9 +1354,9 @@ describe("单次内容与关联选择器", () => {
   });
 
   it("meetingOccurrenceLabel 为周期会议的日期加注日期", () => {
-    expect(meetingOccurrenceLabel(meeting({ repeat: "none" }), "2026-12-17")).toBe(
-      "项目周会",
-    );
+    expect(
+      meetingOccurrenceLabel(meeting({ repeat: "none" }), "2026-12-17"),
+    ).toBe("项目周会");
     expect(
       meetingOccurrenceLabel(meeting({ repeat: "weekly" }), "2026-12-17"),
     ).toBe("项目周会（2026-12-17）");
@@ -1190,9 +1393,9 @@ describe("单次内容与关联选择器", () => {
     ]);
     expect(options[0].data.summary).toBe("旧总结");
     expect(options[0].data.location).toBe("旧地");
-    expect(options.find((option) => option.date === "2026-12-17")?.data.summary).toBe(
-      "今天总结",
-    );
+    expect(
+      options.find((option) => option.date === "2026-12-17")?.data.summary,
+    ).toBe("今天总结");
     // 不在周期内的孤儿记录不会出现在选择器里。
     expect(options.some((option) => option.date === "2026-12-16")).toBe(false);
   });
@@ -1266,11 +1469,9 @@ describe("单次内容与关联选择器", () => {
       1,
       1,
     );
-    expect(options.map((option) => `${option.meeting.id}::${option.date}`)).toEqual([
-      "weekly::2026-12-10",
-      "weekly::2026-12-17",
-      "once::2026-12-17",
-    ]);
+    expect(
+      options.map((option) => `${option.meeting.id}::${option.date}`),
+    ).toEqual(["weekly::2026-12-10", "weekly::2026-12-17", "once::2026-12-17"]);
   });
 
   it("meetingOccurrenceOptions 最多补充 12 个离今天最近的有内容日期", () => {

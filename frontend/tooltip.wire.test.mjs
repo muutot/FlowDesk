@@ -193,13 +193,65 @@ describe("统一的自绘悬浮提示", () => {
     // 只有同来源的提示会被对应的离开事件关闭：移开鼠标不关聚焦/点击提示，
     // Tab 移走焦点也不关仍悬停着的提示。
     expect(tip).toContain('if (source === "hover") hide()');
-    expect(tip).toContain('if (source === "focus") hide()');
+    expect(tip).toContain('if (source === "focus") return true;');
     // 聚焦到屏外控件触发的滚动只重新贴靠触发器，不隐藏聚焦提示。
     expect(tip).toContain("activeAnchor?.isConnected");
     expect(tip).toContain("activeAnchor.contains(active)");
     // 回车/空格会激活聚焦控件（可能移除它或打开遮罩），此时收起聚焦提示。
     expect(tip).toContain('event.key === "Enter"');
     expect(tip).toContain('event.key === " "');
+  });
+
+  it("禁用控件的提示命中优先 O(1) 且只在缓存失效时扫描 DOM", () => {
+    expect(tip).toContain("export function hitDisabledTip<T extends DisabledTipRect>(");
+    expect(tip).toContain("export type DisabledTipRect");
+    expect(tip).toContain("document.elementFromPoint(x, y)");
+    expect(tip).toContain("hitDisabledTip({ x, y }, entries)");
+    expect(tip).toContain("disabledTipEntries()");
+    expect(tip).toContain("if (entries.length === 0) return null;");
+    const disabledAt =
+      tip.match(/function disabledTipAt\([\s\S]*?\n\}/)?.[0] ?? "";
+    expect(disabledAt).toContain("disabledTipEntries()");
+    expect(disabledAt).toContain("elementFromPoint");
+    expect(disabledAt).not.toContain("querySelectorAll");
+    const onMoveBody = tip.match(/function onMove\([\s\S]*?\n\}/)?.[0] ?? "";
+    expect(onMoveBody).not.toContain("querySelectorAll");
+    // querySelectorAll 只出现在缓存刷新函数中。
+    const entriesBody =
+      tip.match(/function disabledTipEntries\([\s\S]*?\n\}/)?.[0] ?? "";
+    expect(entriesBody).toContain("document.querySelectorAll<HTMLElement>(");
+    expect(entriesBody).toContain("disabledTipsDirty");
+    expect(tip.match(/document\.querySelectorAll/g)).toHaveLength(1);
+    // 缓存按 pointerdown / scroll / resize / DOM 变化失效。
+    expect(tip).toContain("function invalidateDisabledTips()");
+    expect(tip).toContain(
+      'document.addEventListener("pointerdown", invalidateDisabledTips, true)',
+    );
+    expect(tip).toContain(
+      'window.addEventListener("resize", invalidateDisabledTips)',
+    );
+    expect(tip).toContain("new MutationObserver(invalidateDisabledTips)");
+    expect(tip).toContain('attributeFilter: ["disabled", "data-tip"]');
+    const onScrollBody =
+      tip.match(/function onScroll\([\s\S]*?\n\}/)?.[0] ?? "";
+    expect(onScrollBody).toContain("invalidateDisabledTips();");
+  });
+
+  it("点击打开的提示移焦后隐藏，隐藏后同一触发器移动可重新显示", () => {
+    expect(tip).toContain("export function tipMoveNeedsSync(");
+    expect(tip).toContain("export function tipHidesOnFocusOut(");
+    expect(tip).toContain('return source === "click" && !relatedInsideAnchor;');
+    expect(tip).toContain("function onFocusOut(event: FocusEvent)");
+    expect(tip).toContain("tipHidesOnFocusOut(source, relatedInside)");
+    expect(tip).toContain("activeAnchor.contains(next)");
+    const hideBody =
+      tip.match(/function hide\(\): void \{[\s\S]*?\n\}/)?.[0] ?? "";
+    expect(hideBody).toContain("hovered = null;");
+    expect(hideBody).toContain("describe(null)");
+    expect(tip).toContain(
+      '!tipMoveNeedsSync(target, source, host?.dataset.visible === "1", hovered)',
+    );
+    expect(tip).toContain("syncHover(target);");
   });
 
   it("Recharts 趋势图提示卡片与 .fg-tip 共用同一套表面语言", () => {

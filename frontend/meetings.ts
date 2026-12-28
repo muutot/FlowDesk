@@ -17,12 +17,13 @@ export const MEETING_INTERVAL_MAX = 99;
 export const MEETING_TODO_LINKS_MAX = 50;
 export const MEETING_TODO_ID_MAX = 128;
 
-export const MEETING_REPEAT_OPTIONS: { value: MeetingRepeat; label: string }[] = [
-  { value: "none", label: "不重复" },
-  { value: "daily", label: "每天" },
-  { value: "weekly", label: "每周" },
-  { value: "monthly", label: "每月" },
-];
+export const MEETING_REPEAT_OPTIONS: { value: MeetingRepeat; label: string }[] =
+  [
+    { value: "none", label: "不重复" },
+    { value: "daily", label: "每天" },
+    { value: "weekly", label: "每周" },
+    { value: "monthly", label: "每月" },
+  ];
 
 /** Monday=1 … Sunday=7, matching the Rust wire format. */
 export const MEETING_WEEKDAYS: { value: number; label: string }[] = [
@@ -35,12 +36,14 @@ export const MEETING_WEEKDAYS: { value: number; label: string }[] = [
   { value: 7, label: "周日" },
 ];
 
-export const MEETING_REPEAT_UNITS: Record<Exclude<MeetingRepeat, "none">, string> =
-  {
-    daily: "天",
-    weekly: "周",
-    monthly: "个月",
-  };
+export const MEETING_REPEAT_UNITS: Record<
+  Exclude<MeetingRepeat, "none">,
+  string
+> = {
+  daily: "天",
+  weekly: "周",
+  monthly: "个月",
+};
 
 const ERR_EMPTY_TITLE = "会议主题不能为空";
 const ERR_TITLE_TOO_LONG = "会议主题最多 200 个字符";
@@ -85,16 +88,11 @@ export type MeetingDraft = {
 };
 
 export type MeetingDraftResult =
-  | { ok: true; input: MeetingInput }
-  | { ok: false; error: string };
+  { ok: true; input: MeetingInput } | { ok: false; error: string };
 
 export type MeetingRepeatSpec = Pick<
   MeetingItem,
-  | "date"
-  | "repeat"
-  | "repeat_interval"
-  | "repeat_weekdays"
-  | "repeat_until"
+  "date" | "repeat" | "repeat_interval" | "repeat_weekdays" | "repeat_until"
 >;
 
 export type MeetingOccurrence = {
@@ -103,16 +101,6 @@ export type MeetingOccurrence = {
   end: Date;
   /** The meeting has started and its planned duration has not ended yet. */
   active: boolean;
-};
-
-export type MeetingScheduleState = "active" | "upcoming" | "ended";
-
-export type MeetingSchedule = {
-  meeting: MeetingItem;
-  state: MeetingScheduleState;
-  next: MeetingOccurrence | null;
-  /** Next occurrences (including an active one), capped by the caller. */
-  upcoming: MeetingOccurrence[];
 };
 
 // ---- Date helpers ----------------------------------------------------------
@@ -195,6 +183,159 @@ export function meetingOccurrenceData(
     summary: data?.summary ?? "",
     todo_ids: [...(data?.todo_ids ?? [])],
   };
+}
+
+function occurrenceHasContent(
+  meeting: Pick<MeetingItem, "occurrences">,
+  date: string,
+): boolean {
+  const data = meetingOccurrenceData(meeting, date);
+  return (
+    data.location !== "" ||
+    data.notes !== "" ||
+    data.summary !== "" ||
+    data.todo_ids.length > 0
+  );
+}
+
+/** Whether the draft carries any per-occurrence content that will be saved. */
+export function meetingDraftHasContent(
+  draft: Pick<MeetingDraft, "location" | "notes" | "summary" | "todo_ids">,
+): boolean {
+  return (
+    draft.location.trim() !== "" ||
+    draft.notes.trim() !== "" ||
+    draft.summary.trim() !== "" ||
+    draft.todo_ids.some((id) => id.trim() !== "")
+  );
+}
+
+export type MeetingCollapsePlan = {
+  /** Date that receives the edited draft content when the series collapses. */
+  targetDate: string;
+  /** Occurrence date the editor opened on; empty when not editing one. */
+  sourceDate: string;
+  /** Whether the draft contains location/notes/summary/todo content. */
+  hasContent: boolean;
+  /** Whether the source occurrence date already has stored content. */
+  sourceHadContent: boolean;
+  /** Target date with stored content that the draft overwrites. */
+  overwrittenDates: string[];
+  /** Other stored content dates that are discarded by the collapse. */
+  droppedDates: string[];
+};
+
+/**
+ * Describe what collapsing a recurring meeting to a one-off will persist.
+ * Draft content comes from the edited occurrence (`sourceDate`) but is written
+ * to `draft.date`, so both dates stay distinct to match `src/meeting.rs`
+ * (target date overwritten, other dates dropped, source content migrated).
+ */
+export function meetingCollapsePlan(
+  editing: Pick<MeetingItem, "occurrences"> | null,
+  draft: Pick<
+    MeetingDraft,
+    "date" | "location" | "notes" | "summary" | "todo_ids"
+  >,
+  sourceDate: string,
+): MeetingCollapsePlan {
+  const targetDate = draft.date.trim();
+  const source = isValidDateKey(sourceDate) ? sourceDate : "";
+  const hasContent = meetingDraftHasContent(draft);
+  if (editing === null || !isValidDateKey(targetDate)) {
+    return {
+      targetDate,
+      sourceDate: source,
+      hasContent,
+      sourceHadContent: false,
+      overwrittenDates: [],
+      droppedDates: [],
+    };
+  }
+  const storedDates = Object.keys(editing.occurrences ?? {})
+    .filter(
+      (date) => isValidDateKey(date) && occurrenceHasContent(editing, date),
+    )
+    .sort();
+  const overwrittenDates =
+    targetDate !== source && storedDates.includes(targetDate)
+      ? [targetDate]
+      : [];
+  const droppedDates = storedDates.filter(
+    (date) => date !== targetDate && date !== source,
+  );
+  return {
+    targetDate,
+    sourceDate: source,
+    hasContent,
+    sourceHadContent: source !== "" && storedDates.includes(source),
+    overwrittenDates,
+    droppedDates,
+  };
+}
+
+/** Warning shown when a recurring series collapses to a single meeting. */
+export function meetingCollapseWarning(
+  plan: MeetingCollapsePlan,
+): string | null {
+  if (!isValidDateKey(plan.targetDate)) return null;
+  const moved = plan.sourceDate !== "" && plan.sourceDate !== plan.targetDate;
+  if (!plan.hasContent) {
+    if (
+      !plan.sourceHadContent &&
+      plan.overwrittenDates.length === 0 &&
+      plan.droppedDates.length === 0
+    )
+      return null;
+    const parts = [
+      "改为单次会议后，当前编辑的内容为空，不会保留地点、备注、会议总结和关联待办。",
+    ];
+    if (plan.sourceHadContent) {
+      const cleared = moved
+        ? `原 ${plan.sourceDate} 的日程内容`
+        : `${plan.targetDate} 原有的地点、备注、会议总结和关联待办`;
+      parts.push(`${cleared}将被清除。`);
+    }
+    if (plan.overwrittenDates.length > 0)
+      parts.push(
+        `目标日期 ${plan.overwrittenDates.join("、")} 原有的地点、备注、会议总结和关联待办将被清除。`,
+      );
+    if (plan.droppedDates.length > 0)
+      parts.push(
+        `其余 ${plan.droppedDates.length} 个周期（${plan.droppedDates.join("、")}）的地点、备注、会议总结和关联待办将被删除。`,
+      );
+    return parts.join("");
+  }
+  const parts: string[] = [];
+  if (moved) {
+    parts.push(
+      `改为单次会议后，原 ${plan.sourceDate} 编辑的内容将保存到 ${plan.targetDate}。`,
+    );
+  } else if (plan.overwrittenDates.length > 0 || plan.droppedDates.length > 0) {
+    parts.push(`改为单次会议后，当前编辑的内容将保存到 ${plan.targetDate}。`);
+  } else {
+    return null;
+  }
+  if (plan.overwrittenDates.length > 0)
+    parts.push(
+      `目标日期 ${plan.overwrittenDates.join("、")} 已有的地点、备注、会议总结和关联待办将被覆盖。`,
+    );
+  if (plan.droppedDates.length > 0)
+    parts.push(
+      `其余 ${plan.droppedDates.length} 个周期（${plan.droppedDates.join("、")}）的地点、备注、会议总结和关联待办将被删除。`,
+    );
+  return parts.join("");
+}
+
+/** Warning for an edited recurring occurrence that falls outside its new
+ *  repeat rule. Empty drafts remove the stored record instead of keeping one. */
+export function meetingEditedOccurrenceWarning(
+  date: string,
+  hasContent: boolean,
+): string {
+  return hasContent
+    ? `保存后 ${date} 不再是该周期内的会议日期：这次填写的内容仍会保留为该日期的独立记录，但不会显示在日历中。`
+    : `保存后 ${date} 不再是该周期内的会议日期：当前没有填写内容，该日期的独立记录将被清除，不会显示在日历中。`;
 }
 
 /** Occurrence used when no explicit date is given: the meeting's own date for
@@ -331,8 +472,7 @@ export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
     const until = draft.repeat_until.trim();
     if (until) {
       if (!isValidDateKey(until)) return { ok: false, error: ERR_BAD_UNTIL };
-      if (until < date)
-        return { ok: false, error: ERR_UNTIL_BEFORE_START };
+      if (until < date) return { ok: false, error: ERR_UNTIL_BEFORE_START };
       const first = firstOccurrenceDate(
         date,
         draft.repeat,
@@ -491,7 +631,9 @@ export function firstOccurrenceDate(
   if (repeat === "none" || repeat === "daily" || repeat === "monthly")
     return anchor;
   const days = Array.from(
-    new Set(weekdays.filter((day) => Number.isInteger(day) && day >= 1 && day <= 7)),
+    new Set(
+      weekdays.filter((day) => Number.isInteger(day) && day >= 1 && day <= 7),
+    ),
   ).sort((a, b) => a - b);
   if (days.length === 0) return null;
   const monday = mondayOfWeek(anchor);
@@ -514,7 +656,11 @@ function* occurrenceDateGenerator(
   toDate: string,
 ): Generator<string> {
   const anchor = spec.date;
-  if (!isValidDateKey(anchor) || !isValidDateKey(fromDate) || !isValidDateKey(toDate))
+  if (
+    !isValidDateKey(anchor) ||
+    !isValidDateKey(fromDate) ||
+    !isValidDateKey(toDate)
+  )
     return;
   const until =
     spec.repeat !== "none" &&
@@ -763,29 +909,80 @@ export function meetingOccurrenceOptions(
   );
 }
 
+type OccurrenceLocalBuilder = (
+  year: number,
+  monthIndex: number,
+  day: number,
+  hour: number,
+  minute: number,
+) => Date;
+
+const defaultOccurrenceLocalBuilder: OccurrenceLocalBuilder = (
+  year,
+  monthIndex,
+  day,
+  hour,
+  minute,
+) => new Date(year, monthIndex, day, hour, minute, 0, 0);
+
+function occurrenceRange(
+  date: string,
+  startTime: string,
+  durationMinutes: number,
+  buildLocal: OccurrenceLocalBuilder,
+): { start: Date; end: Date } {
+  const [year, month, day] = date.split("-").map(Number);
+  const [hour, minute] = startTime.split(":").map(Number);
+  const start = buildLocal(year, month - 1, day, hour, minute);
+  const duration = Math.max(0, Math.trunc(durationMinutes));
+  // A nonexistent local wall time (spring-forward gap) is normalized forward
+  // by Date, so building the end from the original wall clock would land
+  // before the start. Keep the planned duration from the normalized start.
+  const normalized =
+    start.getFullYear() !== year ||
+    start.getMonth() !== month - 1 ||
+    start.getDate() !== day ||
+    start.getHours() !== hour ||
+    start.getMinutes() !== minute;
+  let end: Date;
+  if (normalized) {
+    end = new Date(start.getTime() + duration * 60_000);
+  } else {
+    // Duration is calendar/wall-clock minutes, the same arithmetic used by
+    // meetingEndTimeLabel. Constructing the local end fields (rather than
+    // adding fixed milliseconds) keeps "次日 HH:MM" truthful across DST
+    // transitions.
+    const total = hour * 60 + minute + duration;
+    const dayOffset = Math.floor(total / 1440);
+    const minuteOfDay = ((total % 1440) + 1440) % 1440;
+    end = buildLocal(
+      year,
+      month - 1,
+      day + dayOffset,
+      Math.floor(minuteOfDay / 60),
+      minuteOfDay % 60,
+    );
+  }
+  if (
+    end.getTime() < start.getTime() ||
+    (end.getTime() === start.getTime() && duration > 0)
+  ) {
+    end = new Date(start.getTime() + duration * 60_000);
+  }
+  return { start, end };
+}
+
 function makeOccurrence(
   meeting: Pick<MeetingItem, "start_time" | "duration_minutes">,
   date: string,
   now: Date,
+  buildLocal: OccurrenceLocalBuilder = defaultOccurrenceLocalBuilder,
 ): MeetingOccurrence {
-  const [year, month, day] = date.split("-").map(Number);
-  const [hour, minute] = meeting.start_time.split(":").map(Number);
-  const start = new Date(year, month - 1, day, hour, minute, 0, 0);
-  // Duration is calendar/wall-clock minutes, the same arithmetic used by
-  // meetingEndTimeLabel. Constructing the local end fields (rather than adding
-  // fixed milliseconds) keeps "次日 HH:MM" truthful across DST transitions.
-  const total =
-    hour * 60 + minute + Math.max(0, Math.trunc(meeting.duration_minutes));
-  const dayOffset = Math.floor(total / 1440);
-  const minuteOfDay = ((total % 1440) + 1440) % 1440;
-  const end = new Date(
-    year,
-    month - 1,
-    day + dayOffset,
-    Math.floor(minuteOfDay / 60),
-    minuteOfDay % 60,
-    0,
-    0,
+  const { start, end } = occurrenceRange(
+    date,
+    meeting.start_time,
+    meeting.duration_minutes,
+    buildLocal,
   );
   return {
     date,
@@ -834,6 +1031,7 @@ export function upcomingMeetingOccurrences(
     Pick<MeetingItem, "start_time" | "duration_minutes">,
   now: Date = new Date(),
   limit = 3,
+  buildLocal: OccurrenceLocalBuilder = defaultOccurrenceLocalBuilder,
 ): MeetingOccurrence[] {
   const today = dateKey(now);
   const out: MeetingOccurrence[] = [];
@@ -842,70 +1040,12 @@ export function upcomingMeetingOccurrences(
     shiftDate(today, -1),
     seriesEndDate(meeting),
   )) {
-    const occurrence = makeOccurrence(meeting, date, now);
+    const occurrence = makeOccurrence(meeting, date, now, buildLocal);
     if (occurrence.end.getTime() <= now.getTime()) continue;
     out.push(occurrence);
     if (out.length >= limit) break;
   }
   return out;
-}
-
-export function scheduleMeeting(
-  meeting: MeetingItem,
-  now: Date = new Date(),
-  limit = 3,
-): MeetingSchedule {
-  const occurrences = upcomingMeetingOccurrences(meeting, now, limit);
-  if (occurrences.length === 0)
-    return { meeting, state: "ended", next: null, upcoming: [] };
-  return {
-    meeting,
-    state: occurrences[0].active ? "active" : "upcoming",
-    next: occurrences[0],
-    upcoming: occurrences,
-  };
-}
-
-/** Split meetings into active/upcoming (soonest first) and ended (newest
- *  first). Active meetings sort ahead of upcoming ones regardless of start. */
-export function organizeMeetings(
-  meetings: MeetingItem[],
-  now: Date = new Date(),
-  limit = 3,
-): { upcoming: MeetingSchedule[]; past: MeetingSchedule[] } {
-  const scheduled = meetings.map((meeting) =>
-    scheduleMeeting(meeting, now, limit),
-  );
-  const upcoming = scheduled
-    .filter((entry) => entry.state !== "ended")
-    .sort((a, b) => {
-      if (a.state !== b.state) return a.state === "active" ? -1 : 1;
-      const diff = a.next!.start.getTime() - b.next!.start.getTime();
-      if (diff !== 0) return diff;
-      const titleDiff = a.meeting.title.localeCompare(
-        b.meeting.title,
-        "zh-CN",
-      );
-      return titleDiff !== 0
-        ? titleDiff
-        : a.meeting.id.localeCompare(b.meeting.id);
-    });
-  const past = scheduled
-    .filter((entry) => entry.state === "ended")
-    .sort((a, b) => {
-      const diff =
-        b.meeting.date.localeCompare(a.meeting.date) ||
-        b.meeting.start_time.localeCompare(a.meeting.start_time);
-      if (diff !== 0) return diff;
-      const titleDiff = a.meeting.title.localeCompare(
-        b.meeting.title,
-        "zh-CN",
-      );
-      return titleDiff !== 0
-        ? titleDiff
-        : a.meeting.id.localeCompare(b.meeting.id);
-    });
-  return { upcoming, past };
 }
 
 // ---- Calendar helpers ------------------------------------------------------
@@ -967,7 +1107,7 @@ export function shiftMeetingAnchor(
   const [year, month, day] = anchor.split("-").map(Number);
   const total = year * 12 + (month - 1) + step;
   const nextYear = Math.floor(total / 12);
-  const nextMonth = ((total % 12) + 12) % 12 + 1;
+  const nextMonth = (((total % 12) + 12) % 12) + 1;
   const clamped = Math.min(day, daysInMonth(nextYear, nextMonth));
   return `${String(nextYear).padStart(4, "0")}-${pad(nextMonth)}-${pad(clamped)}`;
 }
@@ -996,12 +1136,27 @@ export function meetingMonthGrid(anchor: string): string[] {
   const { start, end } = meetingCalendarWindow("month", anchor);
   const gridStart = mondayOfWeek(start);
   const cells: string[] = [];
-  for (let day = gridStart; day <= end || cells.length % 7 !== 0; ) {
+  for (let day = gridStart; day <= end || cells.length % 7 !== 0;) {
     cells.push(day);
     if (cells.length >= 42) break;
     day = addDays(day, 1);
   }
   return cells;
+}
+
+/** Inclusive [start, end] date window actually rendered for a scale + anchor.
+ *  Month view draws a padded Monday-first grid, so its visible range covers
+ *  the whole grid instead of only the month's own days. */
+export function meetingVisibleRange(
+  scale: MeetingCalendarScale,
+  anchor: string,
+): { start: string; end: string } {
+  if (scale === "month") {
+    const cells = meetingMonthGrid(anchor);
+    if (cells.length > 0)
+      return { start: cells[0], end: cells[cells.length - 1] };
+  }
+  return meetingCalendarWindow(scale, anchor);
 }
 
 /**
@@ -1090,9 +1245,7 @@ export function meetingRepeatLabel(spec: MeetingRepeatSpec): string {
   switch (spec.repeat) {
     case "daily":
       text =
-        spec.repeat_interval === 1
-          ? "每天"
-          : `每 ${spec.repeat_interval} 天`;
+        spec.repeat_interval === 1 ? "每天" : `每 ${spec.repeat_interval} 天`;
       break;
     case "weekly":
       text =
@@ -1101,7 +1254,9 @@ export function meetingRepeatLabel(spec: MeetingRepeatSpec): string {
           : `每 ${spec.repeat_interval} 周 · ${weekdayListLabel(spec.repeat_weekdays)}`;
       break;
     case "monthly": {
-      const day = isValidDateKey(spec.date) ? Number(spec.date.slice(8, 10)) : 1;
+      const day = isValidDateKey(spec.date)
+        ? Number(spec.date.slice(8, 10))
+        : 1;
       text =
         spec.repeat_interval === 1
           ? `每月 ${day} 日`

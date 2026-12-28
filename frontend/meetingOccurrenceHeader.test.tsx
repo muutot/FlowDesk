@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MeetingEditor } from "./TodoMeetings";
+import TodoMeetings, { MeetingEditor } from "./TodoMeetings";
 import type { MeetingItem } from "./types";
 
 const FIXED_NOW = new Date(2026, 11, 22, 12, 0);
@@ -80,5 +80,39 @@ describe("周期会议编辑弹窗的日程上下文", () => {
     expect(html).not.toContain("meeting-occurrence-help");
     expect(html).not.toContain("meeting-occurrence-notes");
     expect(html).not.toContain("修改范围说明");
+  });
+});
+
+describe("会议月视图", () => {
+  const cellHtml = (html: string, day: string) => {
+    const start = html.indexOf(`data-date="${day}"`);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const next = html.indexOf('data-date="', start + 1);
+    return html.slice(start, next < 0 ? undefined : next);
+  };
+
+  it("补位日期上的会议进入分桶与“本视图”计数", () => {
+    vi.setSystemTime(new Date(2026, 11, 17, 12, 0));
+    const html = renderToStaticMarkup(
+      <TodoMeetings
+        meetings={[
+          meeting({
+            id: "meeting-padding",
+            title: "补位日评审",
+            date: "2027-01-03",
+            repeat: "none",
+            repeat_weekdays: [],
+          }),
+        ]}
+        todos={[]}
+        onChanged={async () => {}}
+        onOpenTodo={() => {}}
+      />,
+    );
+    const cell = cellHtml(html, "2027-01-03");
+    expect(cell).toContain('data-meeting-id="meeting-padding"');
+    expect(cell).toContain('data-meeting-date="2027-01-03"');
+    expect(cell).toContain("补位日评审");
+    expect(html).toContain("本视图 1 场");
   });
 });

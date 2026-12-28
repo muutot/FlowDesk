@@ -26,10 +26,10 @@ describe("会议页签与日历视图接线", () => {
     expect(page).toMatch(
       /type TodoTab =\s*\|\s*"workbench"\s*\|\s*"calendar"\s*\|\s*"quadrants"\s*\|\s*"list"\s*\|\s*"archive"\s*\|\s*"meetings";/,
     );
+    expect(page).toContain('{ key: "archive", label: "归档", icon: Archive }');
     expect(page).toContain(
-      '{ key: "archive", label: "归档", icon: Archive }',
+      '{ key: "meetings", label: "会议", icon: UsersRound }',
     );
-    expect(page).toContain('{ key: "meetings", label: "会议", icon: UsersRound }');
     expect(page.indexOf('label: "清单"')).toBeLessThan(
       page.indexOf('label: "归档"'),
     );
@@ -119,8 +119,12 @@ describe("会议页签与日历视图接线", () => {
   });
 
   it("用蓝色周期会议与金色一次性会议区分，并提供文字图例", () => {
-    expect(meetings).toContain('return meeting.repeat === "none" ? "once" : "recurring"');
-    expect(meetings).toContain('return kind === "recurring" ? "周期会议" : "一次性会议"');
+    expect(meetings).toContain(
+      'return meeting.repeat === "none" ? "once" : "recurring"',
+    );
+    expect(meetings).toContain(
+      'return kind === "recurring" ? "周期会议" : "一次性会议"',
+    );
     expect(component).toContain("meeting-kind-");
     expect(component).toContain("meeting-kind-recurring");
     expect(component).toContain("meeting-kind-once");
@@ -131,7 +135,7 @@ describe("会议页签与日历视图接线", () => {
     expect(css).toContain(".meeting-kind-once {");
     expect(css).toContain("--meeting-color: var(--accent-blue);");
     expect(css).toContain("--meeting-color: var(--gold);");
-    expect(css).toContain(":root[data-theme=\"light\"] .meeting-kind-once");
+    expect(css).toContain(':root[data-theme="light"] .meeting-kind-once');
   });
 
   it("点击日历中的会议打开编辑弹窗，弹窗支持周期设置与删除确认", () => {
@@ -144,7 +148,9 @@ describe("会议页签与日历视图接线", () => {
     expect(component).toContain("createPortal(");
     expect(component).toContain('role="dialog"');
     expect(component).toContain("data-popup-host");
-    expect(component).toContain('className="todo-detail-panel meeting-editor-panel"');
+    expect(component).toContain(
+      'className="todo-detail-panel meeting-editor-panel"',
+    );
     expect(component).toContain("编辑会议");
     expect(component).toContain("保存修改");
     expect(component).toContain("删除会议");
@@ -165,10 +171,12 @@ describe("会议页签与日历视图接线", () => {
   it("会议编辑弹窗按基本信息/关联待办/会议总结/周期与预览分页签", () => {
     expect(component).toContain("MEETING_EDITOR_TABS.map");
     expect(component).toContain('aria-label="会议编辑分组"');
-    expect(component).toContain("role=\"tablist\"");
-    expect(component).toContain("role=\"tab\"");
+    expect(component).toContain('role="tablist"');
+    expect(component).toContain('role="tab"');
     expect(component).toContain("aria-selected={selected}");
-    expect(component).toContain("aria-controls={`${tabBaseId}-${entry.value}-panel`}");
+    expect(component).toContain(
+      "aria-controls={`${tabBaseId}-${entry.value}-panel`}",
+    );
     expect(component).toContain("onTabKeyDown");
     expect(component).toContain('{tab === "basic" && (');
     expect(component).toContain('{tab === "links" && (');
@@ -179,11 +187,13 @@ describe("会议页签与日历视图接线", () => {
     expect(component).toContain("meeting-summary-input");
     expect(component).toContain("MEETING_SUMMARY_MAX");
     expect(component).toContain("会议总结只保存在");
-    expect(component).toContain("role=\"tabpanel\"");
+    expect(component).toContain('role="tabpanel"');
     expect(component).toContain("基本信息");
     expect(component).toContain("周期与预览");
     expect(component).toContain("meetingErrorTab(result.error)");
-    expect(component).toContain('if (message.includes("总结")) return "summary";');
+    expect(component).toContain(
+      'if (message.includes("总结")) return "summary";',
+    );
     expect(css).toContain(".meeting-editor-tabs {");
     expect(css).toContain(".meeting-editor-tab-panel {");
     expect(css).toContain(".meeting-occurrence-chip {");
@@ -213,25 +223,37 @@ describe("会议页签与日历视图接线", () => {
     expect(component).toContain("orphanedDates");
     expect(component).toContain("collapseDroppedDates");
     expect(component).toContain("isMeetingOccurrenceDate(preview.spec");
-    expect(component).toContain("meetingOccurrenceData(entry.meeting, entry.occurrence.date)");
+    expect(component).toContain(
+      "meetingOccurrenceData(entry.meeting, entry.occurrence.date)",
+    );
     expect(component).toContain("已填写会议总结");
     expect(component).toContain("meeting-day-summary");
-    expect(component).toContain("meetingToDraft(editor.meeting, editor.occurrenceDate)");
-    expect(component).toContain("edit-${editor.meeting.id}-${editor.occurrenceDate}");
-    expect(component).toContain("summary: \"\"");
+    expect(component).toContain(
+      "meetingToDraft(editor.meeting, editor.occurrenceDate)",
+    );
+    expect(component).toContain(
+      "edit-${editor.meeting.id}-${editor.occurrenceDate}",
+    );
+    expect(component).toContain('summary: ""');
   });
 
   it("会议日期时间精确到分钟，保留待办原有的秒级输入", () => {
     expect(dateTimeFields).toContain("showSeconds = true");
     expect(dateTimeFields).toContain("showSeconds?: boolean;");
     expect(component).toContain("showSeconds={false}");
-    expect(dateTimeFields).toContain("showSeconds\n              ? ([\"时\", \"分\", \"秒\"] as const)");
+    expect(dateTimeFields).toMatch(
+      /showSeconds\s*\?\s*\(\["时", "分", "秒"\] as const\)/,
+    );
   });
 
   it("非桌面端禁用会议写入，不使用轮询定时器", () => {
-    expect(component).toContain("const editable = service.desktop || service.todosDemo;");
+    expect(component).toContain(
+      "const editable = service.desktop || service.todosDemo;",
+    );
     expect(component).toContain("disabled={!editable}");
-    expect(service).toContain('if (!desktop) throw new Error("仅桌面端可保存会议");');
+    expect(service).toContain(
+      'if (!desktop) throw new Error("仅桌面端可保存会议");',
+    );
     expect(component).not.toContain("setInterval");
     expect(component).not.toContain("setTimeout");
   });
@@ -247,13 +269,23 @@ describe("会议页签与日历视图接线", () => {
 
 describe("会议持久化与 IPC 接线", () => {
   it("前端 service 调用四个会议 IPC，并在浏览器演示里用内存数据", () => {
-    expect(service).toContain("export async function listMeetings(): Promise<MeetingItem[]>");
-    expect(service).toContain("export async function createMeeting(input: MeetingInput): Promise<MeetingItem>");
+    expect(service).toContain(
+      "export async function listMeetings(): Promise<MeetingItem[]>",
+    );
+    expect(service).toContain(
+      "export async function createMeeting(input: MeetingInput): Promise<MeetingItem>",
+    );
     expect(service).toContain("export async function updateMeeting(");
-    expect(service).toContain("export async function deleteMeeting(id: string): Promise<number>");
+    expect(service).toContain(
+      "export async function deleteMeeting(id: string): Promise<number>",
+    );
     expect(service).toContain('invoke<MeetingItem[]>("list_meetings")');
-    expect(service).toContain('invoke<MeetingItem>("create_meeting", { input })');
-    expect(service).toContain('invoke<MeetingItem>("update_meeting", { id, input })');
+    expect(service).toContain(
+      'invoke<MeetingItem>("create_meeting", { input })',
+    );
+    expect(service).toContain(
+      'invoke<MeetingItem>("update_meeting", { id, input })',
+    );
     expect(service).toContain('invoke<number>("delete_meeting", { id })');
     expect(service).toContain("function demoMeetingFixtures()");
     expect(service).toContain('title: "项目周会"');
@@ -261,20 +293,30 @@ describe("会议持久化与 IPC 接线", () => {
     expect(service).toContain('title: "需求评审"');
     expect(service).toContain('repeat: "none"');
     expect(service).toContain("todosDemoNow()");
-    expect(service).toContain("function demoMeetingFields(input: MeetingInput)");
-    expect(service).toContain("function sortDemoMeetings(items: MeetingItem[]): MeetingItem[]");
-    expect(service).toContain("demoMeetings = sortDemoMeetings([...demoMeetingFixtures(), item]);");
+    expect(service).toContain(
+      "function demoMeetingFields(input: MeetingInput)",
+    );
+    expect(service).toContain(
+      "function sortDemoMeetings(items: MeetingItem[]): MeetingItem[]",
+    );
+    expect(service).toContain(
+      "demoMeetings = sortDemoMeetings([...demoMeetingFixtures(), item]);",
+    );
   });
 
   it("类型与后端字段一致", () => {
-    expect(types).toContain('export type MeetingRepeat = "none" | "daily" | "weekly" | "monthly";');
+    expect(types).toContain(
+      'export type MeetingRepeat = "none" | "daily" | "weekly" | "monthly";',
+    );
     expect(types).toContain("export type MeetingOccurrenceData = {");
     expect(types).toContain("export type MeetingOccurrenceInput = {");
     expect(types).toContain("export type MeetingItem = {");
     expect(types).toContain("export type MeetingInput = {");
     expect(types).toContain("repeat_weekdays: number[]");
     expect(types).toContain("repeat_until: string | null");
-    expect(types).toContain("occurrences: Record<string, MeetingOccurrenceData>");
+    expect(types).toContain(
+      "occurrences: Record<string, MeetingOccurrenceData>",
+    );
     expect(types).toContain("occurrence_date?: string | null");
     expect(types).toContain("occurrence?: MeetingOccurrenceInput");
     expect(types).toContain("summary: string");
@@ -290,7 +332,9 @@ describe("会议持久化与 IPC 接线", () => {
   });
 
   it("Rust 命令已注册，会议单独存于 meetings.json 且带只读保护", () => {
-    expect(mainRs).toContain("use flowdesk::meeting::{MeetingInput, MeetingItem, MeetingStore};");
+    expect(mainRs).toContain(
+      "use flowdesk::meeting::{MeetingInput, MeetingItem, MeetingStore};",
+    );
     expect(mainRs).toContain("fn list_meetings(");
     expect(mainRs).toContain("fn create_meeting(");
     expect(mainRs).toContain("fn update_meeting(");
@@ -305,10 +349,14 @@ describe("会议持久化与 IPC 接线", () => {
     expect(meetingRs).toContain("pub const MAX_MEETINGS: usize = 500;");
     expect(meetingRs).toContain("pub const MAX_LINKED_TODOS: usize = 50;");
     expect(meetingRs).toContain("pub const MAX_SUMMARY_CHARS: usize = 10000;");
-    expect(meetingRs).toContain("pub const MAX_OCCURRENCE_RECORDS: usize = 1000;");
+    expect(meetingRs).toContain(
+      "pub const MAX_OCCURRENCE_RECORDS: usize = 1000;",
+    );
     expect(meetingRs).toContain("pub struct MeetingOccurrenceData");
     expect(meetingRs).toContain("pub struct MeetingOccurrenceInput");
-    expect(meetingRs).toContain("pub occurrences: BTreeMap<String, MeetingOccurrenceData>");
+    expect(meetingRs).toContain(
+      "pub occurrences: BTreeMap<String, MeetingOccurrenceData>",
+    );
     expect(meetingRs).toContain("pub todo_ids: Vec<String>");
     // MeetingItem 不再包含顶层 location / notes / todo_ids。
     const meetingItemStruct =
@@ -421,7 +469,9 @@ describe("待办与会议双向关联", () => {
     expect(detail).toContain("meetingSelected");
     expect(detail).toContain("meetingOccurrenceOptions(meetings)");
     expect(detail).toContain("meetingOccurrenceLabel(meeting, occurrenceDate)");
-    expect(detail).toContain("isMeetingOccurrenceDate(meeting, occurrenceDate)");
+    expect(detail).toContain(
+      "isMeetingOccurrenceDate(meeting, occurrenceDate)",
+    );
     expect(detail).toContain("不在当前周期");
     expect(detail).toContain("setMeetingTodoLink(");
     expect(detail).toContain("target.occurrenceDate,");
@@ -447,12 +497,18 @@ describe("待办与会议双向关联", () => {
     expect(service).toContain("todo_ids: [...(data.todo_ids ?? [])]");
     expect(service).toContain("function applyDemoOccurrence(");
     expect(service).toContain(": Array.from(");
-    expect(meetingRs).toContain("(1..=MEETING_SCHEMA_VERSION).contains(&header.version)");
+    expect(meetingRs).toContain(
+      "(1..=MEETING_SCHEMA_VERSION).contains(&header.version)",
+    );
     expect(meetingRs).toContain("pub const MEETING_SCHEMA_VERSION: u32 = 3;");
     expect(meetingRs).toContain("fn clean_todo_ids(");
     expect(meetingRs).toContain("MAX_LINKED_TODOS");
-    expect(meetingRs).toContain("fn v1_file_loads_and_is_upgraded_to_v3_on_next_write");
-    expect(meetingRs).toContain("fn v2_file_migrates_series_content_to_next_or_last_occurrence");
+    expect(meetingRs).toContain(
+      "fn v1_file_loads_and_is_upgraded_to_v3_on_next_write",
+    );
+    expect(meetingRs).toContain(
+      "fn v2_file_migrates_series_content_to_next_or_last_occurrence",
+    );
   });
 });
 
@@ -463,8 +519,10 @@ describe("关联项双向跳转", () => {
     expect(detail).toContain(
       "onOpenMeeting: (meeting: MeetingItem, occurrenceDate: string) => void",
     );
-    expect(detail).toContain('className="meeting-linked-main meeting-linked-jump"');
-    expect(detail).toContain('aria-label={`打开会议：${label}`}');
+    expect(detail).toContain(
+      'className="meeting-linked-main meeting-linked-jump"',
+    );
+    expect(detail).toContain("aria-label={`打开会议：${label}`}");
     expect(detail).toContain(
       "onClick={() => onOpenMeeting(meeting, occurrenceDate)}",
     );
@@ -474,11 +532,15 @@ describe("关联项双向跳转", () => {
       "const openMeeting = (meeting: MeetingItem, occurrenceDate: string) => {",
     );
     expect(page).toContain("setDetailId(null);");
-    expect(page).toContain("setOpenMeetingTarget({ id: meeting.id, date: occurrenceDate });");
+    expect(page).toContain(
+      "setOpenMeetingTarget({ id: meeting.id, date: occurrenceDate });",
+    );
     expect(page).toContain('setTab("meetings");');
     expect(page).toContain("openMeetingTarget={openMeetingTarget}");
     expect(page).toContain("onOpenMeetingHandled={clearOpenMeeting}");
-    expect(component).toContain("openMeetingTarget?: { id: string; date: string } | null");
+    expect(component).toContain(
+      "openMeetingTarget?: { id: string; date: string } | null",
+    );
     expect(component).toContain(
       "(meeting) => meeting.id === openMeetingTarget.id",
     );
@@ -489,16 +551,22 @@ describe("关联项双向跳转", () => {
 
   it("会议编辑弹窗点击关联待办跳转到对应待办详情", () => {
     expect(component).toContain("onOpenTodo: (todo: TodoItem) => void");
-    expect(component).toContain('className="meeting-linked-main meeting-linked-jump"');
-    expect(component).toContain('aria-label={`打开待办：${todo.title}`}');
+    expect(component).toContain(
+      'className="meeting-linked-main meeting-linked-jump"',
+    );
+    expect(component).toContain("aria-label={`打开待办：${todo.title}`}");
     expect(component).toContain("onClick={() => onOpenTodo(todo)}");
-    expect(component).toContain("const openTodoFromEditor = (todo: TodoItem) => {");
+    expect(component).toContain(
+      "const openTodoFromEditor = (todo: TodoItem) => {",
+    );
     expect(component).toContain("setEditor(null);");
     expect(component).toContain("onOpenTodo={openTodoFromEditor}");
     expect(component).toContain("点击待办可打开详情");
     expect(page).toContain("onOpenTodo={(todo) => openDetail(todo.id)}");
     expect(css).toContain(".meeting-linked-jump {");
     expect(css).toContain(".meeting-link-jump-icon {");
-    expect(css).toContain(".meeting-linked-item:has(.meeting-linked-jump:hover:not(:disabled)) {");
+    expect(css).toContain(
+      ".meeting-linked-item:has(.meeting-linked-jump:hover:not(:disabled)) {",
+    );
   });
 });

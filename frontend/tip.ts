@@ -7,8 +7,8 @@
 // Long hints wrap inside the bubble, so the size is measured before placing
 // it above the anchor (or below when there is no room above).
 //
-// Note: this module only runs in a real WebView (needs document); it is
-// intentionally untested in the SSR vitest environment.
+// Note: this module's DOM wiring only runs in a real WebView (needs document);
+// the pure hit-test and state helpers are unit-tested without a DOM.
 
 const TIP_ID = "fg-tip";
 // Disabled form controls swallow mouse events (the event targets an ancestor
@@ -16,7 +16,16 @@ const TIP_ID = "fg-tip";
 const DISABLED_TIP_SELECTOR =
   "button[data-tip]:disabled, input[data-tip]:disabled, select[data-tip]:disabled, textarea[data-tip]:disabled, fieldset[data-tip]:disabled";
 
-type TipSource = "hover" | "focus" | "click";
+export type TipSource = "hover" | "focus" | "click";
+
+export type DisabledTipRect = {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+};
+
+export type DisabledTipEntry = DisabledTipRect & { el: HTMLElement };
 
 let host: HTMLDivElement | null = null;
 let installed = false;
@@ -30,9 +39,59 @@ let source: TipSource | null = null;
 let activeAnchor: HTMLElement | null = null;
 // The [data-tip] element currently under the pointer, if any.
 let hovered: HTMLElement | null = null;
+// Disabled controls are cached and re-measured only after the layout or DOM
+// can have changed, instead of querying and forcing layout on every mousemove.
+let disabledTips: DisabledTipEntry[] = [];
+let disabledTipsDirty = true;
+let disabledTipsObserver: MutationObserver | null = null;
 
 const GAP = 8;
 const VIEWPORT_MARGIN = 8;
+
+/** First cached disabled-control box containing the point. Pure for tests. */
+export function hitDisabledTip<T extends DisabledTipRect>(
+  point: { x: number; y: number },
+  rects: readonly T[],
+): T | null {
+  for (const rect of rects) {
+    if (
+      point.x >= rect.left &&
+      point.x <= rect.right &&
+      point.y >= rect.top &&
+      point.y <= rect.bottom
+    )
+      return rect;
+  }
+  return null;
+}
+
+/** Whether a mousemove over a trigger must re-run syncHover instead of trusting
+ *  the visible hover bubble. Hidden, focus/click-sourced or re-targeted states
+ *  all need a resync so the same trigger can show again after Escape/scroll. */
+export function tipMoveNeedsSync(
+  target: HTMLElement | null,
+  source: TipSource | null,
+  visible: boolean,
+  currentHovered: HTMLElement | null,
+): boolean {
+  return !(
+    target !== null &&
+    source === "hover" &&
+    visible &&
+    currentHovered === target
+  );
+}
+
+/** Whether focus leaving the trigger should hide the visible bubble: focus-
+ *  opened hints always close on blur; click-opened hints close unless focus
+ *  moves inside their trigger. */
+export function tipHidesOnFocusOut(
+  source: TipSource | null,
+  relatedInsideAnchor: boolean,
+): boolean {
+  if (source === "focus") return true;
+  return source === "click" && !relatedInsideAnchor;
+}
 
 function ensureHost(): HTMLDivElement {
   if (host) return host;
@@ -103,6 +162,7 @@ function hide(): void {
   if (host) host.dataset.visible = "0";
   source = null;
   activeAnchor = null;
+  hovered = null;
   describe(null);
 }
 
@@ -133,14 +193,37 @@ export function refreshTip(): void {
   else hide();
 }
 
+function invalidateDisabledTips(): void {
+  disabledTips = [];
+  disabledTipsDirty = true;
+}
+
+function disabledTipEntries(): DisabledTipEntry[] {
+  if (!disabledTipsDirty) return disabledTips;
+  disabledTipsDirty = false;
+  disabledTips = Array.from(
+    document.querySelectorAll<HTMLElement>(DISABLED_TIP_SELECTOR),
+  ).map((el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      el,
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+    };
+  });
+  return disabledTips;
+}
+
 function disabledTipAt(x: number, y: number): HTMLElement | null {
-  for (const el of document.querySelectorAll<HTMLElement>(
-    DISABLED_TIP_SELECTOR,
-  )) {
-    const r = el.getBoundingClientRect();
-    if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) return el;
-  }
-  return null;
+  const entries = disabledTipEntries();
+  if (entries.length === 0) return null;
+  const target = document.elementFromPoint(x, y);
+  const direct = target?.closest(DISABLED_TIP_SELECTOR) as HTMLElement | null;
+  if (direct) return direct;
+  const hit = hitDisabledTip({ x, y }, entries);
+  return hit && hit.el.isConnected ? hit.el : null;
 }
 
 function syncHover(el: HTMLElement | null): void {
@@ -166,9 +249,16 @@ function onOver(event: MouseEvent): void {
 }
 
 function onMove(event: MouseEvent): void {
-  // Normal [data-tip] elements are handled by mouseover/mouseout; moving
-  // inside one keeps its event target, so there is nothing to resync here.
-  if (tipTarget(event.target)) return;
+  const target = tipTarget(event.target);
+  // A visible hover bubble on the same trigger stays put; otherwise (hidden
+  // after Escape/scroll/pointerdown, focus/click source, or a different
+  // trigger) re-sync so the same [data-tip] element can show again.
+  if (!tipMoveNeedsSync(target, source, host?.dataset.visible === "1", hovered))
+    return;
+  if (target) {
+    syncHover(target);
+    return;
+  }
   const el = disabledTipAt(event.clientX, event.clientY);
   if (el === hovered) return;
   syncHover(el);
@@ -199,9 +289,13 @@ function onFocusIn(event: FocusEvent): void {
   if (text) show(text, el.getBoundingClientRect(), target, "focus", el);
 }
 
-function onFocusOut(): void {
-  // Tab while hovering a trigger must not dismiss the hover bubble.
-  if (source === "focus") hide();
+function onFocusOut(event: FocusEvent): void {
+  const next = event.relatedTarget;
+  const relatedInside =
+    activeAnchor !== null &&
+    next instanceof Node &&
+    activeAnchor.contains(next);
+  if (tipHidesOnFocusOut(source, relatedInside)) hide();
 }
 
 function onKeyDown(event: KeyboardEvent): void {
@@ -217,6 +311,7 @@ function onKeyDown(event: KeyboardEvent): void {
 }
 
 function onScroll(): void {
+  invalidateDisabledTips();
   // Tabbing to an off-screen control scrolls it into view right after
   // focusin; keep the focus bubble attached to its trigger instead of hiding.
   if (source === "focus" && activeAnchor?.isConnected) {
@@ -245,8 +340,19 @@ export function installTip(): void {
   document.addEventListener("focusin", onFocusIn, true);
   document.addEventListener("focusout", onFocusOut, true);
   document.addEventListener("pointerdown", hide, true);
+  document.addEventListener("pointerdown", invalidateDisabledTips, true);
   document.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("blur", hide);
   window.addEventListener("resize", hide);
+  window.addEventListener("resize", invalidateDisabledTips);
   window.addEventListener("scroll", onScroll, true);
+  if (typeof MutationObserver !== "undefined" && document.documentElement) {
+    disabledTipsObserver = new MutationObserver(invalidateDisabledTips);
+    disabledTipsObserver.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["disabled", "data-tip"],
+    });
+  }
 }

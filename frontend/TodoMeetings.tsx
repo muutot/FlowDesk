@@ -43,7 +43,11 @@ import {
   isMeetingOccurrenceDate,
   meetingCalendarTitle,
   meetingCalendarWindow,
+  meetingCollapsePlan,
+  meetingCollapseWarning,
   meetingDurationLabel,
+  meetingDraftHasContent,
+  meetingEditedOccurrenceWarning,
   meetingEndTimeLabel,
   meetingEventsForRange,
   meetingKind,
@@ -54,6 +58,7 @@ import {
   meetingRepeatLabel,
   meetingTimeRange,
   meetingToDraft,
+  meetingVisibleRange,
   meetingWeekdayLabel,
   setTodoLink,
   shiftMeetingAnchor,
@@ -95,10 +100,7 @@ function KindIcon({ kind }: { kind: "recurring" | "once" }) {
   );
 }
 
-function entryAriaLabel(
-  entry: MeetingCalendarEntry,
-  now: Date,
-): string {
+function entryAriaLabel(entry: MeetingCalendarEntry, now: Date): string {
   const kind = meetingKind(entry.meeting);
   return `编辑${meetingKindLabel(kind)}：${entry.meeting.title}，${formatMeetingShortDate(entry.occurrence.date, now)} ${meetingTimeRange(entry.meeting)}`;
 }
@@ -132,6 +134,8 @@ export function MeetingEditor({
   onOpenTodo: (todo: TodoItem) => void;
 }) {
   const editing = editor.mode === "edit" ? editor.meeting : null;
+  const sourceOccurrenceDate =
+    editor.mode === "edit" ? editor.occurrenceDate : "";
   const [draft, setDraft] = useState<MeetingDraft>(() => initialDraft(editor));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -292,7 +296,8 @@ export function MeetingEditor({
 
   const kind = meetingKind({ repeat: draft.repeat });
   const kindLabel = meetingKindLabel(kind);
-  const repeatUnit = draft.repeat === "none" ? "" : MEETING_REPEAT_UNITS[draft.repeat];
+  const repeatUnit =
+    draft.repeat === "none" ? "" : MEETING_REPEAT_UNITS[draft.repeat];
   // Content (location/notes/summary/todo links) is always scoped to one
   // occurrence; the context bar explains that while a series is involved.
   const occurrenceScoped =
@@ -317,7 +322,9 @@ export function MeetingEditor({
     () => new Map(todos.map((todo) => [todo.id, todo])),
     [todos],
   );
-  const staleTodoCount = draft.todo_ids.filter((id) => !todoById.has(id)).length;
+  const staleTodoCount = draft.todo_ids.filter(
+    (id) => !todoById.has(id),
+  ).length;
   const linkedTodos = useMemo(
     () =>
       draft.todo_ids
@@ -497,24 +504,20 @@ export function MeetingEditor({
       .sort();
   }, [editing, draft.repeat, preview]);
 
-  // Other occurrences whose content is dropped when a series becomes one-off.
-  const collapseDroppedDates = useMemo(() => {
-    if (
-      editing === null ||
-      editing.repeat === "none" ||
-      draft.repeat !== "none" ||
-      !isValidDateKey(draft.date)
-    )
-      return [];
-    return Object.keys(editing.occurrences ?? {})
-      .filter(
-        (date) =>
-          date !== draft.date &&
-          isValidDateKey(date) &&
-          hasOccurrenceContent(editing, date),
-      )
-      .sort();
-  }, [editing, draft.repeat, draft.date]);
+  // Save target, edited source date and stored content dates drive the
+  // collapse warning so it matches the backend's overwrite/drop semantics.
+  const collapsePlan = useMemo(
+    () =>
+      editing !== null && editing.repeat !== "none" && draft.repeat === "none"
+        ? meetingCollapsePlan(editing, draft, sourceOccurrenceDate)
+        : null,
+    [editing, draft, sourceOccurrenceDate],
+  );
+  const collapseDroppedDates = collapsePlan?.droppedDates ?? [];
+  const collapseWarning = collapsePlan
+    ? meetingCollapseWarning(collapsePlan)
+    : null;
+  const draftHasContent = meetingDraftHasContent(draft);
 
   const monthlyDay = isValidDateKey(draft.date)
     ? Number(draft.date.slice(8, 10))
@@ -580,10 +583,7 @@ export function MeetingEditor({
     >
       {/* data-popup-host: DateField renders its calendar inside this panel so
           it stacks above the modal rather than behind the overlay. */}
-      <div
-        className="todo-detail-panel meeting-editor-panel"
-        data-popup-host
-      >
+      <div className="todo-detail-panel meeting-editor-panel" data-popup-host>
         <div className="meeting-editor-head">
           <div className="todo-detail-head">
             <div>
@@ -644,11 +644,10 @@ export function MeetingEditor({
           {occurrenceScoped &&
             (occurrenceHintOpen ||
               editedOccurrenceMissing ||
+              collapseWarning !== null ||
               collapseDroppedDates.length > 0 ||
               orphanedDates.length > 0) && (
-              <div
-                className={`meeting-occurrence-notes meeting-kind-${kind}`}
-              >
+              <div className={`meeting-occurrence-notes meeting-kind-${kind}`}>
                 {occurrenceHintOpen && (
                   <span
                     id={occurrenceHintId}
@@ -663,29 +662,32 @@ export function MeetingEditor({
                 )}
                 {editedOccurrenceMissing && (
                   <span className="meeting-occurrence-warn" role="status">
-                    保存后 {effectiveOccurrenceDate}{" "}
-                    不再是该周期内的会议日期：这次填写的内容仍会保留为该日期的独立记录，但不会显示在日历中。
+                    {meetingEditedOccurrenceWarning(
+                      effectiveOccurrenceDate,
+                      draftHasContent,
+                    )}
                   </span>
                 )}
-                {collapseDroppedDates.length > 0 && (
+                {collapseWarning !== null && (
                   <span className="meeting-occurrence-warn" role="status">
-                    改为单次会议后，只保留 {effectiveOccurrenceDate}{" "}
-                    这一次会议的内容；其余 {collapseDroppedDates.length}{" "}
-                    个周期（{collapseDroppedDates.join("、")}
-                    ）的地点、备注、会议总结和关联待办将被删除。
+                    {collapseWarning}
                   </span>
                 )}
                 {orphanedDates.length > 0 && (
                   <span className="meeting-occurrence-warn" role="status">
-                    保存后 {orphanedDates.join("、")}
-                    {" "}不在新的周期规则内：这些日期已填写的内容仍会保留，但不会显示在日历中。
+                    保存后 {orphanedDates.join("、")}{" "}
+                    不在新的周期规则内：这些日期已填写的内容仍会保留，但不会显示在日历中。
                   </span>
                 )}
               </div>
             )}
         </div>
 
-        <form className="meeting-editor-form" onSubmit={handleSubmit} noValidate>
+        <form
+          className="meeting-editor-form"
+          onSubmit={handleSubmit}
+          noValidate
+        >
           {error && (
             <div className="error-banner" role="alert">
               <span>{error}</span>
@@ -988,175 +990,179 @@ export function MeetingEditor({
               aria-labelledby={`${tabBaseId}-schedule-tab`}
               className="meeting-editor-tab-panel"
             >
-          <fieldset className={`meeting-repeat-card meeting-kind-${kind}`}>
-            <legend>周期设置</legend>
-            <div className="meeting-repeat-head">
-              <span>重复规则</span>
-              <small>{kindLabel}</small>
-            </div>
-            <div
-              className="meeting-repeat-options"
-              role="group"
-              aria-label="重复规则"
-            >
-              {MEETING_REPEAT_OPTIONS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  className={
-                    "meeting-repeat-option" +
-                    (draft.repeat === option.value ? " selected" : "")
-                  }
-                  aria-pressed={draft.repeat === option.value}
-                  onClick={() => changeRepeat(option.value)}
+              <fieldset className={`meeting-repeat-card meeting-kind-${kind}`}>
+                <legend>周期设置</legend>
+                <div className="meeting-repeat-head">
+                  <span>重复规则</span>
+                  <small>{kindLabel}</small>
+                </div>
+                <div
+                  className="meeting-repeat-options"
+                  role="group"
+                  aria-label="重复规则"
                 >
-                  {option.label}
-                </button>
-              ))}
-            </div>
-
-            {draft.repeat !== "none" && (
-              <div className="meeting-repeat-body">
-                <div className="meeting-repeat-row">
-                  <label className="meeting-interval">
-                    <span>重复间隔</span>
-                    <span className="meeting-interval-control">
-                      每
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={draft.repeat_interval}
-                        maxLength={2}
-                        aria-label="重复间隔"
-                        onChange={(event) =>
-                          updateDraft({
-                            repeat_interval: event.target.value
-                              .replace(/\D/g, "")
-                              .slice(0, 2),
-                          })
-                        }
-                      />
-                      {repeatUnit}
-                    </span>
-                  </label>
-                  {preview && (
-                    <span className="meeting-repeat-summary">
-                      {preview.label}
-                    </span>
-                  )}
-                </div>
-
-                {draft.repeat === "weekly" && (
-                  <div className="meeting-weekdays-field">
-                    <span>每周重复日期</span>
-                    <div
-                      className="meeting-weekdays"
-                      role="group"
-                      aria-label="每周重复日期"
-                    >
-                      {MEETING_WEEKDAYS.map((day) => (
-                        <button
-                          key={day.value}
-                          type="button"
-                          className={
-                            "meeting-weekday" +
-                            (draft.repeat_weekdays.includes(day.value)
-                              ? " selected"
-                              : "")
-                          }
-                          aria-pressed={draft.repeat_weekdays.includes(
-                            day.value,
-                          )}
-                          onClick={() => toggleWeekday(day.value)}
-                        >
-                          {day.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div className="meeting-repeat-end">
-                  <label className="meeting-check">
-                    <input
-                      type="checkbox"
-                      checked={endChecked}
-                      onChange={(event) =>
-                        updateDraft({
-                          repeat_until: event.target.checked
-                            ? isValidDateKey(draft.date)
-                              ? draft.date
-                              : dateKey(baseNow)
-                            : "",
-                        })
+                  {MEETING_REPEAT_OPTIONS.map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className={
+                        "meeting-repeat-option" +
+                        (draft.repeat === option.value ? " selected" : "")
                       }
-                    />
-                    <span>设置结束日期（含当天）</span>
-                  </label>
-                  {endChecked && (
-                    <div className="meeting-until-input">
-                      <DateField
-                        name="meeting-repeat-until"
-                        value={draft.repeat_until}
-                        ariaLabel="结束日期"
-                        onChange={(value) =>
-                          updateDraft({ repeat_until: value })
-                        }
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {draft.repeat === "monthly" &&
-                  monthlyDay !== null &&
-                  monthlyDay >= 29 && (
-                    <p className="meeting-field-hint">
-                      没有 {monthlyDay} 日的月份会安排在当月最后一天。
-                    </p>
-                  )}
-                <p className="meeting-field-hint">
-                  主题、开始时间、时长和周期规则作用于整个系列；地点、备注、会议总结和关联待办按每次会议分别保存。删除会议会移除整个系列及全部日程。
-                </p>
-              </div>
-            )}
-          </fieldset>
-
-          {preview ? (
-            <div className="meeting-preview" aria-live="polite">
-              <div className="meeting-preview-head">
-                <b>
-                  {preview.ended
-                    ? draft.repeat === "none"
-                      ? "会议时间（已结束）"
-                      : "周期已结束"
-                    : draft.repeat === "none"
-                      ? "会议时间"
-                      : "接下来的会议"}
-                </b>
-                <small>{preview.label}</small>
-              </div>
-              {preview.occurrences.length > 0 ? (
-                <div className="meeting-preview-dates">
-                  {preview.occurrences.map((occurrence) => (
-                    <span
-                      key={occurrence.date}
-                      className={`meeting-preview-date meeting-kind-${kind}`}
+                      aria-pressed={draft.repeat === option.value}
+                      onClick={() => changeRepeat(option.value)}
                     >
-                      <KindIcon kind={kind} />
-                      {formatMeetingShortDate(occurrence.date, baseNow)} ·{" "}
-                      {preview.timeRange}
-                    </span>
+                      {option.label}
+                    </button>
                   ))}
                 </div>
+
+                {draft.repeat !== "none" && (
+                  <div className="meeting-repeat-body">
+                    <div className="meeting-repeat-row">
+                      <label className="meeting-interval">
+                        <span>重复间隔</span>
+                        <span className="meeting-interval-control">
+                          每
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={draft.repeat_interval}
+                            maxLength={2}
+                            aria-label="重复间隔"
+                            onChange={(event) =>
+                              updateDraft({
+                                repeat_interval: event.target.value
+                                  .replace(/\D/g, "")
+                                  .slice(0, 2),
+                              })
+                            }
+                          />
+                          {repeatUnit}
+                        </span>
+                      </label>
+                      {preview && (
+                        <span className="meeting-repeat-summary">
+                          {preview.label}
+                        </span>
+                      )}
+                    </div>
+
+                    {draft.repeat === "weekly" && (
+                      <div className="meeting-weekdays-field">
+                        <span>每周重复日期</span>
+                        <div
+                          className="meeting-weekdays"
+                          role="group"
+                          aria-label="每周重复日期"
+                        >
+                          {MEETING_WEEKDAYS.map((day) => (
+                            <button
+                              key={day.value}
+                              type="button"
+                              className={
+                                "meeting-weekday" +
+                                (draft.repeat_weekdays.includes(day.value)
+                                  ? " selected"
+                                  : "")
+                              }
+                              aria-pressed={draft.repeat_weekdays.includes(
+                                day.value,
+                              )}
+                              onClick={() => toggleWeekday(day.value)}
+                            >
+                              {day.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="meeting-repeat-end">
+                      <label className="meeting-check">
+                        <input
+                          type="checkbox"
+                          checked={endChecked}
+                          onChange={(event) =>
+                            updateDraft({
+                              repeat_until: event.target.checked
+                                ? isValidDateKey(draft.date)
+                                  ? draft.date
+                                  : dateKey(baseNow)
+                                : "",
+                            })
+                          }
+                        />
+                        <span>设置结束日期（含当天）</span>
+                      </label>
+                      {endChecked && (
+                        <div className="meeting-until-input">
+                          <DateField
+                            name="meeting-repeat-until"
+                            value={draft.repeat_until}
+                            ariaLabel="结束日期"
+                            onChange={(value) =>
+                              updateDraft({ repeat_until: value })
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+
+                    {draft.repeat === "monthly" &&
+                      monthlyDay !== null &&
+                      monthlyDay >= 29 && (
+                        <p className="meeting-field-hint">
+                          没有 {monthlyDay} 日的月份会安排在当月最后一天。
+                        </p>
+                      )}
+                    <p className="meeting-field-hint">
+                      主题、开始时间、时长和周期规则作用于整个系列；地点、备注、会议总结和关联待办按每次会议分别保存。删除会议会移除整个系列及全部日程。
+                    </p>
+                  </div>
+                )}
+              </fieldset>
+
+              {preview ? (
+                <div className="meeting-preview" aria-live="polite">
+                  <div className="meeting-preview-head">
+                    <b>
+                      {preview.ended
+                        ? draft.repeat === "none"
+                          ? "会议时间（已结束）"
+                          : "周期已结束"
+                        : draft.repeat === "none"
+                          ? "会议时间"
+                          : "接下来的会议"}
+                    </b>
+                    <small>{preview.label}</small>
+                  </div>
+                  {preview.occurrences.length > 0 ? (
+                    <div className="meeting-preview-dates">
+                      {preview.occurrences.map((occurrence) => (
+                        <span
+                          key={occurrence.date}
+                          className={`meeting-preview-date meeting-kind-${kind}`}
+                        >
+                          <KindIcon kind={kind} />
+                          {formatMeetingShortDate(
+                            occurrence.date,
+                            baseNow,
+                          )} · {preview.timeRange}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="meeting-field-hint">
+                      该周期没有未来的会议日期。
+                    </p>
+                  )}
+                </div>
               ) : (
-                <p className="meeting-field-hint">该周期没有未来的会议日期。</p>
+                <p className="meeting-preview meeting-preview-empty">
+                  填写完整的开始时间、时长与重复规则后，将在这里预览接下来的会议日期。
+                </p>
               )}
-            </div>
-          ) : (
-            <p className="meeting-preview meeting-preview-empty">
-              填写完整的开始时间、时长与重复规则后，将在这里预览接下来的会议日期。
-            </p>
-          )}
             </div>
           )}
 
@@ -1488,7 +1494,10 @@ export default function TodoMeetings({
   }, []);
 
   const { start, end } = useMemo(
-    () => meetingCalendarWindow(scale, anchor),
+    () =>
+      scale === "month"
+        ? meetingVisibleRange(scale, anchor)
+        : meetingCalendarWindow(scale, anchor),
     [scale, anchor],
   );
   const buckets = useMemo(
@@ -1517,8 +1526,7 @@ export default function TodoMeetings({
     setEditor({
       mode: "edit",
       meeting,
-      occurrenceDate:
-        meeting.repeat === "none" ? meeting.date : occurrenceDate,
+      occurrenceDate: meeting.repeat === "none" ? meeting.date : occurrenceDate,
     });
   };
   const jumpToDay = (day: string) => {
@@ -1608,7 +1616,13 @@ export default function TodoMeetings({
       >
         <span className="meeting-day-time">
           <b>{entry.meeting.start_time}</b>
-          <small>至 {meetingEndTimeLabel(entry.meeting.start_time, entry.meeting.duration_minutes)}</small>
+          <small>
+            至{" "}
+            {meetingEndTimeLabel(
+              entry.meeting.start_time,
+              entry.meeting.duration_minutes,
+            )}
+          </small>
         </span>
         <span className="meeting-day-body">
           <span className="meeting-day-title-row">
@@ -1756,9 +1770,7 @@ export default function TodoMeetings({
       {scale === "day" ? (
         <div className="meeting-day-view">
           {dayEntries.length === 0 ? (
-            <p className="todo-hint meeting-empty">
-              这一天还没有会议安排。
-            </p>
+            <p className="todo-hint meeting-empty">这一天还没有会议安排。</p>
           ) : (
             <div className="meeting-day-timeline">
               {dayEntries.map(dayCard)}
