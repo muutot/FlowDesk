@@ -572,6 +572,32 @@ mod tests {
     }
 
     #[test]
+    fn assign_to_builtin_other_clears_unclassified() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE daily_usage (
+                 local_date TEXT NOT NULL, process_name TEXT NOT NULL,
+                 seconds INTEGER NOT NULL, PRIMARY KEY(local_date, process_name)
+             ) WITHOUT ROWID;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO daily_usage VALUES ('2026-12-10','Ghost.exe',60)",
+            [],
+        )
+        .unwrap();
+        let s = CategoryStore::open(conn).unwrap();
+        assert_eq!(s.list_unclassified_apps(7).unwrap(), ["Ghost.exe"]);
+        s.assign_app("Ghost.exe", "other").unwrap();
+        // 内置 other 走的是 builtin 分支，不需要 custom_categories 行。
+        assert_eq!(s.category_of("ghost.EXE").as_deref(), Some("other"));
+        assert!(s.list_unclassified_apps(7).unwrap().is_empty());
+        let assignments = s.list_assignments().unwrap();
+        assert_eq!(assignments.len(), 1);
+        assert_eq!(assignments[0].category_id, "other");
+    }
+
+    #[test]
     fn invalid_inputs_are_rejected() {
         let s = store();
         assert!(s

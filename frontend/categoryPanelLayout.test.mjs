@@ -50,4 +50,25 @@ describe("应用分类面板的行内密度", () => {
       expect(buttonHeight + rowPadding * 2).toBeLessThanOrEqual(rowHeight);
     }
   });
+
+  it("行内「添加到其它」按钮与下拉同高且不收缩", () => {
+    const trigger = block(".cat-assign-row .app-sort-trigger");
+    expect(trigger).not.toBe("");
+    const triggerHeight = num(trigger, "height");
+    expect(triggerHeight).toBe(28);
+    const button = block(".cat-other-button");
+    expect(button).not.toBe("");
+    expect(num(button, "height")).toBe(triggerHeight);
+    expect(num(button, "min-height")).toBe(triggerHeight);
+    expect(/flex:\s*none/.test(button)).toBe(true);
+  });
+
+  it("窄窗口下双栏提前改为单栏，避免行内按钮把应用名挤没", () => {
+    const breakpoint = Number(
+      styles.match(
+        /@media \(max-width:(\d+)px\) \{ \.cat-columns \{ grid-template-columns:1fr; \} \}/,
+      )?.[1] ?? NaN,
+    );
+    expect(breakpoint).toBeGreaterThanOrEqual(1080);
+  });
 });

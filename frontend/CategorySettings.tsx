@@ -103,6 +103,14 @@ export default function CategorySettings({
     }
   };
 
+  // One-click path to the builtin "other" (No Kind) bucket, kept separate
+  // from the "归类到…" dropdown so apps that belong nowhere need no menu trip.
+  const assignToOther = (app: string) => {
+    void apply(async () => {
+      await service.assignAppCategory(app, OTHER_CATEGORY_ID);
+    });
+  };
+
   const [creating, setCreating] = useState(false);
   const create = () => {
     const trimmed = name.trim();
@@ -380,6 +388,18 @@ export default function CategorySettings({
                       >
                         <GitMerge size={12} />
                       </button>
+                      <button
+                        className="icon-button"
+                        aria-label={`取消 ${appName(a.app)} 的其它归类`}
+                        data-tip="移回待归类"
+                        onClick={() =>
+                          void apply(async () => {
+                            await service.unassignApp(a.app);
+                          })
+                        }
+                      >
+                        <X size={12} />
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -406,15 +426,27 @@ export default function CategorySettings({
                     >
                       <GitMerge size={12} />
                     </button>
+                    <button
+                      className="cat-other-button"
+                      aria-label={`把 ${appName(app)} 添加到其它`}
+                      data-tip="添加到内置「其它」分类（No Kind）"
+                      onClick={() => assignToOther(app)}
+                    >
+                      添加到其它
+                    </button>
                     <DropdownSelect
                       ariaLabel={`将 ${app} 归类到`}
                       value=""
                       options={[
                         { value: "", label: "归类到…" },
-                        ...categories.map((c) => ({
-                          value: c.id,
-                          label: c.name,
-                        })),
+                        // The builtin "other" bucket has its own button; leave
+                        // it out here so both paths cannot diverge.
+                        ...categories
+                          .filter((c) => c.id !== OTHER_CATEGORY_ID)
+                          .map((c) => ({
+                            value: c.id,
+                            label: c.name,
+                          })),
                       ]}
                       onChange={(id) => {
                         if (!id) return;

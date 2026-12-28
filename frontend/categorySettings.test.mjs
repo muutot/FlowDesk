@@ -52,6 +52,46 @@ describe("应用分类面板", () => {
     expect(source).toContain("appName(s).toLowerCase().includes(needle)");
   });
 
+  it("待归类行为内置其它提供独立按钮，一键归入 other", () => {
+    const helper = source.match(
+      /const assignToOther = \(app: string\) => \{([\s\S]*?)\n  \};/,
+    )?.[1];
+    expect(helper).toBeTruthy();
+    expect(helper).toContain("void apply(");
+    expect(helper).toContain(
+      "await service.assignAppCategory(app, OTHER_CATEGORY_ID)",
+    );
+    const at = source.indexOf('className="cat-other-button"');
+    expect(at).toBeGreaterThan(-1);
+    const button = source.slice(
+      source.lastIndexOf("<button", at),
+      source.indexOf("</button>", at),
+    );
+    expect(button).toContain("添加到其它");
+    expect(button).toContain("aria-label={`把 ${appName(app)} 添加到其它`}");
+    expect(button).toContain('data-tip="添加到内置「其它」分类（No Kind）"');
+    expect(button).toMatch(/onClick=\{\(\) =>\s*assignToOther\(app\)\}/);
+    // 按钮直接写内置 other 分类，不走「归类到…」下拉菜单。
+    const pendingAt = source.indexOf('assignTab === "pending" ? (');
+    const dropdownAt = source.indexOf("ariaLabel={`将 ${app} 归类到`}");
+    expect(pendingAt).toBeGreaterThan(-1);
+    expect(at).toBeGreaterThan(pendingAt);
+    expect(at).toBeLessThan(dropdownAt);
+    // 下拉菜单不再重复内置 other，避免两条路径的状态不一致。
+    expect(source).toContain(".filter((c) => c.id !== OTHER_CATEGORY_ID)");
+  });
+
+  it("No Kind 行提供取消归类，误点后可以移回待归类", () => {
+    const at = source.indexOf("取消 ${appName(a.app)} 的其它归类");
+    expect(at).toBeGreaterThan(-1);
+    const button = source.slice(
+      source.lastIndexOf("<button", at),
+      source.indexOf("</button>", at),
+    );
+    expect(button).toContain('data-tip="移回待归类"');
+    expect(button).toMatch(/service\.unassignApp\(a\.app\)/);
+  });
+
   it("合并目标下拉支持搜索，值仍传原始应用名", () => {
     expect(source).toMatch(/<DropdownSelect[\s\S]*?searchable[\s\S]*?searchPlaceholder="搜索目标应用…"/);
     expect(source).toMatch(/options=\{mergeTargets\.map\(\(app\) => \(\{[\s\S]*?value: app,[\s\S]*?label: appName\(app\)/);

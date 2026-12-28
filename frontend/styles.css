@@ -4150,6 +4150,20 @@ textarea { font-size: inherit; }
 .cat-assign-row { display:flex; align-items:center; gap:6px; padding:3px 6px; min-height:28px; border-radius:var(--radius-sm); background:rgb(var(--glass-rgb) / var(--glass-fill-soft)); }
 .cat-app-name { flex:1; min-width:0; color:var(--text); font-size:var(--font-caption); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cat-assign-row .app-sort-trigger { min-width:88px; min-height:28px; height:28px; padding:0 6px; font-size:var(--font-caption); }
+/* 待归类行的「添加到其它」独立按钮：与 28px 行内下拉框同轴，不再从「归类到…」菜单里找内置其它。 */
+.cat-other-button {
+  flex:none; display:inline-flex; align-items:center; justify-content:center;
+  min-height:28px; height:28px; padding:0 8px;
+  border:1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius:var(--radius-sm);
+  color:var(--text); font-size:var(--font-caption); white-space:nowrap;
+  background:rgb(var(--glass-rgb) / var(--glass-fill-soft));
+  transition:border-color .2s ease, background .2s ease;
+}
+.cat-other-button:hover {
+  border-color:rgb(var(--glass-edge-rgb) / calc(var(--glass-edge-alpha) + .14));
+  background:rgb(var(--glass-rgb) / var(--glass-fill));
+}
 /* 列表是 max-height:340px 的滚动 flex 列，26 行放不下时 flex-shrink 会把每行压到 min-height:28px，
    而行内按钮若沿用全局 .icon-button 的 36px，就会溢出到自己行外面，压到上下相邻行的 X 上（截图问题 2）。
    行内所有控件统一 28px：22px 图标按钮 + 上下 padding 3px×2，与 28px 下拉框和分类标签同轴。
@@ -4165,7 +4179,9 @@ textarea { font-size: inherit; }
 .cat-merge-source { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .cat-merge-bar .app-sort-trigger { min-width:130px; min-height:28px; height:28px; }
 .cat-merge-bar .icon-button { width:22px; height:22px; min-height:22px; }
-@media (max-width:900px) { .cat-columns { grid-template-columns:1fr; } }
+/* 行内固定控件约 226px（图标 + 合并 + 添加到其它 + 下拉框），双栏在 1080px
+   以下会把应用名挤到只剩几个字，提前改为单栏让应用名保留可读宽度。 */
+@media (max-width:1080px) { .cat-columns { grid-template-columns:1fr; } }
 
 /* 分类点击筛选：分类行变按钮 + 选中态 + 应用列表筛选条 */
 .fg-cat-btn {
