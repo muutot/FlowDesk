@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 - (ui) 侧边栏移除顶部「个人工作台」卡片（含「工作空间」小标题）与底部「只记录频次」隐私说明卡，保留品牌标识、主导航、偏好设置入口与版本号；同步移除不再使用的 `.workspace`、`.nav-caption`、`.privacy-mini` 样式及其主题与窄屏覆盖。 — ([`2280b49`](https://github.com/muutot/keymouse_monitor/commit/2280b49))
+- (categories) 应用归类「待归类」页签的每个应用行在「归类到…」下拉旁新增独立「添加到其它」按钮，一键把应用归入内置「其它」（No Kind）分类并移出待归类，无需打开下拉菜单；「归类到…」下拉不再重复列出内置「其它」，No Kind 页签每行新增取消归类按钮（移回待归类），双栏在 1080px 以下提前改为单栏以免行内按钮挤压应用名；沿用 `assign_app_category` / `unassign_app` IPC，schema 不变。 — ([`c104c9a`](https://github.com/muutot/keymouse_monitor/commit/c104c9a))
 
 ## [3.7.0]
 
