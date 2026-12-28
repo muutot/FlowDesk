@@ -741,13 +741,9 @@ describe("子项详情显示父项并可跳转", () => {
     expect(detail).toMatch(
       /const onCancel = \(event: PointerEvent\) => \{[\s\S]{0,200}?finishDrag\(\);/,
     );
-    expect(detail).toContain("dragStartY.current = event.clientY");
-    expect(detail).toContain(
-      "Math.abs(event.clientY - dragStartY.current) < 4",
-    );
+    expect(detail).toContain('from "./reorderGesture"');
     expect(detail).toContain("list.setPointerCapture(event.pointerId)");
     expect(detail).toContain("data-todo-id={child.id}");
-    expect(detail).toContain("reorderByTargetIndex");
     expect(detail).not.toContain('aria-label="上移子项"');
     expect(detail).not.toContain('aria-label="下移子项"');
     expect(detail).not.toContain('aria-label="全部标记完成"');

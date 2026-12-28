@@ -29,6 +29,8 @@ export type DetailEscapeAction =
 
 export interface DetailEscapeContext {
   defaultPrevented: boolean;
+  targetInDialog: boolean;
+  popupOpen: boolean;
   meetingPickerOpen: boolean;
   editingChildId: string | null;
   editingProgressIndex: number | null;
@@ -39,17 +41,52 @@ export interface DetailEscapeContext {
  * Decide what Escape should dismiss inside TodoDetail. Inner layers win:
  * popovers/inline inputs stop the event before it reaches this handler, and a
  * still-fresh event first closes the meeting picker, then cancellable inline
- * edits, then ignores text-field Escape, and only then closes the panel.
+ * edits, then ignores text-field Escape, and only then closes the panel. A
+ * native dialog (delete confirmation) or an open popup layer owns Escape.
  */
 export function resolveDetailEscape(
   context: DetailEscapeContext,
 ): DetailEscapeAction {
   if (context.defaultPrevented) return "ignore";
+  if (context.targetInDialog || context.popupOpen) return "ignore";
   if (context.meetingPickerOpen) return "close-meeting-picker";
   if (context.editingChildId !== null) return "cancel-child-edit";
   if (context.editingProgressIndex !== null) return "cancel-progress-edit";
   if (context.typing) return "ignore";
   return "close-detail";
+}
+
+export type DetailKeyAction = "ignore" | "navigate-prev" | "navigate-next";
+
+export interface DetailKeyContext {
+  key: string;
+  targetInDialog: boolean;
+  popupOpen: boolean;
+  meetingPickerOpen: boolean;
+  typing: boolean;
+  dirty: boolean;
+  busy: boolean;
+}
+
+/**
+ * Decide whether an Arrow key steps to the previous/next todo. Inner layers
+ * (native dialogs, open popups, text fields, the meeting picker), an in-flight
+ * write and an unsaved draft all keep the current panel.
+ */
+export function resolveDetailKeyAction(
+  context: DetailKeyContext,
+): DetailKeyAction {
+  if (context.key !== "ArrowUp" && context.key !== "ArrowDown") return "ignore";
+  if (
+    context.targetInDialog ||
+    context.popupOpen ||
+    context.meetingPickerOpen ||
+    context.typing ||
+    context.busy ||
+    context.dirty
+  )
+    return "ignore";
+  return context.key === "ArrowUp" ? "navigate-prev" : "navigate-next";
 }
 
 /**

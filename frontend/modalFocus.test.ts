@@ -1,0 +1,136 @@
+import { describe, expect, it } from "vitest";
+import { nextTabIndex, restoreModalFocus } from "./modalFocus";
+import todoPage from "./TodoPage.tsx?raw";
+import todoDetail from "./TodoDetail.tsx?raw";
+
+describe("nextTabIndex", () => {
+  it("空列表返回 -1", () => {
+    expect(nextTabIndex(0, -1, false)).toBe(-1);
+    expect(nextTabIndex(0, 0, true)).toBe(-1);
+    expect(nextTabIndex(-2, 0, false)).toBe(-1);
+  });
+
+  it("Tab 向前移动并在末项回绕到首项", () => {
+    expect(nextTabIndex(3, 0, false)).toBe(1);
+    expect(nextTabIndex(3, 1, false)).toBe(2);
+    expect(nextTabIndex(3, 2, false)).toBe(0);
+    expect(nextTabIndex(1, 0, false)).toBe(0);
+  });
+
+  it("Shift+Tab 向后移动并在首项回绕到末项", () => {
+    expect(nextTabIndex(3, 2, true)).toBe(1);
+    expect(nextTabIndex(3, 1, true)).toBe(0);
+    expect(nextTabIndex(3, 0, true)).toBe(2);
+    expect(nextTabIndex(1, 0, true)).toBe(0);
+  });
+
+  it("焦点不在面板内时向前回退首项、向后回退末项", () => {
+    expect(nextTabIndex(3, -1, false)).toBe(0);
+    expect(nextTabIndex(3, -1, true)).toBe(2);
+    expect(nextTabIndex(3, 3, false)).toBe(0);
+    expect(nextTabIndex(3, 5, true)).toBe(2);
+  });
+});
+
+describe("restoreModalFocus", () => {
+  it("空目标与已断开的目标不聚焦并返回 false", () => {
+    expect(restoreModalFocus(null)).toBe(false);
+    let disconnectedFocus = 0;
+    expect(
+      restoreModalFocus({
+        isConnected: false,
+        focus: () => {
+          disconnectedFocus += 1;
+        },
+      }),
+    ).toBe(false);
+    expect(disconnectedFocus).toBe(0);
+  });
+
+  it("仍然连接的目标聚焦并返回 true", () => {
+    let focused = 0;
+    expect(
+      restoreModalFocus({
+        isConnected: true,
+        focus: () => {
+          focused += 1;
+        },
+      }),
+    ).toBe(true);
+    expect(focused).toBe(1);
+    let implicit = 0;
+    expect(
+      restoreModalFocus({
+        focus: () => {
+          implicit += 1;
+        },
+      }),
+    ).toBe(true);
+    expect(implicit).toBe(1);
+  });
+});
+
+describe("待办弹窗、详情与会议选择器共用模态焦点契约", () => {
+  const sliceBetween = (
+    text: string,
+    startMarker: string,
+    endMarker: string,
+  ) => {
+    const start = text.indexOf(startMarker);
+    const end = text.indexOf(endMarker, start + startMarker.length);
+    if (start < 0 || end < 0)
+      throw new Error(`markers not found: ${startMarker} -> ${endMarker}`);
+    return text.slice(start, end);
+  };
+
+  it("TodoModal 与详情浮层接入 useModalFocus", () => {
+    expect(todoPage).toContain('from "./modalFocus"');
+    const modal = sliceBetween(
+      todoPage,
+      "function TodoModal(",
+      "type TodoListRowProps",
+    );
+    expect(modal).toContain("useModalFocus(panelRef, initialFocusRef);");
+    const overlay = sliceBetween(
+      todoPage,
+      "function TodoDetailOverlay(",
+      "function TodoModal(",
+    );
+    expect(overlay).toContain("useModalFocus(panelRef, panelRef);");
+    expect(overlay).toContain("tabIndex={-1}");
+    expect(overlay).toContain("data-popup-host");
+  });
+
+  it("周回顾弹窗把初始焦点指向标题而不是关闭按钮", () => {
+    expect(todoPage).toContain("initialFocusRef={reviewTitleRef}");
+    expect(todoPage).toContain(
+      "<h2 ref={reviewTitleRef} tabIndex={-1}>周回顾</h2>",
+    );
+  });
+
+  it("会议选择器复用共享焦点 hook 与搜索框初始焦点", () => {
+    expect(todoDetail).toContain('from "./modalFocus"');
+    const picker = sliceBetween(
+      todoDetail,
+      "function MeetingPickerFocus(",
+      "export default function TodoDetail",
+    );
+    expect(picker).toContain("useModalFocus(panelRef, initialFocusRef);");
+    expect(todoDetail).toContain("<MeetingPickerFocus");
+    expect(todoDetail).toContain("panelRef={meetingPickerPanelRef}");
+    expect(todoDetail).toContain("initialFocusRef={meetingPickerSearchRef}");
+  });
+
+  it("进展文本 role=button 支持 Enter/Space 进入编辑", () => {
+    const tipStart = todoDetail.indexOf('data-tip="点击修改进展"');
+    expect(tipStart).toBeGreaterThan(-1);
+    const buttonStart = todoDetail.lastIndexOf("<b", tipStart);
+    const buttonEnd = todoDetail.indexOf("{entry.text}", tipStart);
+    const button = todoDetail.slice(buttonStart, buttonEnd);
+    expect(button).toContain('role="button"');
+    expect(button).toContain("tabIndex={0}");
+    expect(button).toContain("onKeyDown={(e) => {");
+    expect(button).toContain('e.key === "Enter" || e.key === " "');
+    expect(button).toContain("startProgressEdit(entry)");
+  });
+});

@@ -7,11 +7,9 @@ const css = read("./styles.css");
 const tip = read("./tip.ts");
 const components = read("./components.tsx");
 const app = read("./App.tsx");
-// The archive tab is being added alongside this change; guard it when present.
-const archiveUrl = new URL("./TodoArchive.tsx", import.meta.url);
-const archive = fs.existsSync(archiveUrl)
-  ? fs.readFileSync(archiveUrl, "utf8")
-  : null;
+// The archive tab is part of the todo views; a missing file must fail loudly
+// rather than silently skipping its tooltip checks.
+const archive = read("./TodoArchive.tsx");
 
 const TODO_VIEWS = [
   "TodoWorkbench.tsx",
@@ -20,7 +18,7 @@ const TODO_VIEWS = [
   "TodoMeetings.tsx",
   "TodoCalendar.tsx",
   "TodoQuadrants.tsx",
-  ...(archive === null ? [] : ["TodoArchive.tsx"]),
+  "TodoArchive.tsx",
 ];
 
 const fgTipRule = () => {
@@ -317,10 +315,8 @@ describe("统一的自绘悬浮提示", () => {
     const calendar = read("./TodoCalendar.tsx");
     expect(calendar).toContain('data-tip="移出今天，不改截止日期"');
     expect(calendar).toContain("data-tip={`查看 ${day} 的待办`}");
-    if (archive !== null) {
-      expect(archive).toContain('data-tip="恢复到待办清单"');
-      expect(archive).toContain("data-tip={`原属于：${openParent.title}`}");
-    }
+    expect(archive).toContain('data-tip="恢复到待办清单"');
+    expect(archive).toContain("data-tip={`原属于：${openParent.title}`}");
   });
 
   it("面板里的常显说明统一收进标题旁的信息按钮", () => {

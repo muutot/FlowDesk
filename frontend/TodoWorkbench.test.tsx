@@ -39,18 +39,21 @@ describe("工作台「我的今天」单行行", () => {
   });
   const plain = item("plain", { title: "普通任务" });
   const leftover = item("leftover", { title: "昨日任务" });
-  const html = renderToStaticMarkup(
-    <TodoWorkbench
-      items={[focus, plain, leftover]}
-      onOpen={() => {}}
-      selectedIds={["focus", "plain"]}
-      selectedItems={[focus, plain]}
-      leftoverItems={[leftover]}
-      focusIds={["focus"]}
-    />,
-  );
+  // Render inside each test so the fake clock in beforeEach applies first.
+  const render = () =>
+    renderToStaticMarkup(
+      <TodoWorkbench
+        items={[focus, plain, leftover]}
+        onOpen={() => {}}
+        selectedIds={["focus", "plain"]}
+        selectedItems={[focus, plain]}
+        leftoverItems={[leftover]}
+        focusIds={["focus"]}
+      />,
+    );
 
   it("标题、截止日期、重点星标与操作按钮在同一个单行结构里", () => {
+    const html = render();
     expect(html).toContain('class="todo-row todo-my-day-row"');
     expect(html).toContain('class="todo-body todo-my-day-body"');
     expect(html).toContain("todo-my-day-focus");
@@ -62,6 +65,7 @@ describe("工作台「我的今天」单行行", () => {
   });
 
   it("选中行在行首渲染拖动手柄，昨日待整理行没有手柄", () => {
+    const html = render();
     expect(html.match(/class="todo-drag-handle"/g) ?? []).toHaveLength(2);
     expect(html).toContain('aria-label="拖动排序：重点任务，第 1 项，共 2 项"');
     expect(html).toContain('aria-label="拖动排序：普通任务，第 2 项，共 2 项"');
@@ -78,6 +82,7 @@ describe("工作台「我的今天」单行行", () => {
   });
 
   it("手柄声明方向键快捷键，静止时不带拖动指针标记，并提供读屏播报区域", () => {
+    const html = render();
     const handles = html.match(/<button[^>]*class="todo-drag-handle"[^>]*>/g);
     expect(handles).toHaveLength(2);
     for (const handle of handles ?? []) {
@@ -91,6 +96,7 @@ describe("工作台「我的今天」单行行", () => {
   });
 
   it("只有一个选中条目或忙碌时禁用手柄", () => {
+    const html = render();
     const single = renderToStaticMarkup(
       <TodoWorkbench
         items={[plain]}
@@ -126,6 +132,7 @@ describe("工作台「我的今天」单行行", () => {
   });
 
   it("打开按钮与重点按钮的无障碍名称包含今日重点状态", () => {
+    const html = render();
     expect(html).toContain('aria-label="打开待办：重点任务，今日重点"');
     expect(html).toContain('aria-label="打开待办：普通任务"');
     expect(html).toContain('aria-label="取消今日重点：重点任务"');

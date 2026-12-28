@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MEETING_SUMMARY_MAX,
   MEETING_TODO_LINKS_MAX,
+  cleanMeetingTodoLinks,
   draftToMeetingInput,
   emptyMeetingDraft,
   firstMeetingOccurrences,
@@ -31,6 +32,8 @@ import {
   meetingTimeRange,
   meetingToDraft,
   meetingToInput,
+  meetingTodoLinkState,
+  meetingValidTodoIds,
   meetingVisibleRange,
   meetingWeekdayLabel,
   setMeetingTodoLink,
@@ -552,6 +555,60 @@ describe("待办与会议双向关联", () => {
     expect(
       setMeetingTodoLink(legacy, "2026-12-17", "t1", true).occurrence?.todo_ids,
     ).toEqual(["t1"]);
+  });
+
+  it("meetingTodoLinkState 只统计有效关联，setMeetingTodoLink 在保存前清理失效 id", () => {
+    const known = Array.from({ length: 45 }, (_, index) => `t${index + 1}`);
+    const stale = Array.from({ length: 5 }, (_, index) => `gone-${index + 1}`);
+    const stored = [...known, ...stale];
+    const knownSet = new Set([...known, "new-todo"]);
+    expect(meetingValidTodoIds(stored, knownSet)).toEqual(known);
+    expect(meetingTodoLinkState(stored, knownSet)).toEqual({
+      valid: known,
+      stale,
+      atLimit: false,
+    });
+
+    const item = meeting({
+      id: "m1",
+      occurrences: { "2026-12-17": occurrence("A", "N", "S", stored) },
+    });
+    const linked = setMeetingTodoLink(
+      item,
+      "2026-12-17",
+      "new-todo",
+      true,
+      knownSet,
+    );
+    expect(linked.occurrence?.todo_ids).toEqual([...known, "new-todo"]);
+    expect(linked.occurrence?.location).toBe("A");
+    expect(linked.occurrence?.summary).toBe("S");
+    const cleaned = cleanMeetingTodoLinks(item, "2026-12-17", knownSet);
+    expect(cleaned.occurrence?.todo_ids).toEqual(known);
+    expect(cleaned.occurrence?.notes).toBe("N");
+  });
+
+  it("有效关联已满 50 条时仍视为超限并拒绝新增", () => {
+    const full = Array.from(
+      { length: MEETING_TODO_LINKS_MAX },
+      (_, index) => `t${index + 1}`,
+    );
+    const known = new Set([...full, "t-extra"]);
+    expect(meetingValidTodoIds(full, known)).toHaveLength(
+      MEETING_TODO_LINKS_MAX,
+    );
+    expect(meetingTodoLinkState(full, known).atLimit).toBe(true);
+    const item = meeting({
+      id: "full",
+      occurrences: { "2026-12-17": occurrence("", "", "", full) },
+    });
+    expect(() =>
+      setMeetingTodoLink(item, "2026-12-17", "t-extra", true, known),
+    ).toThrow(`单次会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
+    expect(
+      setMeetingTodoLink(item, "2026-12-17", "t1", false, known).occurrence
+        ?.todo_ids,
+    ).toHaveLength(MEETING_TODO_LINKS_MAX - 1);
   });
 });
 

@@ -30,8 +30,10 @@ describe("多层子项：存储与导出", () => {
 
 describe("多层子项：清单页与详情页", () => {
   it("清单页按嵌套树逐层渲染同一 listRow", () => {
+    expect(page).toContain("const { tree, nestedRoots } = useMemo(() => {");
     expect(page).toContain("const nestedRoots = new Map(");
     expect(page).toContain("buildTodoTreeNested(ordered)");
+    expect(page.match(/buildTodoTreeNested\(ordered\)/g)).toHaveLength(1);
     expect(page).toContain("const renderNodeChildren = (node: TodoNode) => {");
     expect(page).toContain("const renderNodeBranch = (node: TodoNode) => {");
     expect(page).toContain("{rootNode && renderNodeChildren(rootNode)}");

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TODO_CYCLE_ERROR,
   TODO_DEPTH_ERROR,
@@ -13,6 +13,7 @@ import {
   TODO_TOO_MANY_CHILDREN_ERROR,
   CALENDAR_SCALES,
   bucketByDay,
+  buildTodoPatch,
   buildTodoTree,
   buildTodoTreeNested,
   calendarWeekColumns,
@@ -34,6 +35,7 @@ import {
   isTodoRowDoubleClickTarget,
   isTodoRowDragTarget,
   monthGrid,
+  normalizeDueDraft,
   reorderIdsByPosition,
   reparentTodoError,
   resolveTodoParentDrop,
@@ -59,13 +61,20 @@ import {
   formatChildView,
   leadDraftFor,
   leadUnitFor,
+  validateTodoDuration,
   validateTodoRepeat,
   leadToSeconds,
   validateTags,
   validateTodoTitle,
   visibleTodoChildren,
+  type TodoDetailDraft,
 } from "./todos";
 import type { TodoItem } from "./types";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.resetModules();
+});
 
 const item = (over: Partial<TodoItem> & { id: string }): TodoItem => ({
   title: over.id,
@@ -240,23 +249,103 @@ describe("到期状态", () => {
     ).toBe("today");
   });
 
-  it("截止标签对今天/明天用相对说法", () => {
+  it("截止标签对今天/明天用相对说法，并只显示到分钟", () => {
     expect(formatDueLabel(item({ id: "a", due_date: "2026-12-09" }), now)).toBe(
       "今天",
     );
     expect(
       formatDueLabel(
-        item({ id: "b", due_date: "2026-12-09", due_time: "18:00" }),
+        item({ id: "b", due_date: "2026-12-09", due_time: "18:00:00" }),
         now,
       ),
     ).toBe("今天 18:00");
     expect(formatDueLabel(item({ id: "c", due_date: "2026-12-10" }), now)).toBe(
       "明天",
     );
+    expect(
+      formatDueLabel(
+        item({ id: "c2", due_date: "2026-12-10", due_time: "18:00:00" }),
+        now,
+      ),
+    ).toBe("明天 18:00");
     expect(formatDueLabel(item({ id: "d", due_date: "2025-01-02" }), now)).toBe(
       "2025-01-02",
     );
+    expect(
+      formatDueLabel(
+        item({ id: "e", due_date: "2025-01-02", due_time: "18:00:00" }),
+        now,
+      ),
+    ).toBe("2025-01-02 18:00");
   });
+});
+
+describe("截止草稿与时长校验", () => {
+  it("日期为空时 normalizeDueDraft 清空残留时间，patch 同时清空日期与时间", () => {
+    expect(normalizeDueDraft("", "09:00")).toEqual({ date: "", time: "" });
+    expect(normalizeDueDraft("2026-12-25", "09:00")).toEqual({
+      date: "2026-12-25",
+      time: "09:00",
+    });
+    const draft: TodoDetailDraft = {
+      title: "x",
+      parent_id: "",
+      notes: "",
+      due_date: "",
+      due_time: "09:00:00",
+      repeat_rule: "",
+      duration_minutes: "",
+      lead: "",
+      lead_unit: "second",
+      priority: 0,
+      tags: "",
+      manual_complete: false,
+    };
+    const patch = buildTodoPatch(
+      item({
+        id: "x",
+        due_date: "2026-12-25",
+        due_time: "09:00:00",
+      }),
+      draft,
+    );
+    expect(patch.due_date).toBeNull();
+    expect(patch.due_time).toBeNull();
+  });
+
+  it("validateTodoDuration 接受空值/0/90/1440，拒绝小数与越界", () => {
+    for (const raw of ["", "  ", "0", "90", "1440"])
+      expect(validateTodoDuration(raw)).toBeNull();
+    for (const raw of ["1.5", "0.5", "-1", "1441", "abc", "1e2.5"])
+      expect(validateTodoDuration(raw)).not.toBeNull();
+  });
+
+  it("演示 updateTodo 拒绝小数/越界时长并接受整数与 null", async () => {
+    vi.stubGlobal("location", new URL("http://127.0.0.1:1420/?demo=1"));
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {},
+      },
+    });
+    vi.resetModules();
+    const service = await import("./service");
+    const target = (await service.listTodos())[0];
+    await expect(
+      service.updateTodo(target.id, { duration_minutes: 1.5 }),
+    ).rejects.toThrow("时长需为整数分钟");
+    await expect(
+      service.updateTodo(target.id, { duration_minutes: 1441 }),
+    ).rejects.toThrow("时长需在 0 到 1440 分钟之间");
+    const updated = await service.updateTodo(target.id, {
+      duration_minutes: 90,
+    });
+    expect(updated.duration_minutes).toBe(90);
+    const cleared = await service.updateTodo(target.id, {
+      duration_minutes: null,
+    });
+    expect(cleared.duration_minutes).toBeNull();
+  }, 30000);
 });
 
 describe("重复规则资格校验", () => {
@@ -374,6 +463,24 @@ describe("父子结构与统计", () => {
       now,
     );
     expect(stats.progressToday).toBe(1);
+  });
+
+  it("进展统计按本地日历日判断，UTC Z 与带偏移时间戳都兼容", () => {
+    const now = new Date("2025-12-31T16:30:00Z");
+    const stats = todoStats(
+      [
+        item({
+          id: "x",
+          progress: [
+            { at: "2025-12-31T16:30:00Z", text: "utc" },
+            { at: "2026-01-01T00:30:00+08:00", text: "offset" },
+            { at: "2025-12-30T16:30:00Z", text: "yesterday" },
+          ],
+        }),
+      ],
+      now,
+    );
+    expect(stats.progressToday).toBe(2);
   });
 
   it("未完成与已完成分组保留原顺序", () => {

@@ -129,7 +129,7 @@ export function MeetingEditor({
   editor: MeetingEditorState;
   todos: TodoItem[];
   onClose: () => void;
-  onChanged: () => Promise<void>;
+  onChanged: (scope?: "todos" | "meetings") => Promise<void>;
   /** Jump to a linked todo's detail panel (closes this editor first). */
   onOpenTodo: (todo: TodoItem) => void;
 }) {
@@ -545,7 +545,7 @@ export function MeetingEditor({
       } else {
         await service.createMeeting(result.input);
       }
-      await onChanged();
+      await onChanged("meetings");
       onClose();
     } catch (caught) {
       setError(String(caught));
@@ -560,7 +560,7 @@ export function MeetingEditor({
     setError("");
     try {
       await service.deleteMeeting(editing.id);
-      await onChanged();
+      await onChanged("meetings");
       onClose();
     } catch (caught) {
       setError(String(caught));
@@ -1429,7 +1429,7 @@ export default function TodoMeetings({
 }: {
   meetings: MeetingItem[];
   todos: TodoItem[];
-  onChanged: () => Promise<void>;
+  onChanged: (scope?: "todos" | "meetings") => Promise<void>;
   /** Open a linked todo's detail panel (closes the meeting editor first). */
   onOpenTodo: (todo: TodoItem) => void;
   /** One-shot meeting occurrence requested by a jump from the todo detail. */
@@ -1445,9 +1445,9 @@ export default function TodoMeetings({
 
   // Completed and archived todos are not part of the active list. Resolve only
   // the ids linked from meetings so existing links (and day-card counts) stay
-  // valid without loading the whole completed view or archive. Re-resolve
-  // whenever the active list or links change so deleted/edited rows are
-  // reflected.
+  // valid without loading the whole completed view or archive. Refetch when
+  // the sorted set of missing linked ids changes, not on unrelated todo
+  // refreshes.
   const [resolvedTodos, setResolvedTodos] = useState<TodoItem[]>([]);
   const linkedTodoIds = useMemo(() => {
     const ids = new Set<string>();
@@ -1456,13 +1456,19 @@ export default function TodoMeetings({
         for (const id of data.todo_ids ?? []) ids.add(id);
     return ids;
   }, [meetings]);
-  useEffect(() => {
+  const missingTodoIds = useMemo(() => {
     const activeIds = new Set(todos.map((todo) => todo.id));
-    const missing = [...linkedTodoIds].filter((id) => !activeIds.has(id));
-    if (missing.length === 0) {
+    return [...linkedTodoIds].filter((id) => !activeIds.has(id)).sort();
+  }, [linkedTodoIds, todos]);
+  // Depend on the sorted missing id string rather than every new `todos`
+  // reference: an unrelated todo refresh must not refetch the same rows.
+  const missingTodoKey = missingTodoIds.join("\u0000");
+  useEffect(() => {
+    if (missingTodoKey === "") {
       setResolvedTodos((prev) => (prev.length === 0 ? prev : []));
       return;
     }
+    const missing = missingTodoKey.split("\u0000");
     let cancelled = false;
     void service
       .getTodoSubtrees(missing)
@@ -1476,7 +1482,7 @@ export default function TodoMeetings({
     return () => {
       cancelled = true;
     };
-  }, [linkedTodoIds, todos]);
+  }, [missingTodoKey]);
   const mergedTodos = useMemo(() => {
     const activeIds = new Set(todos.map((todo) => todo.id));
     return [

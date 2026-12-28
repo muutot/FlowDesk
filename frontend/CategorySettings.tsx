@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, GitMerge, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { DropdownSelect, Note } from "./components";
 import { AppIcon } from "./AppIcon";
+import { nextCategoryId } from "./categoryId";
 import { appName } from "./lib";
 import type { CategoryDef } from "./service";
 import * as service from "./service";
@@ -74,6 +75,9 @@ export default function CategorySettings({
         service.listUnclassifiedApps(),
       ]);
       setCategories(cats);
+      setChipFilter((cur) =>
+        cur && !cats.some((c) => c.id === cur) ? null : cur,
+      );
       setUnclassified(un);
     } catch (e) {
       setError(String(e));
@@ -129,7 +133,7 @@ export default function CategorySettings({
     let hash = 0;
     for (const ch of trimmed) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
     const base = slug || `cat-${hash.toString(36)}`;
-    const id = catById.has(base) ? `${base}-2` : base;
+    const id = nextCategoryId(base, catById.keys());
     setCreating(true);
     void apply(async () => {
       await service.createCategory({ id, name: trimmed, color });
@@ -269,10 +273,18 @@ export default function CategorySettings({
                 }
                 key={cat.id}
                 role="listitem"
+                tabIndex={0}
+                aria-pressed={chipFilter === cat.id}
                 data-tip={`只看归类到 ${cat.name} 的应用`}
                 onClick={() =>
                   setChipFilter((cur) => (cur === cat.id ? null : cat.id))
                 }
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key !== "Enter" && e.key !== " ") return;
+                  e.preventDefault();
+                  setChipFilter((cur) => (cur === cat.id ? null : cat.id));
+                }}
               >
                 <span className="cat-swatch" style={{ background: cat.color }} />
                 {editingId === cat.id ? (
@@ -318,7 +330,10 @@ export default function CategorySettings({
                       onClick={(e) => {
                         e.stopPropagation();
                         if (!editable) return;
-                        void apply(() => service.deleteCategory(cat.id));
+                        void apply(async () => {
+                          await service.deleteCategory(cat.id);
+                          setChipFilter((cur) => (cur === cat.id ? null : cur));
+                        });
                       }}
                     >
                       <Trash2 size={12} />

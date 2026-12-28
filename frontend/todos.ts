@@ -191,6 +191,24 @@ export function validateDueTime(time: string): string | null {
   return null;
 }
 
+/** A time without a date cannot be stored: clear it whenever the date is empty. */
+export function normalizeDueDraft(
+  date: string,
+  time: string,
+): { date: string; time: string } {
+  return { date, time: date ? time : "" };
+}
+
+/** Duration is a whole number of minutes, 0..1440; empty means unset. */
+export function validateTodoDuration(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const value = Number(trimmed);
+  if (!Number.isInteger(value)) return "时长需为整数分钟";
+  if (value < 0 || value > 1440) return "时长需在 0 到 1440 分钟之间";
+  return null;
+}
+
 /** Only top-level tasks with a due date can open a recurring series. */
 export function validateTodoRepeat(
   repeatRule: string | null | undefined,
@@ -1147,8 +1165,11 @@ export function todoStats(
   let dueToday = 0;
   let progressToday = 0;
   for (const item of items) {
-    for (const entry of item.progress)
-      if (entry.at.slice(0, 10) === today) progressToday++;
+    for (const entry of item.progress) {
+      const at = new Date(entry.at);
+      if (!Number.isNaN(at.getTime()) && todayKey(at) === today)
+        progressToday++;
+    }
     if (item.done) {
       const at = item.done_at ? new Date(item.done_at) : null;
       if (at && !Number.isNaN(at.getTime()) && todayKey(at) === today)
@@ -1193,18 +1214,18 @@ export function formatDueLabel(item: TodoItem, now: Date = new Date()): string {
   if (!item.due_date) return "";
   const [, m, d] = item.due_date.split("-");
   const short = `${m}-${d}`;
-  const withTime = item.due_time ? `${short} ${item.due_time}` : short;
+  const time = item.due_time ? item.due_time.slice(0, 5) : "";
+  const withTime = time ? `${short} ${time}` : short;
   const yearPrefix =
     item.due_date.slice(0, 4) === String(now.getFullYear())
       ? ""
       : `${item.due_date.slice(0, 4)}-`;
   const today = todayKey(now);
-  if (item.due_date === today)
-    return item.due_time ? `今天 ${item.due_time}` : "今天";
+  if (item.due_date === today) return time ? `今天 ${time}` : "今天";
   const tomorrow = new Date(now);
   tomorrow.setDate(tomorrow.getDate() + 1);
   if (item.due_date === todayKey(tomorrow))
-    return `明天 ${item.due_time ?? ""}`.trim();
+    return time ? `明天 ${time}` : "明天";
   return `${yearPrefix}${withTime}`;
 }
 

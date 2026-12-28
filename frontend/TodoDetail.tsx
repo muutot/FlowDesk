@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent } from "react";
+import type {
+  PointerEvent as ReactPointerEvent,
+  RefObject,
+} from "react";
 import { createPortal } from "react-dom";
 import {
   CalendarCheck,
@@ -13,16 +16,32 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { DateField } from "./DateField";
 import { DateTimeFields } from "./DateTimeFields";
-import { resolveDetailEscape } from "./escapeLayer";
+import {
+  resolveDetailEscape,
+  resolveDetailKeyAction,
+} from "./escapeLayer";
+import { useModalFocus } from "./modalFocus";
+import {
+  commitDragSession,
+  moveDragSession,
+  startDragSession,
+  type DragSession,
+} from "./reorderGesture";
 import { DropdownSelect } from "./components";
 import { PriorityPicker } from "./PriorityPicker";
 import TodoParentPicker from "./TodoParentPicker";
 import * as service from "./service";
-import type { MeetingItem, TodoChildStat, TodoItem, TodoPatch } from "./types";
+import type {
+  MeetingItem,
+  TodoChildStat,
+  TodoItem,
+  TodoPatch,
+  TodoProgress,
+} from "./types";
 import {
   MEETING_TODO_LINKS_MAX,
+  cleanMeetingTodoLinks,
   isMeetingOccurrenceDate,
   linkedMeetingsForTodo,
   meetingKind,
@@ -30,22 +49,26 @@ import {
   meetingOccurrenceData,
   meetingOccurrenceLabel,
   meetingOccurrenceOptions,
+  meetingTodoLinkState,
   meetingTimeRange,
   setMeetingTodoLink,
   type LinkedMeeting,
 } from "./meetings";
 import {
   TODO_DEPTH_ERROR,
+  TODO_MAX_CHILDREN,
   TODO_MAX_DEPTH,
   TODO_NOTES_MAX,
   TODO_PROGRESS_MAX,
   TODO_TAGS_MAX,
   TODO_TITLE_MAX,
+  TODO_TOO_MANY_CHILDREN_ERROR,
   compareTodoBySavedOrder,
   findTodoNode,
   formatTodoTime,
   leadDraftFor,
   leadToSeconds,
+  normalizeDueDraft,
   reparentTodoError,
   todoParentTopBlockedReason,
   todoParentTree,
@@ -55,11 +78,11 @@ import {
   type TodoParentCounts,
   todayKeyOf,
   todoSubtree,
-  reorderByTargetIndex,
   buildTodoPatch,
   validateDueDate,
   validateDueTime,
   validateTags,
+  validateTodoDuration,
   validateTodoNotes,
   validateTodoProgress,
   validateTodoRepeat,
@@ -73,6 +96,33 @@ const meetingSelectionKey = (meetingId: string, date: string) =>
 /** Finished rows cannot take new sub-items: a fresh active child under a
  *  completed/archived parent would be promoted to a top-level row in the list. */
 const TODO_FINISHED_SUB_ERROR = "已完成或已归档的待办不能添加子项";
+
+/** Identity of the progress entry being edited; resolving it against the
+ *  current list keeps the editor attached when earlier entries are deleted. */
+export type ProgressEditTarget = Pick<TodoProgress, "at" | "text">;
+
+export function resolveProgressEditIndex(
+  progress: readonly TodoProgress[],
+  target: ProgressEditTarget | null,
+): number | null {
+  if (!target) return null;
+  const index = progress.findIndex(
+    (entry) => entry.at === target.at && entry.text === target.text,
+  );
+  return index >= 0 ? index : null;
+}
+
+/** Mounts the shared modal focus contract for the meeting picker portal. */
+function MeetingPickerFocus({
+  panelRef,
+  initialFocusRef,
+}: {
+  panelRef: RefObject<HTMLElement | null>;
+  initialFocusRef: RefObject<HTMLElement | null>;
+}) {
+  useModalFocus(panelRef, initialFocusRef);
+  return null;
+}
 
 /**
  * Full editor for one todo. Every field is edited in a local draft and written
@@ -90,6 +140,8 @@ export default function TodoDetail({
   parentCounts = null,
   onClose,
   onChanged,
+  onBusyChange,
+  onError,
   onOpenMeeting,
   onOpenParent,
   onDelete,
@@ -131,7 +183,11 @@ export default function TodoDetail({
   canNavigateNext: boolean;
   /** Where to land when opened from a row shortcut (e.g. "N 条进展"). */
   initialTab?: "detail" | "subs" | "progress" | "meetings";
-  onChanged: () => Promise<void>;
+  onChanged: (scope?: "todos" | "meetings") => Promise<void>;
+  /** Reports write-in-flight state so the page can block closing the overlay. */
+  onBusyChange?: (busy: boolean) => void;
+  /** Surfaces write failures even if the panel unmounts before the error lands. */
+  onError?: (message: string) => void;
   /** Called after a successful save that changed the parent. */
   onReparented?: (parentId: string | null) => void;
 }) {
@@ -162,13 +218,18 @@ export default function TodoDetail({
   // Splitting it into tabs keeps the editable fields reachable without scrolling
   // past two lists, which is the shape the rest of the app uses for dense pages.
   const [tab, setTab] = useState<"detail" | "subs" | "progress" | "meetings">(initialTab);
-  const [dateResetKey, setDateResetKey] = useState(0);
   const [meetingQuery, setMeetingQuery] = useState("");
   const [meetingPickerOpen, setMeetingPickerOpen] = useState(false);
   const [meetingSelected, setMeetingSelected] = useState<string[]>([]);
   const [meetingPickerError, setMeetingPickerError] = useState("");
   const meetingPickerSearchRef = useRef<HTMLInputElement | null>(null);
-  const [editingProgressIndex, setEditingProgressIndex] = useState<number | null>(null);
+  const meetingPickerPanelRef = useRef<HTMLDivElement | null>(null);
+  const [editingProgress, setEditingProgress] =
+    useState<ProgressEditTarget | null>(null);
+  const editingProgressIndex = resolveProgressEditIndex(
+    item.progress,
+    editingProgress,
+  );
   const [progressEditDraft, setProgressEditDraft] = useState("");
   const [editingChildId, setEditingChildId] = useState<string | null>(null);
   const [childEditDraft, setChildEditDraft] = useState("");
@@ -179,15 +240,9 @@ export default function TodoDetail({
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   // Which sibling group (any parent id, at any level) the current drag moves.
   const [dragParentId, setDragParentId] = useState<string | null>(null);
-  const draggingId = useRef<string | null>(null);
-  const dragOrderRef = useRef<string[] | null>(null);
-  const dragPointerId = useRef<number | null>(null);
-  const dragParentIdRef = useRef<string | null>(null);
-  const dragStartY = useRef(0);
-  const dragActive = useRef(false);
+  const dragSessionRef = useRef<DragSession | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const subInputRef = useRef<HTMLInputElement | null>(null);
-  const notesRef = useRef<HTMLTextAreaElement>(null);
 
   // Subtree view of this item. `subtree` is the authoritative source when the
   // whole list is passed; `children` remains a fallback for callers that only
@@ -264,10 +319,12 @@ export default function TodoDetail({
   // this todo. One-off meetings contribute their single date.
   const linkableMeetings = useMemo(
     () =>
-      meetingOccurrenceOptions(meetings).filter(
-        (option) => !option.data.todo_ids.includes(item.id),
-      ),
-    [meetings, item.id],
+      tab === "meetings"
+        ? meetingOccurrenceOptions(meetings).filter(
+            (option) => !option.data.todo_ids.includes(item.id),
+          )
+        : [],
+    [tab, meetings, item.id],
   );
   const filteredMeetings = useMemo(() => {
     if (!meetingNeedle) return linkableMeetings;
@@ -281,6 +338,75 @@ export default function TodoDetail({
           .includes(meetingNeedle),
     );
   }, [linkableMeetings, meetingNeedle]);
+  // Linked meeting occurrences can outlive a deleted todo. Resolve every
+  // referenced id missing from the loaded list so the picker/linker counts only
+  // live links and can clean stale ones before enforcing the 50-link quota.
+  const knownItemIds = useMemo(() => {
+    const ids = new Set(items.map((entry) => entry.id));
+    ids.add(item.id);
+    return ids;
+  }, [items, item.id]);
+  const missingReferencedIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const meeting of meetings) {
+      for (const data of Object.values(meeting.occurrences ?? {})) {
+        for (const id of data.todo_ids ?? []) ids.add(id);
+      }
+    }
+    return Array.from(ids)
+      .filter((id) => !knownItemIds.has(id))
+      .sort();
+  }, [meetings, knownItemIds]);
+  const missingLinkKey = missingReferencedIds.join("\n");
+  const [resolvedLinks, setResolvedLinks] = useState<{
+    key: string;
+    resolved: boolean;
+    known: ReadonlySet<string>;
+    stale: string[];
+  } | null>(null);
+  const resolveMeetingsTab = tab === "meetings" || meetingPickerOpen;
+  useEffect(() => {
+    if (!resolveMeetingsTab || !missingLinkKey) return;
+    let cancelled = false;
+    const missing = missingLinkKey.split("\n");
+    void service.getTodoSubtrees(missing).then(
+      (rows) => {
+        if (cancelled) return;
+        const found = new Set(rows.map((row) => row.id));
+        const known = new Set(knownItemIds);
+        for (const row of rows) known.add(row.id);
+        setResolvedLinks({
+          key: missingLinkKey,
+          resolved: true,
+          known,
+          stale: missing.filter((id) => !found.has(id)),
+        });
+      },
+      () => {
+        if (cancelled) return;
+        setResolvedLinks({
+          key: missingLinkKey,
+          resolved: false,
+          known: knownItemIds,
+          stale: [],
+        });
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [resolveMeetingsTab, missingLinkKey]);
+  const linkResolution = !missingLinkKey
+    ? { key: "", resolved: true, known: knownItemIds, stale: [] as string[] }
+    : resolvedLinks && resolvedLinks.key === missingLinkKey
+      ? resolvedLinks
+      : null;
+  const knownLinkIds = linkResolution?.resolved
+    ? linkResolution.known
+    : undefined;
+  const linkResolutionPending = !!missingLinkKey && !linkResolution;
+  const todoLinkState = (todoIds: readonly string[]) =>
+    knownLinkIds ? meetingTodoLinkState(todoIds, knownLinkIds) : null;
   const subTargetNode =
     subTargetId && subTargetId !== item.id
       ? findTodoNode(subtree ? [subtree] : [], subTargetId)
@@ -294,6 +420,11 @@ export default function TodoDetail({
     ? subTargetNode.item.done || subTargetNode.item.archived
     : item.done || item.archived;
   const subParentCanAdd = subParentDepth < TODO_MAX_DEPTH && !subParentFinished;
+  const subTargetDirectCount = subTargetNode
+    ? subTargetNode.children.length
+    : stats.total;
+  const subTargetFull = subTargetDirectCount >= TODO_MAX_CHILDREN;
+  const subTargetAcceptsChildren = subParentCanAdd && !subTargetFull;
   const subTargetTitle = subTargetNode?.item.title ?? null;
   const orderedNodes = (nodes: TodoNode[], parentId: string): TodoNode[] => {
     if (dragParentId !== parentId || !dragOrder) return nodes;
@@ -303,12 +434,20 @@ export default function TodoDetail({
     );
   };
 
+  // A patch carries only what actually changed: sending every field would also
+  // rewrite down_at / created_at semantics on the Rust side for no reason.
+  const patch = useMemo<TodoPatch>(
+    () => buildTodoPatch(item, draft),
+    [draft, item],
+  );
+  const dirty = Object.keys(patch).length > 0;
+
   // Keyboard shortcuts while the detail panel is open: Esc closes, Up/Down
   // step through tasks. Escape is layered: inner popovers and inline editors
   // consume it before it reaches this window handler, and here the meeting
   // picker, active inline edits and text fields take precedence over closing
-  // the whole panel. The handler is bound to the window because the panel is
-  // not focused automatically on open.
+  // the whole panel. Native dialogs and open popup layers own the keyboard
+  // until they close.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
@@ -318,9 +457,16 @@ export default function TodoDetail({
           el.tagName === "TEXTAREA" ||
           el.tagName === "SELECT" ||
           el.isContentEditable);
+      const targetInDialog =
+        !!el?.closest("dialog") || !!document.querySelector("dialog[open]");
+      const popupOpen = !!document.querySelector(
+        "[data-popup-layer], .app-sort-menu.portal, [role='listbox']",
+      );
       if (e.key === "Escape") {
         const action = resolveDetailEscape({
           defaultPrevented: e.defaultPrevented,
+          targetInDialog,
+          popupOpen,
           meetingPickerOpen,
           editingChildId,
           editingProgressIndex,
@@ -342,20 +488,32 @@ export default function TodoDetail({
           return;
         }
         if (action === "cancel-progress-edit") {
-          setEditingProgressIndex(null);
+          setEditingProgress(null);
           return;
         }
+        if (busy) return;
         onClose();
         return;
       }
-      if (meetingPickerOpen) return;
-      if (typing) return;
-      if (e.key === "ArrowUp" && canNavigatePrev) {
-        e.preventDefault();
-        onNavigate(-1);
-      } else if (e.key === "ArrowDown" && canNavigateNext) {
-        e.preventDefault();
-        onNavigate(1);
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        if (e.defaultPrevented) return;
+        const action = resolveDetailKeyAction({
+          key: e.key,
+          targetInDialog,
+          popupOpen,
+          meetingPickerOpen,
+          typing,
+          dirty,
+          busy,
+        });
+        if (action === "ignore") return;
+        if (action === "navigate-prev" && canNavigatePrev) {
+          e.preventDefault();
+          onNavigate(-1);
+        } else if (action === "navigate-next" && canNavigateNext) {
+          e.preventDefault();
+          onNavigate(1);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
@@ -368,24 +526,10 @@ export default function TodoDetail({
     meetingPickerOpen,
     editingChildId,
     editingProgressIndex,
+    dirty,
     busy,
   ]);
 
-  useEffect(() => {
-    if (!meetingPickerOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
-    meetingPickerSearchRef.current?.focus();
-    return () => {
-      if (previous?.isConnected) previous.focus();
-    };
-  }, [meetingPickerOpen]);
-
-  // A patch carries only what actually changed: sending every field would also
-  // rewrite down_at / created_at semantics on the Rust side for no reason.
-  const patch = useMemo<TodoPatch>(
-    () => buildTodoPatch(item, draft),
-    [draft, item],
-  );
   const parentEditable = !item.done && !item.archived;
   const parentTree = useMemo(
     () =>
@@ -409,40 +553,56 @@ export default function TodoDetail({
       "未知父项")
     : "无（顶层）";
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const run = async (
+    fn: () => Promise<unknown>,
+    scope?: "todos" | "meetings",
+  ): Promise<boolean> => {
     setBusy(true);
+    onBusyChange?.(true);
     setError("");
     try {
       await fn();
-      await onChanged();
+      try {
+        await onChanged(scope);
+      } catch (changedError) {
+        setError(String(changedError));
+        onError?.(String(changedError));
+      }
+      return true;
     } catch (e) {
       setError(String(e));
+      onError?.(String(e));
+      return false;
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   };
 
   const toggleMeetingLink = (target: LinkedMeeting, linked: boolean) => {
-    if (busy) return;
+    if (busy || linkResolutionPending) return;
     const data = meetingOccurrenceData(target.meeting, target.occurrenceDate);
-    if (
-      linked &&
-      !data.todo_ids.includes(item.id) &&
-      data.todo_ids.length >= MEETING_TODO_LINKS_MAX
-    ) {
+    const state = todoLinkState(data.todo_ids);
+    const atLimit = state
+      ? state.atLimit
+      : data.todo_ids.length >= MEETING_TODO_LINKS_MAX;
+    if (linked && !data.todo_ids.includes(item.id) && atLimit) {
       setError(`单次会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
       return;
     }
-    void run(() =>
-      service.updateMeeting(
-        target.meeting.id,
-        setMeetingTodoLink(
-          target.meeting,
-          target.occurrenceDate,
-          item.id,
-          linked,
+    void run(
+      () =>
+        service.updateMeeting(
+          target.meeting.id,
+          setMeetingTodoLink(
+            target.meeting,
+            target.occurrenceDate,
+            item.id,
+            linked,
+            knownLinkIds,
+          ),
         ),
-      ),
+      "meetings",
     );
   };
 
@@ -462,6 +622,21 @@ export default function TodoDetail({
     setMeetingPickerError("");
   };
 
+  const cleanStaleMeetingLinks = (
+    meeting: MeetingItem,
+    occurrenceDate: string,
+  ) => {
+    if (busy || !knownLinkIds) return;
+    void run(
+      () =>
+        service.updateMeeting(
+          meeting.id,
+          cleanMeetingTodoLinks(meeting, occurrenceDate, knownLinkIds),
+        ),
+      "meetings",
+    );
+  };
+
   const toggleMeetingSelection = (key: string, selected: boolean) => {
     setMeetingSelected((previous) =>
       selected
@@ -471,7 +646,7 @@ export default function TodoDetail({
   };
 
   const confirmMeetingLinks = async () => {
-    if (busy || meetingSelected.length === 0) return;
+    if (busy || linkResolutionPending || meetingSelected.length === 0) return;
     const targets = linkableMeetings.filter((option) =>
       meetingSelected.includes(
         meetingSelectionKey(option.meeting.id, option.date),
@@ -484,22 +659,33 @@ export default function TodoDetail({
       return;
     }
     setBusy(true);
+    onBusyChange?.(true);
     setError("");
     setMeetingPickerError("");
     const savedKeys: string[] = [];
     try {
       for (const option of targets) {
         const data = meetingOccurrenceData(option.meeting, option.date);
-        if (data.todo_ids.length >= MEETING_TODO_LINKS_MAX) {
+        const state = todoLinkState(data.todo_ids);
+        const atLimit = state
+          ? state.atLimit
+          : data.todo_ids.length >= MEETING_TODO_LINKS_MAX;
+        if (atLimit) {
           throw new Error(`单次会议最多关联 ${MEETING_TODO_LINKS_MAX} 条待办`);
         }
         await service.updateMeeting(
           option.meeting.id,
-          setMeetingTodoLink(option.meeting, option.date, item.id, true),
+          setMeetingTodoLink(
+            option.meeting,
+            option.date,
+            item.id,
+            true,
+            knownLinkIds,
+          ),
         );
         savedKeys.push(meetingSelectionKey(option.meeting.id, option.date));
       }
-      await onChanged();
+      await onChanged("meetings");
       setMeetingPickerOpen(false);
       setMeetingQuery("");
       setMeetingSelected([]);
@@ -509,14 +695,16 @@ export default function TodoDetail({
           previous.filter((key) => !savedKeys.includes(key)),
         );
         try {
-          await onChanged();
+          await onChanged("meetings");
         } catch {
           // Keep the original link error visible.
         }
       }
       setMeetingPickerError(String(caught));
+      onError?.(String(caught));
     } finally {
       setBusy(false);
+      onBusyChange?.(false);
     }
   };
 
@@ -552,9 +740,8 @@ export default function TodoDetail({
       nextParentId !== null,
     );
     if (repeatError) return repeatError;
-    if (draft.duration_minutes && (!Number.isFinite(Number(draft.duration_minutes)) || Number(draft.duration_minutes) < 0 || Number(draft.duration_minutes) > 1440)) {
-      return "时长需在 0 到 1440 分钟之间";
-    }
+    const durationError = validateTodoDuration(draft.duration_minutes);
+    if (durationError) return durationError;
     if (draft.lead && (!Number.isFinite(Number(draft.lead)) || Number(draft.lead) < 0 || (leadToSeconds(draft.lead, draft.lead_unit) ?? 0) > 86400)) {
       return "提前提醒不能超过 1 天";
     }
@@ -590,8 +777,9 @@ export default function TodoDetail({
       return;
     }
     const text = progressDraft.trim();
-    setProgressDraft("");
-    void run(() => service.addTodoProgress(item.id, text));
+    void run(() => service.addTodoProgress(item.id, text)).then((ok) => {
+      if (ok) setProgressDraft("");
+    });
   };
 
   const addSub = () => {
@@ -603,16 +791,27 @@ export default function TodoDetail({
       setError(TODO_DEPTH_ERROR);
       return;
     }
+    if (subTargetFull) {
+      setError(TODO_TOO_MANY_CHILDREN_ERROR);
+      return;
+    }
     const bad = validateTodoTitle(subDraft);
     if (bad) {
       setError(bad);
       return;
     }
     const title = subDraft.trim();
-    setSubDraft("");
     void run(() =>
       service.createTodo({ title, parent_id: effectiveSubTargetId }),
-    );
+    ).then((ok) => {
+      if (ok) setSubDraft("");
+    });
+  };
+
+  const startProgressEdit = (entry: TodoProgress) => {
+    setEditingProgress({ at: entry.at, text: entry.text });
+    setProgressEditDraft(entry.text);
+    setError("");
   };
 
   const saveProgressEdit = (index: number) => {
@@ -622,9 +821,34 @@ export default function TodoDetail({
       return;
     }
     const text = progressEditDraft.trim();
-    setEditingProgressIndex(null);
-    if (text === item.progress[index].text) return;
-    void run(() => service.updateTodoProgress(item.id, index, text));
+    const current = item.progress[index];
+    if (!current) {
+      setEditingProgress(null);
+      return;
+    }
+    if (text === current.text) {
+      setEditingProgress(null);
+      setProgressEditDraft("");
+      return;
+    }
+    void run(() => service.updateTodoProgress(item.id, index, text)).then(
+      (ok) => {
+        if (ok) {
+          setEditingProgress(null);
+          setProgressEditDraft("");
+        }
+      },
+    );
+  };
+
+  const deleteProgress = (index: number) => {
+    const editingDeleted = editingProgressIndex === index;
+    void run(() => service.deleteTodoProgress(item.id, index)).then((ok) => {
+      if (ok && editingDeleted) {
+        setEditingProgress(null);
+        setProgressEditDraft("");
+      }
+    });
   };
 
   const saveChildEdit = (child: TodoItem) => {
@@ -634,28 +858,24 @@ export default function TodoDetail({
       return;
     }
     const title = childEditDraft.trim();
-    setEditingChildId(null);
-    if (title === child.title) return;
-    void run(() => service.updateTodo(child.id, { title }));
+    if (title === child.title) {
+      setEditingChildId(null);
+      return;
+    }
+    void run(() => service.updateTodo(child.id, { title })).then((ok) => {
+      if (ok) setEditingChildId(null);
+    });
   };
 
-  const savedChildOrderRef = useRef<string[]>([]);
-
   const finishDrag = (cancelled = false) => {
-    const dragged = draggingId.current;
-    const next = dragOrderRef.current;
-    const list = listRef.current;
-    const pointerId = dragPointerId.current;
-    const parentId = dragParentIdRef.current;
-    if (dragged === null && pointerId === null) return;
-    draggingId.current = null;
-    dragOrderRef.current = null;
-    dragPointerId.current = null;
-    dragParentIdRef.current = null;
-    dragActive.current = false;
+    const session = dragSessionRef.current;
+    if (!session) return;
+    dragSessionRef.current = null;
     setDropTargetId(null);
     setDragOrder(null);
     setDragParentId(null);
+    const list = listRef.current;
+    const pointerId = session.pointerId;
     if (list && pointerId !== null) {
       try {
         if (list.hasPointerCapture(pointerId))
@@ -664,25 +884,16 @@ export default function TodoDetail({
         // Capture may already be released by the browser.
       }
     }
-    if (
-      cancelled ||
-      !dragged ||
-      !next ||
-      !parentId ||
-      next.length !== savedChildOrderRef.current.length
-    )
-      return;
-    const before = savedChildOrderRef.current;
-    if (next.every((id, index) => id === before[index])) return;
+    const parentId = session.parentId;
+    if (!parentId) return;
+    const commit = commitDragSession(session, {
+      cancelled,
+      currentIds: childrenByParent.get(parentId) ?? [],
+      requireSameLength: true,
+    });
+    if (commit.kind !== "commit") return;
+    const next = commit.order;
     void run(() => service.reorderTodoChildren(parentId, next));
-  };
-
-  const dragRowIndexAt = (clientY: number, rows: HTMLElement[]): number => {
-    for (let index = 0; index < rows.length; index++) {
-      const rect = rows[index].getBoundingClientRect();
-      if (clientY >= rect.top && clientY <= rect.bottom) return index;
-    }
-    return -1;
   };
 
   const onDragHandlePointerDown = (
@@ -697,7 +908,7 @@ export default function TodoDetail({
       !parentId ||
       siblings.length < 2 ||
       !childrenComplete ||
-      draggingId.current
+      dragSessionRef.current
     )
       return;
     event.preventDefault();
@@ -705,56 +916,62 @@ export default function TodoDetail({
     const list = listRef.current;
     if (!list) return;
     list.setPointerCapture(event.pointerId);
-    dragPointerId.current = event.pointerId;
-    dragStartY.current = event.clientY;
-    dragActive.current = false;
-    draggingId.current = childId;
-    dragParentIdRef.current = parentId;
-    savedChildOrderRef.current = siblings;
+    dragSessionRef.current = startDragSession({
+      draggedId: childId,
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      order: siblings,
+      parentId,
+    });
     setDragParentId(parentId);
+    setDropTargetId(null);
+    setDragOrder(null);
   };
 
   // Window listeners see the whole gesture even if the preview reorders rows
   // or the WebView retargets pointer events.
   useEffect(() => {
     const onMove = (event: PointerEvent) => {
-      const dragged = draggingId.current;
+      const session = dragSessionRef.current;
       const list = listRef.current;
-      const parentId = dragParentIdRef.current;
-      if (
-        !dragged ||
-        !list ||
-        !parentId ||
-        dragPointerId.current !== event.pointerId
-      )
-        return;
-      if (!dragActive.current && Math.abs(event.clientY - dragStartY.current) < 4)
-        return;
-      dragActive.current = true;
+      if (!session || !list || session.pointerId !== event.pointerId) return;
+      const parentId = session.parentId;
+      if (!parentId) return;
       // Only rows in the dragged sibling group take part; rows of other
       // groups (ancestors, uncles, nested children) are ignored.
       const rows = Array.from(
         list.querySelectorAll<HTMLElement>("li.todo-row"),
       ).filter((row) => row.dataset.todoParent === parentId);
-      const targetIndex = dragRowIndexAt(event.clientY, rows);
-      if (targetIndex < 0) return;
-      const base = savedChildOrderRef.current;
-      const next = reorderByTargetIndex(base, dragged, targetIndex);
-      setDropTargetId(rows[targetIndex].dataset.todoId ?? null);
-      if (next.some((id, index) => id !== dragOrderRef.current?.[index])) {
-        dragOrderRef.current = next;
-        setDragOrder(next);
+      const outcome = moveDragSession(session, {
+        pointerId: event.pointerId,
+        clientY: event.clientY,
+        currentIds: childrenByParent.get(parentId) ?? [],
+        rows,
+      });
+      if (outcome.status === "ignore") return;
+      if (outcome.status === "abort") {
+        finishDrag(true);
+        return;
       }
+      if (outcome.status === "pending") {
+        dragSessionRef.current = outcome.session;
+        return;
+      }
+      dragSessionRef.current = outcome.session;
+      setDropTargetId(outcome.targetId);
+      if (outcome.orderChanged) setDragOrder(outcome.order);
     };
     const onUp = (event: PointerEvent) => {
-      if (dragPointerId.current !== event.pointerId) return;
+      const session = dragSessionRef.current;
+      if (!session || session.pointerId !== event.pointerId) return;
       event.preventDefault();
       finishDrag();
     };
     // In WebView2 a native gesture can emit pointercancel before pointerup;
     // treat it as a release, not an abort, so slight movement never drops a drag.
     const onCancel = (event: PointerEvent) => {
-      if (dragPointerId.current !== event.pointerId) return;
+      const session = dragSessionRef.current;
+      if (!session || session.pointerId !== event.pointerId) return;
       finishDrag();
     };
     const onBlur = () => finishDrag();
@@ -768,7 +985,7 @@ export default function TodoDetail({
       window.removeEventListener("pointercancel", onCancel);
       window.removeEventListener("blur", onBlur);
     };
-  }, [items, item.id]);
+  }, [items, item.id, childrenByParent]);
 
   // One row of the direct-children list. A child that has sub-items of its own
   // shows their count and opens into its own detail instead of expanding here.
@@ -957,8 +1174,11 @@ export default function TodoDetail({
             className="icon-button"
             aria-label="上一个待办"
             data-tip="上一个待办"
-            disabled={!canNavigatePrev}
-            onClick={() => onNavigate(-1)}
+            disabled={busy || !canNavigatePrev}
+            onClick={() => {
+              if (busy) return;
+              onNavigate(-1);
+            }}
           >
             <ChevronLeft size={14} />
           </button>
@@ -967,8 +1187,11 @@ export default function TodoDetail({
             className="icon-button"
             aria-label="下一个待办"
             data-tip="下一个待办"
-            disabled={!canNavigateNext}
-            onClick={() => onNavigate(1)}
+            disabled={busy || !canNavigateNext}
+            onClick={() => {
+              if (busy) return;
+              onNavigate(1);
+            }}
           >
             <ChevronRight size={14} />
           </button>
@@ -976,6 +1199,7 @@ export default function TodoDetail({
             type="button"
             className="icon-button"
             aria-label="关闭详情"
+            disabled={busy}
             onClick={onClose}
           >
             <X size={15} />
@@ -1084,7 +1308,14 @@ export default function TodoDetail({
                 date={draft.due_date}
                 time={draft.due_time}
                 disabledTime={!draft.due_date}
-                onChange={(date, time) => setDraft((d) => ({ ...d, due_date: date, due_time: time }))}
+                onChange={(date, time) => {
+                  const due = normalizeDueDraft(date, time);
+                  setDraft((d) => ({
+                    ...d,
+                    due_date: due.date,
+                    due_time: due.time,
+                  }));
+                }}
               />
               <span className="todo-due-actions">
                 <button
@@ -1183,7 +1414,6 @@ export default function TodoDetail({
         <label className="todo-field">
           <span>备注</span>
           <textarea
-            ref={notesRef}
             aria-label="备注"
             rows={3}
             maxLength={TODO_NOTES_MAX}
@@ -1313,20 +1543,24 @@ export default function TodoDetail({
               placeholder={
                 subParentFinished
                   ? TODO_FINISHED_SUB_ERROR
-                  : subParentCanAdd
-                    ? subTargetTitle
-                      ? `添加到「${subTargetTitle}」，回车添加`
-                      : "新增子项，回车添加"
-                    : `已达最大层级（${TODO_MAX_DEPTH} 层）`
+                  : subTargetFull
+                    ? TODO_TOO_MANY_CHILDREN_ERROR
+                    : subParentCanAdd
+                      ? subTargetTitle
+                        ? `添加到「${subTargetTitle}」，回车添加`
+                        : "新增子项，回车添加"
+                      : `已达最大层级（${TODO_MAX_DEPTH} 层）`
               }
-              disabled={!subParentCanAdd}
+              disabled={!subTargetAcceptsChildren}
               value={subDraft}
               onChange={(e) => setSubDraft(e.target.value)}
             />
             <button
               type="submit"
               className="secondary-button"
-              disabled={busy || !subDraft.trim() || !subParentCanAdd}
+              disabled={
+                busy || !subDraft.trim() || !subTargetAcceptsChildren
+              }
             >
               <Plus size={13} />
               {subTargetTitle ? "下级子项" : "子项"}
@@ -1370,7 +1604,7 @@ export default function TodoDetail({
                           } else if (e.key === "Escape") {
                             e.preventDefault();
                             e.stopPropagation();
-                            setEditingProgressIndex(null);
+                            setEditingProgress(null);
                           }
                         }}
                       />
@@ -1379,10 +1613,12 @@ export default function TodoDetail({
                         role="button"
                         tabIndex={0}
                         data-tip="点击修改进展"
-                        onClick={() => {
-                          setEditingProgressIndex(index);
-                          setProgressEditDraft(entry.text);
-                          setError("");
+                        onClick={() => startProgressEdit(entry)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            startProgressEdit(entry);
+                          }
                         }}
                       >
                         {entry.text}
@@ -1408,9 +1644,7 @@ export default function TodoDetail({
                       type="button"
                       aria-label="删除这条进展"
                       disabled={busy}
-                      onClick={() =>
-                        void run(() => service.deleteTodoProgress(item.id, index))
-                      }
+                      onClick={() => deleteProgress(index)}
                     >
                       <Trash2 size={12} />
                     </button>
@@ -1525,7 +1759,7 @@ export default function TodoDetail({
                     <button
                       type="button"
                       className="text-button meeting-unlink-button"
-                      disabled={busy}
+                      disabled={busy || linkResolutionPending}
                       aria-label={`取消关联会议：${label}`}
                       onClick={() =>
                         toggleMeetingLink({ meeting, occurrenceDate }, false)
@@ -1545,6 +1779,12 @@ export default function TodoDetail({
         </section>
       )}
 
+      {meetingPickerOpen && (
+        <MeetingPickerFocus
+          panelRef={meetingPickerPanelRef}
+          initialFocusRef={meetingPickerSearchRef}
+        />
+      )}
       {meetingPickerOpen &&
         createPortal(
           <div
@@ -1556,7 +1796,7 @@ export default function TodoDetail({
               if (event.target === event.currentTarget) closeMeetingPicker();
             }}
           >
-            <div className="meeting-link-dialog">
+            <div className="meeting-link-dialog" ref={meetingPickerPanelRef}>
               <div className="meeting-link-dialog-head">
                 <div>
                   <span className="eyebrow">LINK MEETINGS</span>
@@ -1612,6 +1852,9 @@ export default function TodoDetail({
                     {meetingSelected.length > 0
                       ? ` · 已选 ${meetingSelected.length} 个`
                       : ""}
+                    {linkResolutionPending
+                      ? " · 正在检查失效关联…"
+                      : ""}
                     {" · 勾选后点击「关联所选」保存"}
                   </div>
                   {filteredMeetings.length === 0 ? (
@@ -1627,8 +1870,11 @@ export default function TodoDetail({
                       {filteredMeetings.map((option) => {
                         const { meeting, date, data } = option;
                         const kind = meetingKind(meeting);
-                        const atLimit =
-                          data.todo_ids.length >= MEETING_TODO_LINKS_MAX;
+                        const linkState = todoLinkState(data.todo_ids);
+                        const atLimit = linkState
+                          ? linkState.atLimit
+                          : data.todo_ids.length >= MEETING_TODO_LINKS_MAX;
+                        const staleCount = linkState?.stale.length ?? 0;
                         const key = meetingSelectionKey(meeting.id, date);
                         const selected = meetingSelected.includes(key);
                         const label = meetingOccurrenceLabel(meeting, date);
@@ -1645,7 +1891,9 @@ export default function TodoDetail({
                             <input
                               type="checkbox"
                               checked={selected}
-                              disabled={busy || atLimit}
+                              disabled={
+                                busy || atLimit || linkResolutionPending
+                              }
                               aria-label={`${selected ? "取消选择会议" : "选择会议"}：${label}`}
                               onChange={(event) =>
                                 toggleMeetingSelection(
@@ -1680,6 +1928,23 @@ export default function TodoDetail({
                                   已达 {MEETING_TODO_LINKS_MAX} 条待办关联上限
                                 </span>
                               )}
+                              {staleCount > 0 && (
+                                <span className="meeting-link-row-note">
+                                  含 {staleCount} 条已删除待办，不计入上限
+                                  <button
+                                    type="button"
+                                    className="text-button meeting-link-clean"
+                                    disabled={busy}
+                                    onClick={(event) => {
+                                      event.preventDefault();
+                                      event.stopPropagation();
+                                      cleanStaleMeetingLinks(meeting, date);
+                                    }}
+                                  >
+                                    清理失效关联
+                                  </button>
+                                </span>
+                              )}
                             </span>
                           </label>
                         );
@@ -1701,7 +1966,11 @@ export default function TodoDetail({
                 <button
                   type="button"
                   className="primary-button"
-                  disabled={busy || meetingSelected.length === 0}
+                  disabled={
+                    busy ||
+                    linkResolutionPending ||
+                    meetingSelected.length === 0
+                  }
                   onClick={() => void confirmMeetingLinks()}
                 >
                   <Check size={14} aria-hidden="true" />

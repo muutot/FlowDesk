@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   type DateTimeDraft,
   type DateTimeSegment,
+  applyDateTimeDraft,
   dateTimeDraftFromValue,
   dateTimeValueFromDraft,
   editDateTimeSegment,
+  resolveDateTimeSync,
+  selectDateTimeColumn,
+  selectDateTimeDay,
   validDateTime,
 } from "./DateTimeFields";
 
@@ -159,5 +163,104 @@ describe("日期时间分段草稿状态机", () => {
     const feb = editDateTimeSegment(jan, "month", "02");
     expect(feb.draft).toMatchObject({ year: "2026", month: "02", day: "" });
     expect(feb.value).toEqual({ date: "", time: "" });
+  });
+});
+
+describe("日期时间弹层与外部同步纯函数", () => {
+  it("无日期时选择时分秒只更新草稿，不提交只有时间的值", () => {
+    const empty = dateTimeDraftFromValue("", "");
+    const hour = selectDateTimeColumn(empty, 0, 9);
+    expect(hour.value).toBeNull();
+    expect(hour.draft.hour).toBe("09");
+    const minute = selectDateTimeColumn(hour.draft, 1, 30);
+    expect(minute.value).toBeNull();
+    expect(minute.draft).toMatchObject({ hour: "09", minute: "30" });
+    expect(dateTimeValueFromDraft(minute.draft)).toEqual({
+      date: "",
+      time: "",
+    });
+  });
+
+  it("选择日期日提交完整日期并保留已输入时间", () => {
+    const draft = {
+      ...dateTimeDraftFromValue("", ""),
+      hour: "09",
+      minute: "30",
+      second: "15",
+    };
+    const picked = selectDateTimeDay(draft, 2026, 12, 25);
+    expect(picked.value).toEqual({
+      date: "2026-12-25",
+      time: "09:30:15",
+    });
+    expect(picked.draft).toMatchObject({
+      year: "2026",
+      month: "12",
+      day: "25",
+      hour: "09",
+      minute: "30",
+      second: "15",
+    });
+  });
+
+  it("时分秒列依次选择后提交完整时间，分钟制不含秒", () => {
+    const base = dateTimeDraftFromValue("2026-12-25", "");
+    const h = selectDateTimeColumn(base, 0, 8);
+    expect(h.value).toEqual({ date: "2026-12-25", time: "08:00:00" });
+    const m = selectDateTimeColumn(h.draft, 1, 5);
+    expect(m.value).toEqual({ date: "2026-12-25", time: "08:05:00" });
+    const s = selectDateTimeColumn(m.draft, 2, 42);
+    expect(s.value).toEqual({ date: "2026-12-25", time: "08:05:42" });
+    const minutes = selectDateTimeColumn(h.draft, 1, 5, false);
+    expect(minutes.value).toEqual({ date: "2026-12-25", time: "08:05" });
+  });
+
+  it("过滤越界的日期与时间列值，清空后提交空日期时间", () => {
+    const draft = dateTimeDraftFromValue("2026-12-25", "08:05:42");
+    expect(selectDateTimeColumn(draft, 3, 1)).toEqual({
+      draft,
+      value: null,
+    });
+    expect(selectDateTimeColumn(draft, 0, 24)).toEqual({
+      draft,
+      value: null,
+    });
+    expect(selectDateTimeColumn(draft, 1, -1)).toEqual({
+      draft,
+      value: null,
+    });
+    expect(selectDateTimeColumn(draft, 2, 1.5)).toEqual({
+      draft,
+      value: null,
+    });
+    expect(selectDateTimeDay(draft, 2026, 2, 30)).toEqual({
+      draft,
+      value: null,
+    });
+    expect(selectDateTimeDay(draft, 2026, 13, 1)).toEqual({
+      draft,
+      value: null,
+    });
+    const cleared = applyDateTimeDraft(
+      draft,
+      dateTimeDraftFromValue("", ""),
+    );
+    expect(cleared.value).toEqual({ date: "", time: "" });
+    expect(cleared.draft).toMatchObject({ year: "", month: "", day: "" });
+  });
+
+  it("外部值变化重置草稿，自身 onChange 回显与未变化保持草稿", () => {
+    const previous = { date: "2026-12-25", time: "09:30:00" };
+    expect(resolveDateTimeSync(previous, { ...previous }, null)).toBeNull();
+    expect(
+      resolveDateTimeSync(
+        previous,
+        { date: "2026-12-25", time: "10:00:00" },
+        { date: "2026-12-25", time: "10:00:00" },
+      ),
+    ).toBeNull();
+    expect(
+      resolveDateTimeSync(previous, { date: "2026-12-26", time: "" }, null),
+    ).toEqual(dateTimeDraftFromValue("2026-12-26", ""));
   });
 });

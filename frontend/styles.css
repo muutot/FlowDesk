@@ -4232,6 +4232,7 @@ textarea { font-size: inherit; }
 .fg-filter-clear:hover { background: rgb(var(--glass-rgb) / .26); }
 /* 分类 chip 可点击：筛选右侧已归类列表 */
 .cat-chip { cursor: pointer; }
+.cat-chip:focus-visible { outline: 2px solid var(--gold-text); outline-offset: 2px; }
 .cat-chip.selected {
   border-color: rgb(var(--glass-rgb) / .55);
   background: rgb(var(--glass-rgb) / var(--glass-fill-strong, .14));

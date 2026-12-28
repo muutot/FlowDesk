@@ -961,13 +961,20 @@ export default function App() {
     if (!service.desktop) return;
     let disposed = false;
     const offs: (() => void)[] = [];
-    const register = (promise: Promise<() => void>) => {
+    const register = (
+      promise: Promise<() => void>,
+      onRegistered?: () => void,
+    ) => {
       void promise.then((off) => {
         // A listen() promise can resolve after this effect has been cleaned
         // up (unmount or StrictMode's double invoke). Unsubscribe immediately
         // instead of leaking a listener that will never be removed.
-        if (disposed) off();
-        else offs.push(off);
+        if (disposed) {
+          off();
+          return;
+        }
+        offs.push(off);
+        onRegistered?.();
       });
     };
     register(
@@ -977,8 +984,24 @@ export default function App() {
     );
     register(
       listen<string>("save-error", (event) => {
-        if (!disposed) setToast("保存失败，未退出：" + event.payload);
+        if (disposed) return;
+        setToast("保存失败，未退出：" + event.payload);
+        // Clear the pending copy so the post-registration drain below does not
+        // show the same failure twice.
+        void invoke("take_pending_save_error").catch(() => {});
       }),
+      () => {
+        // Tray mode recreates the main window asynchronously, so save-error may
+        // have been emitted before this listener existed. Drain the stored
+        // error now that the listener is ready.
+        void invoke<string | null>("take_pending_save_error")
+          .then((pending) => {
+            if (!disposed && pending) {
+              setToast("保存失败，未退出：" + pending);
+            }
+          })
+          .catch(() => {});
+      },
     );
     return () => {
       disposed = true;
@@ -3048,7 +3071,7 @@ export default function App() {
       {modal === "import" && (
         <Dialog title="确认恢复备份" onClose={() => setModal(null)}>
           <Note>
-            导入将替换文件中所含日期的日统计、每日网络流量，以及相同分钟、相同应用的活动记录。文件以外的记录不会删除。请先导出一份当前的键鼠统计备份。
+            导入将替换文件中所含日期的日统计、每日网络流量、分钟活动明细与前台应用时长。文件以外的记录不会删除。请先导出一份当前的键鼠统计备份。
           </Note>
           <p>
             重复恢复同一备份不会叠加计数。旧格式备份没有分钟活动记录，不会凭空补齐活跃时长。

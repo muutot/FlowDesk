@@ -475,9 +475,10 @@ describe("待办与会议双向关联", () => {
     expect(detail).toContain("不在当前周期");
     expect(detail).toContain("setMeetingTodoLink(");
     expect(detail).toContain("target.occurrenceDate,");
-    expect(detail).toContain(
-      "setMeetingTodoLink(option.meeting, option.date, item.id, true)",
-    );
+    expect(detail).toContain("knownLinkIds,");
+    expect(detail).toContain("meetingTodoLinkState");
+    expect(detail).toContain("cleanMeetingTodoLinks");
+    expect(detail).toContain("service.getTodoSubtrees(missing)");
     expect(detail).toContain("service.updateMeeting(");
     expect(detail).toContain("MEETING_TODO_LINKS_MAX");
     expect(detail).not.toContain("还没有关联会议，勾选下方会议即可关联");
@@ -494,8 +495,10 @@ describe("待办与会议双向关联", () => {
     expect(meetings).toContain("export function setMeetingTodoLink(");
     expect(meetings).toContain("export function linkedMeetingsForTodo(");
     expect(meetings).toContain(
-      "todo_ids: setTodoLink(data.todo_ids, todoId, linked)",
+      "const nextIds = setTodoLink(baseIds, todoId, linked);",
     );
+    expect(meetings).toContain("todo_ids: nextIds,");
+    expect(meetings).toContain("meetingValidTodoIds(data.todo_ids, knownIds)");
     expect(service).toContain("todo_ids: [...(data.todo_ids ?? [])]");
     expect(service).toContain("function applyDemoOccurrence(");
     expect(service).toContain(": Array.from(");
@@ -564,11 +567,110 @@ describe("关联项双向跳转", () => {
     expect(component).toContain("setEditor(null);");
     expect(component).toContain("onOpenTodo={openTodoFromEditor}");
     expect(component).toContain("点击待办可打开详情");
-    expect(page).toContain("onOpenTodo={(todo) => openDetail(todo.id)}");
+    expect(page).toContain(
+      'onOpenTodo={(todo) => openDetail(todo.id, "detail", todo)}',
+    );
     expect(css).toContain(".meeting-linked-jump {");
     expect(css).toContain(".meeting-link-jump-icon {");
     expect(css).toContain(
       ".meeting-linked-item:has(.meeting-linked-jump:hover:not(:disabled)) {",
     );
+  });
+});
+
+describe("待办刷新与会议数据解耦", () => {
+  const detail = read("./TodoDetail.tsx");
+
+  it("待办刷新只拉活动清单与摘要，会议独立加载且首屏并行", () => {
+    const reloadStart = page.indexOf("const reload = useCallback(");
+    const reloadEnd = page.indexOf("const reloadMeetings = useCallback(");
+    expect(reloadStart).toBeGreaterThan(-1);
+    expect(reloadEnd).toBeGreaterThan(reloadStart);
+    const reloadBlock = page.slice(reloadStart, reloadEnd);
+    expect(reloadBlock).toContain("service.listTodos()");
+    expect(reloadBlock).toContain("service.getTodoSummary()");
+    expect(reloadBlock).not.toContain("service.listMeetings()");
+    const meetingsStart = reloadEnd;
+    const meetingsEnd = page.indexOf("useEffect(() => {", meetingsStart);
+    expect(meetingsEnd).toBeGreaterThan(meetingsStart);
+    const meetingsBlock = page.slice(meetingsStart, meetingsEnd);
+    expect(meetingsBlock).toContain("service.listMeetings()");
+    expect(page).toContain(
+      "void Promise.all([reload(false), reloadMeetings(false)]).then(",
+    );
+    expect(page).toContain(
+      'async (scope: "todos" | "meetings" = "todos") => {',
+    );
+    expect(page).toContain('if (scope === "meetings") {');
+    expect(page).toContain("await reloadMeetings();");
+  });
+
+  it("会议写操作通知会议域刷新，待办详情只在会议页签计算候选项", () => {
+    expect(component).toContain(
+      'onChanged: (scope?: "todos" | "meetings") => Promise<void>;',
+    );
+    expect(component.match(/await onChanged\("meetings"\)/g)).toHaveLength(2);
+    expect(detail).toContain(
+      'onChanged: (scope?: "todos" | "meetings") => Promise<void>;',
+    );
+    expect(detail).toContain('await onChanged(scope);');
+    const toggleStart = detail.indexOf(
+      "const toggleMeetingLink = (target: LinkedMeeting, linked: boolean) => {",
+    );
+    const toggleEnd = detail.indexOf("const openMeetingPicker", toggleStart);
+    expect(toggleStart).toBeGreaterThan(-1);
+    expect(toggleEnd).toBeGreaterThan(toggleStart);
+    expect(detail.slice(toggleStart, toggleEnd)).toContain('"meetings",');
+    const confirmStart = detail.indexOf(
+      "const confirmMeetingLinks = async () => {",
+    );
+    const confirmEnd = detail.indexOf("const validateDraft", confirmStart);
+    expect(confirmStart).toBeGreaterThan(-1);
+    expect(confirmEnd).toBeGreaterThan(confirmStart);
+    expect(
+      detail
+        .slice(confirmStart, confirmEnd)
+        .match(/await onChanged\("meetings"\)/g) ?? [],
+    ).toHaveLength(2);
+    const linkableStart = detail.indexOf(
+      "const linkableMeetings = useMemo(",
+    );
+    const linkableEnd = detail.indexOf("const filteredMeetings", linkableStart);
+    const linkableBlock = detail.slice(linkableStart, linkableEnd);
+    expect(linkableBlock).toContain('tab === "meetings"');
+    expect(linkableBlock).toContain("meetingOccurrenceOptions(meetings)");
+    expect(linkableBlock).toContain("[tab, meetings, item.id]");
+  });
+
+  it("会议页解析缺失待办时按排序后的缺失 id 串去重", () => {
+    const start = component.indexOf("const missingTodoIds = useMemo(");
+    const keyStart = component.indexOf(
+      "const missingTodoKey = missingTodoIds.join(",
+      start,
+    );
+    const end = component.indexOf("const mergedTodos", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(keyStart).toBeGreaterThan(start);
+    expect(end).toBeGreaterThan(keyStart);
+    const idsBlock = component.slice(start, keyStart);
+    expect(idsBlock).toContain(".sort()");
+    const effectBlock = component.slice(keyStart, end);
+    expect(effectBlock).toContain("const missingTodoKey = missingTodoIds.join(");
+    expect(effectBlock).toContain(".getTodoSubtrees(missing)");
+    expect(effectBlock).toContain("}, [missingTodoKey]);");
+    expect(effectBlock).not.toContain("[linkedTodoIds, todos]");
+  });
+
+  it("Rust 更新会议先借用旧项再一次性克隆列表替换", () => {
+    const start = meetingRs.indexOf(
+      "pub fn update(&self, id: &str, input: MeetingInput)",
+    );
+    const end = meetingRs.indexOf("pub fn delete", start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const update = meetingRs.slice(start, end);
+    expect(update).toContain("let old = &items[index];");
+    expect(update).not.toContain("let old = next[index].clone();");
+    expect(update.match(/items\.clone\(\)/g)).toHaveLength(1);
   });
 });

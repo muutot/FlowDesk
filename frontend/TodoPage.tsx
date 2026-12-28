@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -35,6 +36,7 @@ import {
 import * as service from "./service";
 import type { MeetingItem, TodoItem, TodoSummary } from "./types";
 import { Empty, Panel, DropdownSelect } from "./components";
+import { useModalFocus } from "./modalFocus";
 import TodoDetail from "./TodoDetail";
 import TodoWorkbench from "./TodoWorkbench";
 import TodoCalendar from "./TodoCalendar";
@@ -42,6 +44,14 @@ import TodoQuadrants from "./TodoQuadrants";
 import TodoMeetings from "./TodoMeetings";
 import TodoArchive from "./TodoArchive";
 import { mergeTodoDetailRows, todoDetailNeedsFamily } from "./todoDetailFamily";
+import { decideDetailAfterReload } from "./todoDetailSync";
+import { detailNavState } from "./todoDetailNav";
+import { resolveListLoadState } from "./todoLoadState";
+import {
+  formatStoreHealthWarning,
+  storeHealthWarnings,
+  type StoreHealthWarning,
+} from "./storeHealth";
 import {
   formatQuickAddPreview,
   parseQuickAdd,
@@ -85,6 +95,7 @@ import {
 } from "./savedFilters";
 import {
   weeklyReview,
+  type WeeklyReview,
   type WeeklyReviewDecision,
   type WeeklyReviewStep,
 } from "./weeklyReview";
@@ -96,6 +107,7 @@ import {
   compareTodoBySavedOrder,
   type TodoNode,
   dueState,
+  type DueState,
   filterTodos,
   formatChildView,
   formatDueLabel,
@@ -193,6 +205,46 @@ function TodoDeleteDialog({
 }
 
 /**
+ * Portaled detail shell: the panel is the dialog's initial focus target
+ * (tabIndex=-1), Tab stays inside it, the rest of the page is inert while it
+ * is open and focus returns to the row that opened it on unmount.
+ */
+function TodoDetailOverlay({
+  busy,
+  onClose,
+  children,
+}: {
+  busy: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const panelRef = useRef<HTMLDivElement>(null);
+  useModalFocus(panelRef, panelRef);
+  return (
+    <div
+      className="todo-detail-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-label="待办详情"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
+      {/* data-popup-host: DateField positions its calendar in this
+        element's coordinate space, not the window's. */}
+      <div
+        ref={panelRef}
+        className="todo-detail-panel"
+        data-popup-host
+        tabIndex={-1}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/**
  * Portaled modal shell for the todo-list dialogs. Rendering into document.body
  * keeps the fixed scrim viewport-sized: `.panel` carries backdrop-filter and
  * overflow:hidden, which otherwise make it the containing block for fixed
@@ -230,6 +282,9 @@ function TodoModal({
       if (previous?.isConnected) previous.focus();
     };
   }, [initialFocusRef]);
+  // Runs after the mount-focus effect above: focus is already inside the
+  // panel, so the shared hook only adds the Tab trap and background inert.
+  useModalFocus(panelRef, initialFocusRef);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
@@ -261,6 +316,212 @@ function TodoModal({
     document.body,
   );
 }
+
+type TodoListRowProps = {
+  item: TodoItem;
+  childTotal: number;
+  childDone: number;
+  ratio: number;
+  due: DueState;
+  dueLabel: string;
+  inMyDay: boolean;
+  canExpand: boolean;
+  canDoubleExpand: boolean;
+  expanded: boolean;
+  expandLabel: string;
+  editing: boolean;
+  editDraft: string;
+  busy: boolean;
+  childViewHidden: boolean;
+  draggable: boolean;
+  dragDrop: "child" | "before" | "after" | undefined;
+  dragging: boolean;
+  dropLabel: boolean;
+  onRowPointerDown: (
+    event: ReactPointerEvent<HTMLLIElement>,
+    item: TodoItem,
+  ) => void;
+  toggleParent: (id: string) => void;
+  toggle: (item: TodoItem) => void;
+  saveEdit: (item: TodoItem) => void;
+  setEditDraft: (value: string) => void;
+  setEditingId: (id: string | null) => void;
+  openDetail: (
+    id: string,
+    tab?: "detail" | "subs" | "progress" | "meetings",
+  ) => void;
+  rowActions: (item: TodoItem, inMyDay: boolean) => ReactNode;
+};
+
+/**
+ * One list row isolated behind React.memo: unrelated TodoPage state (search
+ * box text, dialogs, drag hover on other rows) re-renders only the rows whose
+ * copied props actually changed.
+ */
+const TodoListRow = memo(function TodoListRow({
+  item,
+  childTotal,
+  childDone,
+  ratio,
+  due,
+  dueLabel,
+  inMyDay,
+  canExpand,
+  canDoubleExpand,
+  expanded,
+  expandLabel,
+  editing,
+  editDraft,
+  busy,
+  childViewHidden,
+  draggable,
+  dragDrop,
+  dragging,
+  dropLabel,
+  onRowPointerDown,
+  toggleParent,
+  toggle,
+  saveEdit,
+  setEditDraft,
+  setEditingId,
+  openDetail,
+  rowActions,
+}: TodoListRowProps) {
+  return (
+    <li
+      key={item.id}
+      data-todo-id={item.id}
+      data-todo-parent={item.parent_id ?? ""}
+      data-todo-draggable={draggable ? "true" : undefined}
+      data-todo-drop={dragDrop}
+      data-todo-dragging={dragging ? "true" : undefined}
+      data-window-drag-block
+      className={"todo-row" + (item.done ? " done" : "")}
+      onPointerDown={(e) => onRowPointerDown(e, item)}
+      onMouseDown={
+        canDoubleExpand
+          ? (e) => {
+              // Chromium starts word selection on the second mousedown,
+              // before dblclick fires; cancel only that second press.
+              if (e.detail > 1 && isTodoRowDoubleClickTarget(e.target))
+                e.preventDefault();
+            }
+          : undefined
+      }
+      onDoubleClick={
+        canDoubleExpand
+          ? (e) => {
+              if (!isTodoRowDoubleClickTarget(e.target)) return;
+              e.preventDefault();
+              toggleParent(item.id);
+            }
+          : undefined
+      }
+    >
+      {canExpand && (
+        <button
+          type="button"
+          className="todo-expand"
+          aria-label={expandLabel}
+          data-tip={expandLabel}
+          aria-expanded={expanded}
+          disabled={busy}
+          onClick={() => toggleParent(item.id)}
+        >
+          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+      )}
+      <button
+        type="button"
+        className="todo-check"
+        aria-pressed={item.done}
+        aria-label={item.done ? "标记为未完成" : "标记为已完成"}
+        disabled={busy}
+        onClick={() => toggle(item)}
+      >
+        {item.done && <Check size={13} />}
+      </button>
+      {editing ? (
+        <form
+          className="todo-edit"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveEdit(item);
+          }}
+        >
+          <input
+            autoFocus
+            aria-label="编辑待办内容"
+            maxLength={TODO_TITLE_MAX}
+            value={editDraft}
+            onChange={(e) => setEditDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setEditingId(null);
+            }}
+          />
+          <button type="submit" aria-label="保存标题" disabled={busy}>
+            <Check size={13} />
+          </button>
+          <button
+            type="button"
+            aria-label="取消修改"
+            onClick={() => setEditingId(null)}
+          >
+            <X size={13} />
+          </button>
+        </form>
+      ) : (
+        <div className="todo-body">
+          <b>{item.title}</b>
+          <small>
+            {item.due_date && (
+              <span className={"todo-due " + due}>
+                {dueLabel}
+              </span>
+            )}
+            {childTotal > 0 && (
+              <span className="todo-child-count">
+                {childDone}/{childTotal}
+                {childViewHidden && " · 已隐藏"}
+              </span>
+            )}
+            {item.tags.map((tag) => (
+              <span key={tag} className="todo-tag">
+                {tag}
+              </span>
+            ))}
+          </small>
+        </div>
+      )}
+      {childTotal > 0 && !editing && (
+        <span className="todo-mini-bar" aria-hidden="true">
+          <i style={{ width: `${ratio * 100}%` }} />
+        </span>
+      )}
+      {dropLabel && <span className="todo-drop-label">松开设为子项</span>}
+      {item.priority > 0 && (
+        <span className={"todo-priority-dot p" + item.priority} />
+      )}
+      {!editing && (
+        <>
+          {/* With progress notes this button is the shortcut to the 进展
+              tab, so its label says what it carries instead of "详情". */}
+          {item.progress.length > 0 && (
+            <button
+              type="button"
+              className="todo-open"
+              aria-label={`查看 ${item.progress.length} 条进展`}
+              onClick={() => openDetail(item.id, "progress")}
+            >
+              {item.progress.length} 条进展
+            </button>
+          )}
+          {rowActions(item, inMyDay)}
+        </>
+      )}
+    </li>
+  );
+});
 
 type TodoTab =
   | "workbench"
@@ -303,6 +564,7 @@ export default function TodoPage({
   const composeRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const filterNameRef = useRef<HTMLInputElement>(null);
+  const reviewTitleRef = useRef<HTMLHeadingElement>(null);
   const [tab, setTab] = useState<TodoTab>("workbench");
   const [items, setItems] = useState<TodoItem[]>([]);
   const [itemsLoaded, setItemsLoaded] = useState(false);
@@ -310,8 +572,16 @@ export default function TodoPage({
   // views never fetch them. `summary` carries the counts those views need.
   const [completedItems, setCompletedItems] = useState<TodoItem[] | null>(null);
   const [completedLoading, setCompletedLoading] = useState(false);
+  // Load failures stay distinct from "loaded and empty" so the carved views can
+  // show an error with a retry button instead of claiming there is nothing.
+  const [completedError, setCompletedError] = useState("");
   const [archivedItems, setArchivedItems] = useState<TodoItem[] | null>(null);
   const [archiveLoading, setArchiveLoading] = useState(false);
+  const [archiveError, setArchiveError] = useState("");
+  // While the open detail's family rows are being fetched, convergence must not
+  // treat a row that is missing from the loaded lists as deleted (for example
+  // a finished todo opened from a meeting link).
+  const detailFamilyPendingRef = useRef(false);
   // Family rows fetched on demand for the open detail, bound to the detail id
   // they were resolved for so navigating to another detail never reads the
   // previous detail's snapshot.
@@ -340,10 +610,14 @@ export default function TodoPage({
   const [createError, setCreateError] = useState("");
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
+  // Load-time read-only / quarantine warnings for todos.json and
+  // meetings.json: persistent and never dismissed by the user.
+  const [storeWarnings, setStoreWarnings] = useState<StoreHealthWarning[]>([]);
   const [busy, setBusy] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState("");
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [detailBusy, setDetailBusy] = useState(false);
   // Set when the todo detail jumps to a linked meeting occurrence: the
   // meetings tab opens that occurrence's editor once and then clears it.
   const [openMeetingTarget, setOpenMeetingTarget] = useState<{
@@ -440,9 +714,14 @@ export default function TodoPage({
     },
     [],
   );
+  // App re-renders at local midnight; recomputing now/todayKey on render lets
+  // memoized views keyed by todayKey roll My Today into yesterday's leftovers
+  // without waiting for a todo write.
+  const now = new Date();
+  const todayKey = todayKeyOf(now);
   const myDayView = useMemo(
-    () => reconcileLoadedMyDay(myDay, items, itemsLoaded),
-    [itemsLoaded, items, myDay],
+    () => reconcileLoadedMyDay(myDay, items, itemsLoaded, now),
+    [itemsLoaded, items, myDay, todayKey],
   );
   useEffect(() => {
     if (itemsLoaded && myDayView.changed) storeMyDay(myDayView.state);
@@ -496,12 +775,15 @@ export default function TodoPage({
       }
     }
   };
-  const toggleParent = (id: string) => {
-    if (busy) return;
-    setExpandedParents((prev) =>
-      prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id],
-    );
-  };
+  const toggleParent = useCallback(
+    (id: string) => {
+      if (busy) return;
+      setExpandedParents((prev) =>
+        prev.includes(id) ? prev.filter((entry) => entry !== id) : [...prev, id],
+      );
+    },
+    [busy],
+  );
   const storeFilters = (next: TodoSavedFilter[]) => {
     setSavedFilters(next);
     if (service.todosDemo) return;
@@ -548,29 +830,51 @@ export default function TodoPage({
     // otherwise a stale completion would clear or close a reopened dialog.
     if (busy) return;
     setCreateError("");
+    setDraft("");
+    setCancelledQuickAddTokens([]);
+    setQuickAddJoinMyDay(false);
     setDialog(null);
   }, [busy]);
 
-  const openDetail = (
-    id: string,
-    tab: "detail" | "subs" | "progress" | "meetings" = "detail",
-  ) => {
-    setDetailTab(tab);
-    setDetailId(id);
-    // Keep the row already on hand as the snapshot so the panel does not close
-    // while the new detail's family loads (for example a finished child opened
-    // from its parent's 子项 tab, which only lived in the previous family rows).
-    setDetailSnapshot(
-      items.find((row) => row.id === id) ??
-        detailExtras?.rows.find((row) => row.id === id) ??
-        null,
-    );
-    // The family effect below decides whether this detail needs finished rows
-    // (its own completed/archived children, or a linked completed/archived row
-    // outside the active list); start in the loading state so the subs tab
-    // never flashes the "not loaded here" fallback first.
-    setDetailFamilyLoading(true);
-  };
+  const openDetail = useCallback(
+    (
+      id: string,
+      tab: "detail" | "subs" | "progress" | "meetings" = "detail",
+      seed?: TodoItem,
+    ) => {
+      setDetailTab(tab);
+      setDetailId(id);
+      setDetailBusy(false);
+      // Keep the row already on hand as the snapshot so the panel does not close
+      // while the new detail's family loads (for example a finished child opened
+      // from its parent's 子项 tab, which only lived in the previous family rows).
+      setDetailSnapshot(
+        seed ??
+          items.find((row) => row.id === id) ??
+          detailExtras?.rows.find((row) => row.id === id) ??
+          null,
+      );
+      // A resolved row handed over by a caller (a meeting-linked finished todo)
+      // seeds the family copy immediately so the panel never flashes empty while
+      // the authoritative subtree loads.
+      setDetailExtras((prev) => {
+        if (seed) {
+          const rows = prev && prev.forId === id ? prev.rows : [];
+          const nextRows = rows.some((row) => row.id === id)
+            ? rows.map((row) => (row.id === id ? seed : row))
+            : [...rows, seed];
+          return { forId: id, rows: nextRows };
+        }
+        return prev && prev.forId === id ? prev : null;
+      });
+      // The family effect below decides whether this detail needs finished rows
+      // (its own completed/archived children, or a linked completed/archived row
+      // outside the active list); start in the loading state so the subs tab
+      // never flashes the "not loaded here" fallback first.
+      setDetailFamilyLoading(true);
+    },
+    [items, detailExtras],
+  );
   // Jumping from a todo's linked meeting closes the todo detail, switches to
   // the meetings tab and hands that meeting occurrence to TodoMeetings
   // (one-shot).
@@ -581,19 +885,19 @@ export default function TodoPage({
   };
   const clearOpenMeeting = useCallback(() => setOpenMeetingTarget(null), []);
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (clearError = true) => {
     // Browser preview calls listTodos too: it returns deterministic fixtures
     // under ?demo=1, ?todos-demo=1 (or the todos-demo localStorage flag),
     // otherwise [] — so the same render path is exercised for visual
     // verification without touching desktop data. Only open rows are fetched;
     // the summary carries the counts completed/archived rows would otherwise
-    // provide.
+    // provide. Meetings load separately so a todo write never waits on them.
     try {
-      const [todoResult, summaryResult, meetingResult] =
+      const [todoResult, summaryResult, healthResult] =
         await Promise.allSettled([
           service.listTodos(),
           service.getTodoSummary(),
-          service.listMeetings(),
+          service.getStoreHealth(),
         ]);
       if (todoResult.status === "fulfilled") {
         setItems(todoResult.value);
@@ -601,27 +905,54 @@ export default function TodoPage({
       }
       if (summaryResult.status === "fulfilled")
         setSummary(summaryResult.value);
-      if (meetingResult.status === "fulfilled")
-        setMeetings(meetingResult.value);
+      // Store health is diagnostic only: a failed probe must never turn the
+      // list into an error or clear a previously reported warning.
+      if (healthResult.status === "fulfilled")
+        setStoreWarnings(storeHealthWarnings(healthResult.value));
       const failure =
         todoResult.status === "rejected"
           ? todoResult
           : summaryResult.status === "rejected"
             ? summaryResult
-            : meetingResult.status === "rejected"
-              ? meetingResult
-              : null;
-      setError(failure ? String(failure.reason) : "");
+            : null;
+      if (failure) {
+        setError(String(failure.reason));
+        return false;
+      }
+      if (clearError) setError("");
+      return true;
     } catch (e) {
       setError(String(e));
-    } finally {
-      setLoading(false);
+      return false;
+    }
+  }, []);
+
+  const reloadMeetings = useCallback(async (clearError = true) => {
+    try {
+      setMeetings(await service.listMeetings());
+      if (clearError) setError("");
+      return true;
+    } catch (e) {
+      setError(String(e));
+      return false;
     }
   }, []);
 
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    // The list and meetings load independently on first paint so neither
+    // blocks the other; any earlier error only clears when both succeeded.
+    let cancelled = false;
+    void Promise.all([reload(false), reloadMeetings(false)]).then(
+      ([todosOk, meetingsOk]) => {
+        if (cancelled) return;
+        if (todosOk && meetingsOk) setError("");
+        setLoading(false);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [reload, reloadMeetings]);
 
   // Family rows belong to the detail they were fetched for: navigating to
   // another detail (for example a child row) must not reuse the previous
@@ -641,21 +972,36 @@ export default function TodoPage({
   // dependency: loading the family must not loop.
   useEffect(() => {
     if (!detailId) {
+      detailFamilyPendingRef.current = false;
       setDetailExtras((prev) => (prev === null ? prev : null));
       setDetailSnapshot((prev) => (prev === null ? prev : null));
       setDetailFamilyLoading(false);
       return;
     }
-    if (!todoDetailNeedsFamily(detailId, items, familyExtras, summary)) {
+    const missingFromActive = !items.some((row) => row.id === detailId);
+    if (
+      !missingFromActive &&
+      !todoDetailNeedsFamily(detailId, items, familyExtras, summary)
+    ) {
+      detailFamilyPendingRef.current = false;
       setDetailFamilyLoading(false);
       return;
     }
     let cancelled = false;
+    detailFamilyPendingRef.current = true;
     setDetailFamilyLoading(true);
     void service
       .getTodoSubtrees([detailId])
       .then((fetched) => {
         if (cancelled) return;
+        if (!fetched.some((row) => row.id === detailId)) {
+          // The row disappeared before the family could load: surface the
+          // failure and drop the stale panel instead of leaving a blank one.
+          setError("待办详情加载失败：未找到该待办");
+          setDetailId(null);
+          setDetailExtras((prev) => (prev === null ? prev : null));
+          return;
+        }
         setDetailExtras((prev) =>
           prev &&
           prev.forId === detailId &&
@@ -665,22 +1011,69 @@ export default function TodoPage({
         );
       })
       .catch((e) => {
-        if (!cancelled) setError(String(e));
+        if (!cancelled) {
+          setError(String(e));
+          setDetailId(null);
+          setDetailExtras((prev) => (prev === null ? prev : null));
+        }
       })
       .finally(() => {
-        if (!cancelled) setDetailFamilyLoading(false);
+        if (!cancelled) {
+          detailFamilyPendingRef.current = false;
+          setDetailFamilyLoading(false);
+        }
       });
     return () => {
       cancelled = true;
+      detailFamilyPendingRef.current = false;
     };
   }, [detailId, items, summary]);
 
+  // A detail only stays open while a refreshed source still holds it: an id
+  // that left the active, completed and archived lists must not be resurrected
+  // later by a stale cache. A freshly loaded family copy is authoritative for
+  // finished or archived rows the loaded lists do not carry yet (for example a
+  // completed todo opened from a meeting link), while a family fetch in flight
+  // is skipped until it settles.
+  useEffect(() => {
+    if (!detailId || detailFamilyLoading || detailFamilyPendingRef.current)
+      return;
+    const kept = decideDetailAfterReload(
+      detailId,
+      items,
+      completedItems,
+      archivedItems,
+      familyExtras,
+    );
+    if (kept === detailId) return;
+    if (
+      detailExtras &&
+      detailExtras.forId === detailId &&
+      detailExtras.rows.some((row) => row.id === detailId)
+    )
+      return;
+    setDetailId(null);
+    setDetailExtras((prev) => (prev === null ? prev : null));
+  }, [
+    detailId,
+    items,
+    completedItems,
+    archivedItems,
+    detailExtras,
+    familyExtras,
+    detailFamilyLoading,
+  ]);
+
   const loadCompleted = useCallback(async () => {
     setCompletedLoading(true);
+    setCompletedError("");
     try {
       setCompletedItems(await service.listCompletedTodos());
+      return true;
     } catch (e) {
+      setCompletedError(String(e));
       setError(String(e));
+      return false;
     } finally {
       setCompletedLoading(false);
     }
@@ -688,10 +1081,14 @@ export default function TodoPage({
 
   const loadArchive = useCallback(async () => {
     setArchiveLoading(true);
+    setArchiveError("");
     try {
       setArchivedItems(await service.listArchivedTodos());
+      return true;
     } catch (e) {
+      setArchiveError(String(e));
       setError(String(e));
+      return false;
     } finally {
       setArchiveLoading(false);
     }
@@ -710,13 +1107,37 @@ export default function TodoPage({
     }
   }, [tab, loadArchive]);
 
-  // Child components (detail, meeting editor) call this after a write; keep the
-  // visible on-demand list cache fresh too.
-  const refreshCurrent = useCallback(async () => {
-    await reload();
-    if (tab === "archive") await loadArchive();
-    else if (tab === "list" && smartView === "completed") await loadCompleted();
-  }, [reload, loadArchive, loadCompleted, tab, smartView]);
+  // Child components (detail, meeting editor) call this after a write with the
+  // data domain they changed: meeting operations only reload meetings, while
+  // todo writes reload the visible todo caches and drop stale detail family
+  // rows so the detail refetches the row it shows.
+  const refreshCurrent = useCallback(
+    async (scope: "todos" | "meetings" = "todos") => {
+      if (scope === "meetings") {
+        await reloadMeetings();
+        return;
+      }
+      const reloaded = await reload();
+      if (!reloaded) return;
+      setDetailExtras((prev) => (prev === null ? prev : null));
+      if (archivedItems !== null || tab === "archive") await loadArchive();
+      if (
+        completedItems !== null ||
+        (tab === "list" && smartView === "completed")
+      )
+        await loadCompleted();
+    },
+    [
+      reload,
+      reloadMeetings,
+      loadArchive,
+      loadCompleted,
+      tab,
+      smartView,
+      archivedItems,
+      completedItems,
+    ],
+  );
 
   const run = useCallback(
     async (fn: () => Promise<unknown>): Promise<boolean> => {
@@ -1014,19 +1435,30 @@ export default function TodoPage({
       .finally(() => setBusy(false));
   };
 
-  const saveEdit = (item: TodoItem) => {
-    const invalid = validateTodoTitle(editDraft);
-    if (invalid) {
-      setError(invalid);
-      return;
-    }
-    const title = editDraft.trim();
-    setEditingId(null);
-    if (title === item.title) return;
-    void run(() => service.updateTodo(item.id, { title }));
-  };
+  // Read the draft from a ref so the row prop stays stable while the edit input
+  // changes on every keystroke and memoized rows do not all re-render.
+  const editDraftRef = useRef(editDraft);
+  editDraftRef.current = editDraft;
+  const saveEdit = useCallback(
+    (item: TodoItem) => {
+      const invalid = validateTodoTitle(editDraftRef.current);
+      if (invalid) {
+        setError(invalid);
+        return;
+      }
+      const title = editDraftRef.current.trim();
+      if (title === item.title) {
+        setEditingId(null);
+        return;
+      }
+      void run(() => service.updateTodo(item.id, { title })).then((ok) => {
+        if (ok) setEditingId(null);
+      });
+    },
+    [run],
+  );
 
-  const stats = todoStats(items);
+  const stats = todoStats(items, now);
   // Active rows first, then the open detail's freshly fetched family rows, then
   // the completed/archived view caches, so detail/delete can find them.
   const byId = useMemo(() => {
@@ -1069,90 +1501,102 @@ export default function TodoPage({
     }
   }, [byId, dialog, itemsLoaded]);
 
-  const deleteItem = (item: TodoItem) => {
-    const hasChildren =
-      items.some((candidate) => candidate.parent_id === item.id) ||
-      (completedItems ?? []).some(
-        (candidate) => candidate.parent_id === item.id,
-      ) ||
-      (archivedItems ?? []).some(
-        (candidate) => candidate.parent_id === item.id,
-      ) ||
-      (summary?.children[item.id]?.total ?? 0) > 0;
-    if (hasChildren && !(dialog?.kind === "delete" && dialog.id === item.id)) {
-      setDialog({ kind: "delete", id: item.id });
-      return;
-    }
-    setDialog(null);
-    void run(async () => {
-      await service.deleteTodo(item.id);
-      if (detailId === item.id) setDetailId(null);
-    });
-  };
+  const deleteItem = useCallback(
+    (item: TodoItem) => {
+      const hasChildren =
+        items.some((candidate) => candidate.parent_id === item.id) ||
+        (completedItems ?? []).some(
+          (candidate) => candidate.parent_id === item.id,
+        ) ||
+        (archivedItems ?? []).some(
+          (candidate) => candidate.parent_id === item.id,
+        ) ||
+        (summary?.children[item.id]?.total ?? 0) > 0;
+      if (hasChildren && !(dialog?.kind === "delete" && dialog.id === item.id)) {
+        setDialog({ kind: "delete", id: item.id });
+        return;
+      }
+      setDialog(null);
+      void run(async () => {
+        await service.deleteTodo(item.id);
+        if (detailId === item.id) setDetailId(null);
+      });
+    },
+    [items, completedItems, archivedItems, summary, dialog, run, detailId],
+  );
 
-  const toggle = (item: TodoItem) =>
-    void run(() => service.setTodoDone(item.id, !item.done));
+  const toggle = useCallback(
+    (item: TodoItem) =>
+      void run(() => service.setTodoDone(item.id, !item.done)),
+    [run],
+  );
 
-  const toggleMyDayItem = (item: TodoItem) => {
-    const inMyDay = myDayView.state.selectedIds.includes(item.id);
-    storeMyDay((prev) => toggleMyDaySelection(prev, item.id));
-    onToast?.(
-      inMyDay
-        ? `已移出我的今天：${item.title}`
-        : `已加入我的今天，可在「日历」查看：${item.title}`,
-    );
-  };
+  const toggleMyDayItem = useCallback(
+    (item: TodoItem) => {
+      const inMyDay = myDaySelectedIds.has(item.id);
+      storeMyDay((prev) => toggleMyDaySelection(prev, item.id));
+      onToast?.(
+        inMyDay
+          ? `已移出我的今天：${item.title}`
+          : `已加入我的今天，可在「日历」查看：${item.title}`,
+      );
+    },
+    [myDaySelectedIds, storeMyDay, onToast],
+  );
 
-  const rowActions = (item: TodoItem, inMyDay: boolean) => (
-    <div className="todo-actions">
-      {canJoinMyDay(item) && (
+  const rowActions = useCallback(
+    (item: TodoItem, inMyDay: boolean) => (
+      <div className="todo-actions">
+        {canJoinMyDay(item) && (
+          <button
+            type="button"
+            className="todo-my-day-toggle"
+            aria-pressed={inMyDay}
+            aria-label={
+              inMyDay ? `移出今天：${item.title}` : `加入今天：${item.title}`
+            }
+            data-tip={
+              inMyDay
+                ? "已加入今天，点击移出；不改截止日期"
+                : "只加入今天，不改截止日期"
+            }
+            disabled={busy}
+            onClick={() => toggleMyDayItem(item)}
+          >
+            {inMyDay ? <CalendarCheck size={13} /> : <CalendarPlus size={13} />}
+          </button>
+        )}
         <button
           type="button"
-          className="todo-my-day-toggle"
-          aria-pressed={inMyDay}
-          aria-label={
-            inMyDay ? `移出今天：${item.title}` : `加入今天：${item.title}`
-          }
-          data-tip={
-            inMyDay
-              ? "已加入今天，点击移出；不改截止日期"
-              : "只加入今天，不改截止日期"
-          }
+          aria-label="打开详情"
           disabled={busy}
-          onClick={() => toggleMyDayItem(item)}
+          onClick={() => openDetail(item.id)}
         >
-          {inMyDay ? <CalendarCheck size={13} /> : <CalendarPlus size={13} />}
+          <PanelRightOpen size={13} />
         </button>
-      )}
-      <button
-        type="button"
-        aria-label="打开详情"
-        disabled={busy}
-        onClick={() => openDetail(item.id)}
-      >
-        <PanelRightOpen size={13} />
-      </button>
-      <button
-        type="button"
-        aria-label="编辑标题"
-        disabled={busy}
-        onClick={() => {
-          setEditingId(item.id);
-          setEditDraft(item.title);
-          setError("");
-        }}
-      >
-        <Pencil size={13} />
-      </button>
-      <button
-        type="button"
-        aria-label="删除待办"
-        disabled={busy}
-        onClick={() => deleteItem(item)}
-      >
-        <Trash2 size={13} />
-      </button>
-    </div>
+        <button
+          type="button"
+          aria-label="编辑标题"
+          disabled={busy}
+          onClick={() => {
+            setEditingId(item.id);
+            setEditDraft(item.title);
+            setError("");
+          }}
+        >
+          <Pencil size={13} />
+        </button>
+        <button
+          type="button"
+          aria-label="删除待办"
+          disabled={busy}
+          onClick={() => deleteItem(item)}
+        >
+          <Trash2 size={13} />
+        </button>
+      </div>
+    ),
+    [busy, toggleMyDayItem, openDetail, deleteItem],
   );
 
   const onRowPointerDown = (
@@ -1188,6 +1632,16 @@ export default function TodoPage({
     });
   };
 
+  // The handler declaration stays inline (drag tests anchor on it); this memo
+  // wrapper gives the rows a stable prop reference across unrelated renders.
+  const onRowPointerDownRef = useRef(onRowPointerDown);
+  onRowPointerDownRef.current = onRowPointerDown;
+  const rowPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLLIElement>, item: TodoItem) =>
+      onRowPointerDownRef.current(event, item),
+    [],
+  );
+
   const listRow = (
     item: TodoItem,
     children: TodoItem[],
@@ -1201,21 +1655,33 @@ export default function TodoPage({
       ? childStat.done
       : children.filter((child) => child.done).length;
     const ratio = childTotal > 0 ? childDone / childTotal : 0;
-    const state = dueState(item);
-    const inMyDay = myDayView.state.selectedIds.includes(item.id);
+    const state = dueState(item, now);
+    const inMyDay = myDaySelectedIds.has(item.id);
     const canExpand = canToggleTodoChildren(item, children, childView);
-    const canDoubleExpand = canExpand && editingId !== item.id;
+    const editing = editingId === item.id;
+    const canDoubleExpand = canExpand && !editing;
     const expanded = expandedParents.includes(item.id) || groupExpanded;
     const expandLabel = expanded ? "折叠子项" : "展开子项";
     return (
-      <li
+      <TodoListRow
         key={item.id}
-        data-todo-id={item.id}
-        data-todo-parent={item.parent_id ?? ""}
-        data-todo-draggable={
-          !completedView && editingId !== item.id ? "true" : undefined
-        }
-        data-todo-drop={
+        item={item}
+        childTotal={childTotal}
+        childDone={childDone}
+        ratio={ratio}
+        due={state}
+        dueLabel={item.due_date ? formatDueLabel(item, now) : ""}
+        inMyDay={inMyDay}
+        canExpand={canExpand}
+        canDoubleExpand={canDoubleExpand}
+        expanded={expanded}
+        expandLabel={expandLabel}
+        editing={editing}
+        editDraft={editing ? editDraft : ""}
+        busy={busy}
+        childViewHidden={childView.mode === "hidden"}
+        draggable={!completedView && editingId !== item.id}
+        dragDrop={
           todoDragUi?.active
             ? todoDragUi.targetId === item.id
               ? "child"
@@ -1226,138 +1692,21 @@ export default function TodoPage({
                 : undefined
             : undefined
         }
-        data-todo-dragging={
-          todoDragUi?.active && todoDragUi.draggedId === item.id
-            ? "true"
-            : undefined
+        dragging={Boolean(
+          todoDragUi?.active && todoDragUi.draggedId === item.id,
+        )}
+        dropLabel={
+          Boolean(todoDragUi?.active) && todoDragUi?.targetId === item.id
         }
-        data-window-drag-block
-        className={"todo-row" + (item.done ? " done" : "")}
-        onPointerDown={(e) => onRowPointerDown(e, item)}
-        onMouseDown={
-          canDoubleExpand
-            ? (e) => {
-                // Chromium starts word selection on the second mousedown,
-                // before dblclick fires; cancel only that second press.
-                if (e.detail > 1 && isTodoRowDoubleClickTarget(e.target))
-                  e.preventDefault();
-              }
-            : undefined
-        }
-        onDoubleClick={
-          canDoubleExpand
-            ? (e) => {
-                if (!isTodoRowDoubleClickTarget(e.target)) return;
-                e.preventDefault();
-                toggleParent(item.id);
-              }
-            : undefined
-        }
-      >
-        {canExpand && (
-          <button
-            type="button"
-            className="todo-expand"
-            aria-label={expandLabel}
-            data-tip={expandLabel}
-            aria-expanded={expanded}
-            disabled={busy}
-            onClick={() => toggleParent(item.id)}
-          >
-            {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          </button>
-        )}
-        <button
-          type="button"
-          className="todo-check"
-          aria-pressed={item.done}
-          aria-label={item.done ? "标记为未完成" : "标记为已完成"}
-          disabled={busy}
-          onClick={() => toggle(item)}
-        >
-          {item.done && <Check size={13} />}
-        </button>
-        {editingId === item.id ? (
-          <form
-            className="todo-edit"
-            onSubmit={(e) => {
-              e.preventDefault();
-              saveEdit(item);
-            }}
-          >
-            <input
-              autoFocus
-              aria-label="编辑待办内容"
-              maxLength={TODO_TITLE_MAX}
-              value={editDraft}
-              onChange={(e) => setEditDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setEditingId(null);
-              }}
-            />
-            <button type="submit" aria-label="保存标题" disabled={busy}>
-              <Check size={13} />
-            </button>
-            <button
-              type="button"
-              aria-label="取消修改"
-              onClick={() => setEditingId(null)}
-            >
-              <X size={13} />
-            </button>
-          </form>
-        ) : (
-          <div className="todo-body">
-            <b>{item.title}</b>
-            <small>
-              {item.due_date && (
-                <span className={"todo-due " + state}>
-                  {formatDueLabel(item)}
-                </span>
-              )}
-              {childTotal > 0 && (
-                <span className="todo-child-count">
-                  {childDone}/{childTotal}
-                  {childView.mode === "hidden" && " · 已隐藏"}
-                </span>
-              )}
-              {item.tags.map((tag) => (
-                <span key={tag} className="todo-tag">
-                  {tag}
-                </span>
-              ))}
-            </small>
-          </div>
-        )}
-        {childTotal > 0 && editingId !== item.id && (
-          <span className="todo-mini-bar" aria-hidden="true">
-            <i style={{ width: `${ratio * 100}%` }} />
-          </span>
-        )}
-        {todoDragUi?.active && todoDragUi.targetId === item.id && (
-          <span className="todo-drop-label">松开设为子项</span>
-        )}
-        {item.priority > 0 && (
-          <span className={"todo-priority-dot p" + item.priority} />
-        )}
-        {editingId !== item.id && (
-          <>
-            {/* With progress notes this button is the shortcut to the 进展
-                tab, so its label says what it carries instead of "详情". */}
-            {item.progress.length > 0 && (
-              <button
-                type="button"
-                className="todo-open"
-                aria-label={`查看 ${item.progress.length} 条进展`}
-                onClick={() => openDetail(item.id, "progress")}
-              >
-                {item.progress.length} 条进展
-              </button>
-            )}
-            {rowActions(item, inMyDay)}
-          </>
-        )}
-      </li>
+        onRowPointerDown={rowPointerDown}
+        toggleParent={toggleParent}
+        toggle={toggle}
+        saveEdit={saveEdit}
+        setEditDraft={setEditDraft}
+        setEditingId={setEditingId}
+        openDetail={openDetail}
+        rowActions={rowActions}
+      />
     );
   };
 
@@ -1407,14 +1756,22 @@ export default function TodoPage({
   // Normal views render active rows; the completed view swaps in its on-demand
   // rows without touching the active list state.
   const listSource = completedView ? (completedItems ?? []) : items;
-  const searched = filterTodos(listSource, query);
+  const completedViewState = resolveListLoadState({
+    loading: completedLoading,
+    loaded: completedItems !== null,
+    error: completedError,
+    count: listSource.length,
+  });
+  const searched = useMemo(
+    () => filterTodos(listSource, query),
+    [listSource, query],
+  );
   const activeFilter =
     filterView.type === "saved"
       ? (savedFilters.find((entry) => entry.id === filterView.id) ?? null)
       : null;
   const visible = useMemo(() => {
-    const now = new Date();
-    const today = todayKeyOf(now);
+    const today = todayKey;
     const base = activeFilter
       ? searched.filter((item) => matchesSavedFilter(activeFilter, item, now))
       : searched;
@@ -1430,7 +1787,7 @@ export default function TodoPage({
       default:
         return base;
     }
-  }, [searched, smartView, activeFilter, myDaySelectedIds]);
+  }, [searched, smartView, activeFilter, myDaySelectedIds, todayKey]);
   const ordered = useMemo(() => {
     const copy = [...visible];
     if (sortBy === "date") {
@@ -1450,10 +1807,19 @@ export default function TodoPage({
   // completed view and archived rows from the archive tab. Finished children of
   // an open parent stay out of this tree and are reflected through `summary`
   // counts instead.
-  const tree = buildTodoTree(ordered);
-  const nestedRoots = new Map(
-    buildTodoTreeNested(ordered).map((node) => [node.item.id, node]),
-  );
+  const { tree, nestedRoots } = useMemo(() => {
+    const forest = buildTodoTreeNested(ordered);
+    const nestedRoots = new Map(
+      forest.map((node): [string, TodoNode] => [node.item.id, node]),
+    );
+    // Mirror the flat grouping from the same forest instead of rebuilding it
+    // through `const tree = buildTodoTree(ordered)` a second time.
+    const tree = forest.map(({ item, children }) => ({
+      parent: item,
+      children: children.map((child) => child.item),
+    }));
+    return { tree, nestedRoots };
+  }, [ordered]);
   const completedRoots = useMemo(
     () =>
       buildTodoTree(
@@ -1472,13 +1838,39 @@ export default function TodoPage({
       ).map(({ parent }) => parent),
     [archivedItems],
   );
-  const detailNavIds = detail?.archived
-    ? archiveRoots.map((item) => item.id)
-    : detail?.done
-      ? completedRoots.map((item) => item.id)
-      : ordered.filter((i) => !i.parent_id).map((i) => i.id);
+  const activeRootIds = useMemo(
+    () => ordered.filter((i) => !i.parent_id).map((i) => i.id),
+    [ordered],
+  );
+  const completedRootIds = useMemo(
+    () => completedRoots.map((item) => item.id),
+    [completedRoots],
+  );
+  const archiveRootIds = useMemo(
+    () => archiveRoots.map((item) => item.id),
+    [archiveRoots],
+  );
+  const detailNav = detailNavState(
+    detail,
+    activeRootIds,
+    completedRootIds,
+    archiveRootIds,
+  );
 
-  const reviewData = weeklyReview(items, new Date());
+  const reviewData = useMemo<WeeklyReview>(
+    () =>
+      dialog?.kind === "review"
+        ? weeklyReview(items, new Date())
+        : {
+            start: "",
+            end: "",
+            completed: [],
+            overdue: [],
+            stale: [],
+            load: { totalMinutes: 0, taskCount: 0, byDay: [] },
+          },
+    [dialog?.kind, items],
+  );
   const reviewSteps: { key: WeeklyReviewStep; label: string }[] = [
     { key: "inbox", label: "1 整理收集箱" },
     { key: "overdue", label: "2 处理逾期" },
@@ -1493,23 +1885,33 @@ export default function TodoPage({
     load: ["减少安排", "保持", "拆分任务"],
     next_week: ["选为重点", "保持", "移到下周"],
   };
-  const reviewTargets: Record<WeeklyReviewStep, TodoItem[]> = {
-    inbox: items.filter(
-      (item) => !item.parent_id && !item.due_date && !item.done,
-    ),
-    overdue: reviewData.overdue,
-    stale: reviewData.stale,
-    load: items.filter(
-      (item) =>
-        item.due_date &&
-        item.due_date >= reviewData.start &&
-        item.due_date <= reviewData.end &&
-        (item.duration_minutes ?? 0) > 0,
-    ),
-    next_week: items.filter(
-      (item) => !item.parent_id && isImportantTodo(item) && !item.done,
-    ),
-  };
+  const reviewTargets: Record<WeeklyReviewStep, TodoItem[]> = useMemo(() => {
+    if (dialog?.kind !== "review")
+      return {
+        inbox: [],
+        overdue: [],
+        stale: [],
+        load: [],
+        next_week: [],
+      };
+    return {
+      inbox: items.filter(
+        (item) => !item.parent_id && !item.due_date && !item.done,
+      ),
+      overdue: reviewData.overdue,
+      stale: reviewData.stale,
+      load: items.filter(
+        (item) =>
+          item.due_date &&
+          item.due_date >= reviewData.start &&
+          item.due_date <= reviewData.end &&
+          (item.duration_minutes ?? 0) > 0,
+      ),
+      next_week: items.filter(
+        (item) => !item.parent_id && isImportantTodo(item) && !item.done,
+      ),
+    };
+  }, [dialog?.kind, items, reviewData]);
   const reviewTargetButton = (target: TodoItem) => {
     const selected = reviewTargetId === target.id;
     return (
@@ -1567,11 +1969,12 @@ export default function TodoPage({
         return;
       }
       const index = ordered.findIndex((i) => i.id === detailId);
+      if (index < 0) return;
       const target =
         action === "previous" ? ordered[index - 1] : ordered[index + 1];
       if (target) openDetail(target.id);
     },
-    [ordered, detailId, selectFilterView, openCreate],
+    [ordered, detailId, selectFilterView, openCreate, openDetail],
   );
 
   useEffect(() => {
@@ -1584,6 +1987,12 @@ export default function TodoPage({
           target.closest(
             "input, textarea, select, dialog, [role='dialog'], [contenteditable]",
           ))
+      )
+        return;
+      // A portaled dropdown menu owns the keys while open: the trigger button
+      // receives focus outside the menu DOM, so closest() alone misses it.
+      if (
+        document.querySelector(".app-sort-menu.portal, [role='listbox']")
       )
         return;
       if (detail || dialog) return;
@@ -1712,6 +2121,12 @@ export default function TodoPage({
         </div>
       )}
 
+      {storeWarnings.map((warning) => (
+        <div className="error-banner" role="alert" key={warning.key}>
+          <span>{formatStoreHealthWarning(warning)}</span>
+        </div>
+      ))}
+
       {error && (
         <div className="error-banner" role="alert">
           <span>{error}</span>
@@ -1785,6 +2200,8 @@ export default function TodoPage({
         <TodoArchive
           items={archivedItems ?? []}
           loading={archiveLoading && archivedItems === null}
+          error={archiveError}
+          onRetry={() => void loadArchive()}
           busy={busy}
           activeItems={items}
           totalCount={archivedCount}
@@ -1803,7 +2220,7 @@ export default function TodoPage({
           meetings={meetings}
           todos={items}
           onChanged={refreshCurrent}
-          onOpenTodo={(todo) => openDetail(todo.id)}
+          onOpenTodo={(todo) => openDetail(todo.id, "detail", todo)}
           openMeetingTarget={openMeetingTarget}
           onOpenMeetingHandled={clearOpenMeeting}
         />
@@ -1989,7 +2406,18 @@ export default function TodoPage({
             </div>
           )}
 
-          {completedView && completedLoading && completedItems === null ? (
+          {completedView && completedViewState === "error" ? (
+            <div className="error-banner" role="alert">
+              <span>{completedError}</span>
+              <button
+                type="button"
+                disabled={completedLoading}
+                onClick={() => void loadCompleted()}
+              >
+                重试
+              </button>
+            </div>
+          ) : completedView && completedViewState === "loading" ? (
             <div className="loading-state">
               <LoaderCircle size={20} className="spinning" />
               <p>正在读取已完成…</p>
@@ -2039,10 +2467,11 @@ export default function TodoPage({
         <TodoModal
           aria-label="周回顾"
           className="todo-review-dialog"
+          initialFocusRef={reviewTitleRef}
           onClose={() => setDialog(null)}
         >
           <div className="dialog-heading">
-            <h2>周回顾</h2>
+            <h2 ref={reviewTitleRef} tabIndex={-1}>周回顾</h2>
             <button
               type="button"
               className="icon-button"
@@ -2553,57 +2982,51 @@ export default function TodoPage({
 
       {detail &&
         createPortal(
-          <div
-            className="todo-detail-overlay"
-            role="dialog"
-            aria-modal="true"
-            aria-label="待办详情"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) setDetailId(null);
-            }}
+          <TodoDetailOverlay
+            busy={detailBusy}
+            onClose={() => setDetailId(null)}
           >
-            {/* data-popup-host: DateField positions its calendar in this
-              element's coordinate space, not the window's. */}
-            <div className="todo-detail-panel" data-popup-host>
-              <TodoDetail
-                key={detail.id}
-                item={detail}
-                items={detailItems}
-                meetings={meetings}
-                childStats={summary?.children[detail.id] ?? null}
-                parentCounts={parentCounts}
-                childrenLoading={detailFamilyLoading}
-                initialTab={detailTab}
-                onDelete={deleteItem}
-                parent={
-                  detail.parent_id ? (byId.get(detail.parent_id) ?? null) : null
-                }
-                children={detailItems.filter(
-                  (i) => i.parent_id === detail.id,
-                )}
-                onClose={() => setDetailId(null)}
-                onChanged={refreshCurrent}
-                onReparented={(parentId) => {
-                  if (parentId)
-                    setExpandedParents((prev) =>
-                      prev.includes(parentId) ? prev : [...prev, parentId],
-                    );
-                }}
-                onOpenParent={(next) => openDetail(next.id)}
-                onOpenChild={(next) => openDetail(next.id, "detail")}
-                onOpenMeeting={openMeeting}
-                onNavigate={(delta) => {
-                  const at = detailNavIds.indexOf(detail.id);
-                  const target = detailNavIds[at + delta];
-                  if (target) openDetail(target);
-                }}
-                canNavigatePrev={detailNavIds.indexOf(detail.id) > 0}
-                canNavigateNext={
-                  detailNavIds.indexOf(detail.id) < detailNavIds.length - 1
-                }
-              />
-            </div>
-          </div>,
+            <TodoDetail
+              key={detail.id}
+              item={detail}
+              items={detailItems}
+              meetings={meetings}
+              childStats={summary?.children[detail.id] ?? null}
+              parentCounts={parentCounts}
+              childrenLoading={detailFamilyLoading}
+              initialTab={detailTab}
+              onDelete={deleteItem}
+              parent={
+                detail.parent_id ? (byId.get(detail.parent_id) ?? null) : null
+              }
+              children={detailItems.filter(
+                (i) => i.parent_id === detail.id,
+              )}
+              onClose={() => {
+                setDetailBusy(false);
+                setDetailId(null);
+              }}
+              onChanged={refreshCurrent}
+              onBusyChange={setDetailBusy}
+              onError={onToast}
+              onReparented={(parentId) => {
+                if (parentId)
+                  setExpandedParents((prev) =>
+                    prev.includes(parentId) ? prev : [...prev, parentId],
+                  );
+              }}
+              onOpenParent={(next) => openDetail(next.id)}
+              onOpenChild={(next) => openDetail(next.id, "detail")}
+              onOpenMeeting={openMeeting}
+              onNavigate={(delta) => {
+                if (detailNav.index < 0) return;
+                const target = detailNav.ids[detailNav.index + delta];
+                if (target) openDetail(target);
+              }}
+              canNavigatePrev={detailNav.canPrev}
+              canNavigateNext={detailNav.canNext}
+            />
+          </TodoDetailOverlay>,
           document.body,
         )}
       {todoDragUi?.active &&

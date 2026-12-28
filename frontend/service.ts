@@ -10,6 +10,7 @@ import type {
   NetworkSelection,
   Report,
   Status,
+  StoreHealth,
   TodoDoneResult,
   TodoInput,
   TodoItem,
@@ -28,16 +29,14 @@ import {
   validateMeetingInput,
   validateMeetingOccurrence,
 } from "./meetings";
-import type { WeeklyListKind } from "./todos";
 import {
   compareTodoBySavedOrder,
   formatTodosMarkdown,
-  formatWeeklyList,
   reparentTodoError,
-  selectWeeklyTodos,
   todoStats,
   validateDueDate,
   validateDueTime,
+  validateTodoDuration,
   validateTodoNotes,
   validateTodoProgress,
   validateTodoRepeat,
@@ -1484,8 +1483,13 @@ export async function updateTodo(
           ? Number(due.due_date.slice(8, 10))
           : null;
     if (patch.priority !== undefined) item.priority = patch.priority;
-    if (patch.duration_minutes !== undefined)
+    if (patch.duration_minutes !== undefined) {
+      if (patch.duration_minutes !== null) {
+        const error = validateTodoDuration(String(patch.duration_minutes));
+        if (error) throw new Error(error);
+      }
       item.duration_minutes = patch.duration_minutes;
+    }
     if (patch.reminder_lead_seconds !== undefined)
       item.reminder_lead_seconds = patch.reminder_lead_seconds;
     if (patch.manual_complete !== undefined)
@@ -2113,6 +2117,13 @@ export async function listMeetings(): Promise<MeetingItem[]> {
       ? sortDemoMeetings(demoMeetingFixtures()).map(cloneMeeting)
       : [];
   return invoke<MeetingItem[]>("list_meetings");
+}
+
+/** Load-time health of the local todo and meeting JSON files. Browser previews
+ *  have no on-disk store, so they report a healthy empty list. */
+export async function getStoreHealth(): Promise<StoreHealth[]> {
+  if (!desktop) return [];
+  return invoke<StoreHealth[]>("get_store_health");
 }
 
 export async function createMeeting(input: MeetingInput): Promise<MeetingItem> {

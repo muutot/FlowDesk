@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
-import { consumeEscape, resolveDetailEscape } from "./escapeLayer";
+import {
+  consumeEscape,
+  resolveDetailEscape,
+  resolveDetailKeyAction,
+} from "./escapeLayer";
 
 function makeEvent(key, options = {}) {
   const event = {
@@ -47,6 +51,8 @@ describe("分层 Escape 消费", () => {
 describe("TodoDetail 的 Escape 分层", () => {
   const base = {
     defaultPrevented: false,
+    targetInDialog: false,
+    popupOpen: false,
     meetingPickerOpen: false,
     editingChildId: null,
     editingProgressIndex: null,
@@ -94,6 +100,65 @@ describe("TodoDetail 的 Escape 分层", () => {
 
   it("无内层状态且非文本输入时才关闭详情", () => {
     expect(resolveDetailEscape(base)).toBe("close-detail");
+  });
+
+  it("原生对话框或打开的弹层拥有 Escape，详情不处理", () => {
+    expect(resolveDetailEscape({ ...base, targetInDialog: true })).toBe(
+      "ignore",
+    );
+    expect(resolveDetailEscape({ ...base, popupOpen: true })).toBe("ignore");
+    expect(
+      resolveDetailEscape({
+        ...base,
+        targetInDialog: true,
+        meetingPickerOpen: true,
+      }),
+    ).toBe("ignore");
+    expect(
+      resolveDetailEscape({
+        ...base,
+        popupOpen: true,
+        editingChildId: "child-1",
+      }),
+    ).toBe("ignore");
+  });
+});
+
+describe("TodoDetail 的方向键导航判定", () => {
+  const base = {
+    key: "ArrowDown",
+    targetInDialog: false,
+    popupOpen: false,
+    meetingPickerOpen: false,
+    typing: false,
+    dirty: false,
+    busy: false,
+  };
+
+  it("普通按钮焦点下上下方向键导航前后待办", () => {
+    expect(resolveDetailKeyAction(base)).toBe("navigate-next");
+    expect(resolveDetailKeyAction({ ...base, key: "ArrowUp" })).toBe(
+      "navigate-prev",
+    );
+    expect(resolveDetailKeyAction({ ...base, key: "ArrowLeft" })).toBe(
+      "ignore",
+    );
+  });
+
+  it("对话框、弹层、会议选择器、输入、脏草稿、写入中与忙碌都阻止导航", () => {
+    for (const override of [
+      { targetInDialog: true },
+      { popupOpen: true },
+      { meetingPickerOpen: true },
+      { typing: true },
+      { dirty: true },
+      { busy: true },
+    ]) {
+      expect(resolveDetailKeyAction({ ...base, ...override })).toBe("ignore");
+      expect(
+        resolveDetailKeyAction({ ...base, ...override, key: "ArrowUp" }),
+      ).toBe("ignore");
+    }
   });
 });
 
@@ -148,7 +213,18 @@ describe("弹层与详情页 Escape 接线", () => {
     expect(progressEdit).toContain('else if (e.key === "Escape") {');
     expect(progressEdit).toContain("e.preventDefault();");
     expect(progressEdit).toContain("e.stopPropagation();");
-    expect(progressEdit).toContain("setEditingProgressIndex(null);");
+    expect(progressEdit).toContain("setEditingProgress(null);");
+  });
+
+  it("详情识别原生 dialog 与共享弹层标记，弹层根节点都带 data-popup-layer", () => {
+    expect(detail).toContain('document.querySelector("dialog[open]")');
+    expect(detail).toContain('el?.closest("dialog")');
+    expect(detail).toContain("data-popup-layer");
+    expect(components).toContain("data-popup-layer");
+    expect(dateTimeFields).toContain("data-popup-layer");
+    expect(detail).toContain("resolveDetailKeyAction({");
+    expect(detail).toContain("targetInDialog,");
+    expect(detail).toContain("popupOpen,");
   });
 
   it("会议编辑器与待办弹窗不再查询内层 DOM 类名", () => {

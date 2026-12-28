@@ -27,4 +27,29 @@ describe("清单快捷键接线", () => {
     expect(page).toContain('e.key === "0"');
     expect(page).toContain('e.key === "r" || e.key === "R"');
   });
+
+  it("下拉浮层展开时列表快捷键不穿透", () => {
+    const onKeyStart = page.indexOf("const onKey = (e: KeyboardEvent) => {");
+    const onKeyEnd = page.indexOf(
+      'window.addEventListener("keydown", onKey)',
+      onKeyStart,
+    );
+    expect(onKeyStart).toBeGreaterThan(-1);
+    expect(onKeyEnd).toBeGreaterThan(onKeyStart);
+    const onKey = page.slice(onKeyStart, onKeyEnd);
+    const guard = onKey.indexOf(
+      "document.querySelector(\".app-sort-menu.portal, [role='listbox']\")",
+    );
+    expect(guard).toBeGreaterThan(-1);
+    for (const key of [
+      'e.key === "a" || e.key === "A"',
+      'e.key === "/"',
+      'e.key === "j" || e.key === "J"',
+      'e.key === "k" || e.key === "K"',
+      'e.key === "0"',
+      'e.key === "r" || e.key === "R"',
+    ]) {
+      expect(guard).toBeLessThan(onKey.indexOf(key));
+    }
+  });
 });

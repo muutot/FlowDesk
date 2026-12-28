@@ -10,11 +10,14 @@ import {
 import type { TodoItem } from "./types";
 import { Empty, Panel } from "./components";
 import { buildTodoTree, formatTodoTime } from "./todos";
+import { resolveListLoadState } from "./todoLoadState";
 
 type TodoArchiveProps = {
   /** Explicitly archived items, loaded only when this view is opened. */
   items: TodoItem[];
   loading: boolean;
+  /** Last archive load failure; kept separate from an empty archive. */
+  error?: string;
   busy: boolean;
   /** Open items, used to name the parent of an archived child. */
   activeItems: TodoItem[];
@@ -25,6 +28,7 @@ type TodoArchiveProps = {
   onUnarchive: (item: TodoItem) => void;
   onDelete: (item: TodoItem) => void;
   onClear: () => void;
+  onRetry?: () => void;
 };
 
 /**
@@ -36,6 +40,7 @@ type TodoArchiveProps = {
 export default function TodoArchive({
   items,
   loading,
+  error,
   busy,
   activeItems,
   totalCount,
@@ -44,6 +49,7 @@ export default function TodoArchive({
   onUnarchive,
   onDelete,
   onClear,
+  onRetry,
 }: TodoArchiveProps) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
@@ -75,6 +81,12 @@ export default function TodoArchive({
     }
     return counts;
   }, [items]);
+  const viewState = resolveListLoadState({
+    loading,
+    loaded: !loading,
+    error: error ?? "",
+    count: items.length,
+  });
 
   return (
     <Panel
@@ -109,12 +121,21 @@ export default function TodoArchive({
         </label>
       </div>
 
-      {loading && items.length === 0 ? (
+      {viewState === "loading" ? (
         <div className="loading-state">
           <LoaderCircle size={20} className="spinning" />
           <p>正在读取归档…</p>
         </div>
-      ) : items.length === 0 ? (
+      ) : viewState === "error" ? (
+        <div className="error-banner" role="alert">
+          <span>{error}</span>
+          {onRetry && (
+            <button type="button" onClick={onRetry}>
+              重试
+            </button>
+          )}
+        </div>
+      ) : viewState === "empty" ? (
         <Empty
           text="归档是空的"
           detail="在「已完成」里点击「归档」后，待办会收进这里；日常清单不显示，也不会在平时加载。"

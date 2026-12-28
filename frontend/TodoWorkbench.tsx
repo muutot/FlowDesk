@@ -1,11 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { GripVertical, Star } from "lucide-react";
+import { myDayEstimatedMinutes } from "./myDay";
 import {
-  myDayEstimatedMinutes,
-  reorderTargetForKey,
-  sameIdOrder,
-} from "./myDay";
+  commitDragSession,
+  moveDragSession,
+  reorderKeyAction,
+  startDragSession,
+  type DragSession,
+} from "./reorderGesture";
 import { refreshTip } from "./tip";
 import type { TodoChildStat, TodoItem } from "./types";
 import { Panel, Note } from "./components";
@@ -14,7 +17,6 @@ import {
   canJoinMyDay,
   dueState,
   formatDueLabel,
-  reorderByTargetIndex,
   todoStats,
 } from "./todos";
 
@@ -102,12 +104,7 @@ export default function TodoWorkbench({
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
   const [draggingHandleId, setDraggingHandleId] = useState<string | null>(null);
   const [reorderStatus, setReorderStatus] = useState("");
-  const draggingId = useRef<string | null>(null);
-  const dragOrderRef = useRef<string[] | null>(null);
-  const dragPointerId = useRef<number | null>(null);
-  const dragStartY = useRef(0);
-  const dragActive = useRef(false);
-  const savedOrderRef = useRef<string[]>([]);
+  const dragSessionRef = useRef<DragSession | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const tipSyncRef = useRef(false);
   const currentIds = selectedItems.map((entry) => entry.id);
@@ -119,18 +116,14 @@ export default function TodoWorkbench({
   };
 
   const finishDrag = (cancel = false) => {
-    const dragged = draggingId.current;
-    const next = dragOrderRef.current;
-    const list = listRef.current;
-    const pointerId = dragPointerId.current;
-    if (dragged === null && pointerId === null) return;
-    draggingId.current = null;
-    dragOrderRef.current = null;
-    dragPointerId.current = null;
-    dragActive.current = false;
+    const session = dragSessionRef.current;
+    if (!session) return;
+    dragSessionRef.current = null;
     setDraggingHandleId(null);
     setDropTargetId(null);
     setDragOrder(null);
+    const list = listRef.current;
+    const pointerId = session.pointerId;
     if (list && pointerId !== null) {
       try {
         if (list.hasPointerCapture(pointerId))
@@ -139,27 +132,19 @@ export default function TodoWorkbench({
         // Capture may already be released by the browser.
       }
     }
-    if (cancel || !dragged || !next) return;
     // A mid-drag selection change (for example a second touch removing a row)
     // invalidates the pointer-down baseline; its target index would land
     // somewhere else, so drop the gesture instead of committing it.
-    if (!sameIdOrder(currentIdsRef.current, savedOrderRef.current)) return;
-    const before = savedOrderRef.current;
-    if (sameIdOrder(next, before)) return;
-    const targetIndex = next.indexOf(dragged);
-    if (targetIndex < 0 || targetIndex >= currentIdsRef.current.length) return;
+    const commit = commitDragSession(session, {
+      cancelled: cancel,
+      currentIds: currentIdsRef.current,
+    });
+    if (commit.kind !== "commit") return;
     const title =
-      selectedItems.find((entry) => entry.id === dragged)?.title ?? dragged;
-    announceReorder(title, targetIndex, currentIdsRef.current.length);
-    onReorder?.(dragged, targetIndex);
-  };
-
-  const dragRowIndexAt = (clientY: number, rows: HTMLElement[]): number => {
-    for (let index = 0; index < rows.length; index++) {
-      const rect = rows[index].getBoundingClientRect();
-      if (clientY >= rect.top && clientY <= rect.bottom) return index;
-    }
-    return -1;
+      selectedItems.find((entry) => entry.id === commit.draggedId)?.title ??
+      commit.draggedId;
+    announceReorder(title, commit.targetIndex, currentIdsRef.current.length);
+    onReorder?.(commit.draggedId, commit.targetIndex);
   };
 
   const onDragHandlePointerDown = (
@@ -170,7 +155,7 @@ export default function TodoWorkbench({
       event.button !== 0 ||
       busy ||
       selectedItems.length < 2 ||
-      draggingId.current
+      dragSessionRef.current
     )
       return;
     event.preventDefault();
@@ -178,12 +163,12 @@ export default function TodoWorkbench({
     const list = listRef.current;
     if (!list) return;
     list.setPointerCapture(event.pointerId);
-    dragPointerId.current = event.pointerId;
-    dragStartY.current = event.clientY;
-    dragActive.current = false;
-    draggingId.current = item.id;
-    savedOrderRef.current = currentIdsRef.current;
-    dragOrderRef.current = null;
+    dragSessionRef.current = startDragSession({
+      draggedId: item.id,
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      order: currentIdsRef.current,
+    });
     setDraggingHandleId(item.id);
     setDragOrder(null);
     setDropTargetId(null);
@@ -193,48 +178,45 @@ export default function TodoWorkbench({
   // or the WebView retargets pointer events.
   useEffect(() => {
     const onMove = (event: PointerEvent) => {
-      const dragged = draggingId.current;
+      const session = dragSessionRef.current;
       const list = listRef.current;
-      if (!dragged || !list || dragPointerId.current !== event.pointerId)
-        return;
-      if (!sameIdOrder(currentIdsRef.current, savedOrderRef.current)) {
-        finishDrag(true);
-        return;
-      }
-      if (
-        !dragActive.current &&
-        Math.abs(event.clientY - dragStartY.current) < 4
-      )
-        return;
-      dragActive.current = true;
+      if (!session || !list) return;
       const rows = Array.from(
         list.querySelectorAll<HTMLElement>("li.todo-my-day-row[data-todo-id]"),
       );
-      const targetIndex = dragRowIndexAt(event.clientY, rows);
-      if (targetIndex < 0) return;
-      const next = reorderByTargetIndex(
-        savedOrderRef.current,
-        dragged,
-        targetIndex,
-      );
+      const outcome = moveDragSession(session, {
+        pointerId: event.pointerId,
+        clientY: event.clientY,
+        currentIds: currentIdsRef.current,
+        rows,
+      });
+      if (outcome.status === "ignore") return;
+      if (outcome.status === "abort") {
+        finishDrag(true);
+        return;
+      }
+      if (outcome.status === "pending") {
+        dragSessionRef.current = outcome.session;
+        return;
+      }
+      dragSessionRef.current = outcome.session;
       // Highlight the row at the new slot (the dragged row after the preview
       // re-renders) instead of the pre-reorder row under the pointer, which
       // would flip the highlight on the next move.
-      setDropTargetId(next[targetIndex] ?? null);
-      if (next.some((id, index) => id !== dragOrderRef.current?.[index])) {
-        dragOrderRef.current = next;
-        setDragOrder(next);
-      }
+      setDropTargetId(outcome.targetId);
+      if (outcome.orderChanged) setDragOrder(outcome.order);
     };
     const onUp = (event: PointerEvent) => {
-      if (dragPointerId.current !== event.pointerId) return;
+      const session = dragSessionRef.current;
+      if (!session || session.pointerId !== event.pointerId) return;
       event.preventDefault();
       finishDrag();
     };
     // In WebView2 a native gesture can emit pointercancel before pointerup;
     // treat it as a release, not an abort, so slight movement never drops a drag.
     const onCancel = (event: PointerEvent) => {
-      if (dragPointerId.current !== event.pointerId) return;
+      const session = dragSessionRef.current;
+      if (!session || session.pointerId !== event.pointerId) return;
       finishDrag();
     };
     const onBlur = () => finishDrag();
@@ -382,17 +364,25 @@ export default function TodoWorkbench({
           onKeyDown={(e) => {
             if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
             e.preventDefault();
-            if (draggingId.current || busy || total < 2 || !onReorder) return;
-            const targetIndex = reorderTargetForKey(index, e.key, total);
-            if (targetIndex === null) {
-              setReorderStatus(
-                `「${item.title}」已在${e.key === "ArrowUp" ? "最前" : "最后"}`,
-              );
+            const action = reorderKeyAction({
+              key: e.key,
+              index,
+              total,
+              title: item.title,
+              busy,
+              dragging: dragSessionRef.current !== null,
+              canReorder: onReorder !== undefined,
+            });
+            if (action.status === "ignore" || action.status === "blocked")
+              return;
+            if (action.status === "boundary") {
+              setReorderStatus(action.message);
               return;
             }
+            if (!onReorder) return;
             tipSyncRef.current = true;
-            announceReorder(item.title, targetIndex, total);
-            onReorder(item.id, targetIndex);
+            announceReorder(item.title, action.targetIndex, total);
+            onReorder(item.id, action.targetIndex);
           }}
         >
           <GripVertical size={13} aria-hidden="true" />

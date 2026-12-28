@@ -315,6 +315,7 @@ export function DropdownSelect<T extends string | number>({
     <div
       ref={menuRef}
       className="app-sort-menu portal"
+      data-popup-layer
       style={{
         left: menuPos?.left ?? 0,
         top: menuPos?.top ?? 0,

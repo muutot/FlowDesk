@@ -547,9 +547,36 @@ describe("我的今天首屏加载生命周期", () => {
     expect(loaded.state.leftoverFrom).toBe("2026-12-30");
   });
 
+  it("同一 items/myDay 引用在跨午夜重算时滚动 My Today", () => {
+    const beforeMidnight = new Date(2026, 11, 31, 23, 59);
+    const afterMidnight = new Date(2027, 0, 1, 0, 1);
+    const items = [item("a"), item("b")];
+    const saved = state({
+      day: "2026-12-31",
+      selectedIds: ["a"],
+      focusIds: ["a"],
+    });
+    const before = reconcileLoadedMyDay(saved, items, true, beforeMidnight);
+    expect(before.rolled).toBe(false);
+    expect(before.state.selectedIds).toEqual(["a"]);
+    const after = reconcileLoadedMyDay(saved, items, true, afterMidnight);
+    expect(after.rolled).toBe(true);
+    expect(after.state.selectedIds).toEqual([]);
+    expect(after.state.leftoverIds).toEqual(["a"]);
+    expect(after.state.leftoverFrom).toBe("2026-12-31");
+    expect(after.clockBack).toBe(false);
+  });
+
   it("页面在首次加载成功前不 reconcile，异步加入今天用函数式更新", () => {
     expect(todoPageSource).toMatch(
-      /reconcileLoadedMyDay\(\s*myDay,\s*items,\s*itemsLoaded\s*\)/,
+      /reconcileLoadedMyDay\(\s*myDay,\s*items,\s*itemsLoaded,\s*now\s*\)/,
+    );
+    expect(todoPageSource).toContain("const todayKey = todayKeyOf(now);");
+    expect(todoPageSource).toMatch(
+      /\[itemsLoaded,\s*items,\s*myDay,\s*todayKey\]/,
+    );
+    expect(todoPageSource).toMatch(
+      /\[searched,\s*smartView,\s*activeFilter,\s*myDaySelectedIds,\s*todayKey\]/,
     );
     expect(todoPageSource).toMatch(
       /if \(todoResult\.status === "fulfilled"\) \{\s*setItems\(todoResult\.value\);\s*setItemsLoaded\(true\);/,

@@ -89,6 +89,96 @@ export type DateTimeSegmentResult = {
   value: DateTimeValue | null;
 };
 
+/** Apply a complete draft (popup pick / calendar day) and report the wire
+ *  value to emit, or null when the committed value did not change. Exported
+ *  for tests. */
+export function applyDateTimeDraft(
+  draft: DateTimeDraft,
+  next: DateTimeDraft,
+  showSeconds = true,
+): DateTimeSegmentResult {
+  const before = dateTimeValueFromDraft(draft, showSeconds);
+  const value = dateTimeValueFromDraft(next, showSeconds);
+  const changed = value.date !== before.date || value.time !== before.time;
+  return { draft: next, value: changed ? value : null };
+}
+
+/** Select one hour/minute/second column value in the time popup. Keeping the
+ *  date empty never emits a time-only model value. Exported for tests. */
+export function selectDateTimeColumn(
+  draft: DateTimeDraft,
+  column: number,
+  value: number,
+  showSeconds = true,
+): DateTimeSegmentResult {
+  if (column !== 0 && column !== 1 && column !== 2)
+    return { draft, value: null };
+  const max = column === 0 ? 23 : 59;
+  if (!Number.isInteger(value) || value < 0 || value > max)
+    return { draft, value: null };
+  const vals = [
+    draft.hour || "0",
+    draft.minute || "0",
+    showSeconds ? draft.second || "0" : "0",
+  ];
+  vals[column] = pad(value);
+  return applyDateTimeDraft(
+    draft,
+    {
+      ...draft,
+      hour: pad(Number(vals[0])),
+      minute: pad(Number(vals[1])),
+      second: pad(Number(vals[2])),
+    },
+    showSeconds,
+  );
+}
+
+/** Pick a day from the calendar popup, keeping the typed time intact. */
+export function selectDateTimeDay(
+  draft: DateTimeDraft,
+  year: number,
+  month: number,
+  day: number,
+  showSeconds = true,
+): DateTimeSegmentResult {
+  if (
+    !Number.isInteger(year) ||
+    year < 1 ||
+    year > 9999 ||
+    !Number.isInteger(month) ||
+    month < 1 ||
+    month > 12 ||
+    !Number.isInteger(day) ||
+    day < 1 ||
+    day > maxDaysInMonth(year, month)
+  )
+    return { draft, value: null };
+  return applyDateTimeDraft(
+    draft,
+    {
+      ...draft,
+      year: pad(year, 4),
+      month: pad(month),
+      day: pad(day),
+    },
+    showSeconds,
+  );
+}
+
+/** Replace the visible draft when the parent sends a new value, but keep
+ *  partially typed segments for the echo of our own onChange. */
+export function resolveDateTimeSync(
+  previous: DateTimeValue,
+  next: DateTimeValue,
+  emitted: DateTimeValue | null,
+): DateTimeDraft | null {
+  if (previous.date === next.date && previous.time === next.time) return null;
+  if (emitted && emitted.date === next.date && emitted.time === next.time)
+    return null;
+  return dateTimeDraftFromValue(next.date, next.time);
+}
+
 /** Apply one typed segment to the draft. Non-digits and text beyond the
  *  segment width are ignored; impossible values leave the draft untouched.
  *  Completed segments stay in the draft when focus moves on, so a value can be
@@ -100,7 +190,6 @@ export function editDateTimeSegment(
   rawInput: string,
   showSeconds = true,
 ): DateTimeSegmentResult {
-  const before = dateTimeValueFromDraft(draft, showSeconds);
   const spec = SEGMENT_LIMITS[segment];
   const raw = rawInput.replace(/\D/g, "").slice(0, spec.width);
   if (raw !== "" && !inRange(raw, spec.min, spec.max, spec.width))
@@ -125,9 +214,7 @@ export function editDateTimeSegment(
   ) {
     next = { ...next, day: "" };
   }
-  const value = dateTimeValueFromDraft(next, showSeconds);
-  const changed = value.date !== before.date || value.time !== before.time;
-  return { draft: next, value: changed ? value : null };
+  return applyDateTimeDraft(draft, next, showSeconds);
 }
 
 /** Full wire-format validation for typed date/time segments. Exported for tests. */
@@ -284,11 +371,12 @@ export function DateTimeFields({
   useEffect(() => {
     const previous = propsRef.current;
     if (previous.date === date && previous.time === time) return;
-    propsRef.current = { date, time };
+    const next = { date, time };
+    propsRef.current = next;
     const emitted = emittedRef.current;
     emittedRef.current = null;
-    if (emitted && emitted.date === date && emitted.time === time) return;
-    setDraft(dateTimeDraftFromValue(date, time));
+    const reset = resolveDateTimeSync(previous, next, emitted);
+    if (reset) setDraft(reset);
   }, [date, time]);
   const [open, setOpen] = useState<null | "time" | "date">(null);
   const [viewMonth, setViewMonth] = useState<CalendarMonth | null>(null);
@@ -313,18 +401,13 @@ export function DateTimeFields({
     onChange(value.date, value.time);
   };
 
-  const applyDraft = (next: DateTimeDraft) => {
-    const before = dateTimeValueFromDraft(draft, showSeconds);
-    const value = dateTimeValueFromDraft(next, showSeconds);
-    setDraft(next);
-    if (value.date !== before.date || value.time !== before.time)
-      emitValue(value);
+  const applyUpdate = (update: DateTimeSegmentResult) => {
+    if (update.draft !== draft) setDraft(update.draft);
+    if (update.value) emitValue(update.value);
   };
 
   const applySegment = (segment: DateTimeSegment, raw: string) => {
-    const result = editDateTimeSegment(draft, segment, raw, showSeconds);
-    if (result.draft !== draft) setDraft(result.draft);
-    if (result.value) emitValue(result.value);
+    applyUpdate(editDateTimeSegment(draft, segment, raw, showSeconds));
   };
 
   const place = () => {
@@ -395,7 +478,9 @@ export function DateTimeFields({
 
   const view = (() => {
     if (!open) return null;
-    const backdrop = <div ref={bindBackdrop} className="dt-backdrop" />;
+    const backdrop = (
+      <div ref={bindBackdrop} className="dt-backdrop" data-popup-layer />
+    );
     if (open === "time") {
       return (
         <>
@@ -403,6 +488,7 @@ export function DateTimeFields({
           <div
             ref={popRef}
             className="app-sort-menu portal dt-time-pop"
+            data-popup-layer
             role="dialog"
             aria-label="选择时间"
             style={{ left: pos?.left ?? 0, top: pos?.top ?? 0 }}
@@ -425,20 +511,16 @@ export function DateTimeFields({
                           className={
                             cur !== "" && Number(cur) === n ? "selected" : ""
                           }
-                          onClick={() => {
-                            const vals = [
-                              draft.hour || "0",
-                              draft.minute || "0",
-                              showSeconds ? draft.second || "0" : "0",
-                            ];
-                            vals[ci] = pad(n);
-                            applyDraft({
-                              ...draft,
-                              hour: pad(Number(vals[0])),
-                              minute: pad(Number(vals[1])),
-                              second: pad(Number(vals[2])),
-                            });
-                          }}
+                          onClick={() =>
+                            applyUpdate(
+                              selectDateTimeColumn(
+                                draft,
+                                ci,
+                                n,
+                                showSeconds,
+                              ),
+                            )
+                          }
                         >
                           {pad(n)}
                         </button>
@@ -465,6 +547,7 @@ export function DateTimeFields({
         <div
           ref={popRef}
           className="app-sort-menu portal dt-date-pop"
+          data-popup-layer
           role="dialog"
           aria-label="选择日期"
           style={{ left: pos?.left ?? 0, top: pos?.top ?? 0 }}
@@ -477,12 +560,15 @@ export function DateTimeFields({
               setViewMonth(shiftCalendarMonth(calendarView, delta))
             }
             onSelectDay={(day) => {
-              applyDraft({
-                ...draft,
-                year: pad(calendarView.year, 4),
-                month: pad(calendarView.month),
-                day: pad(day),
-              });
+              applyUpdate(
+                selectDateTimeDay(
+                  draft,
+                  calendarView.year,
+                  calendarView.month,
+                  day,
+                  showSeconds,
+                ),
+              );
               setOpen(null);
             }}
           />

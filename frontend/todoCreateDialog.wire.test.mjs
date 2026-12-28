@@ -105,6 +105,16 @@ describe("清单页新增弹窗", () => {
     expect(close).toContain('setCreateError("");');
     expect(close).toContain("setDialog(null);");
     expect(close).not.toContain("setError(");
+    const busyGuard = close.indexOf("if (busy) return;");
+    for (const reset of [
+      'setDraft("")',
+      "setCancelledQuickAddTokens([])",
+      "setQuickAddJoinMyDay(false)",
+    ]) {
+      const at = close.indexOf(reset);
+      expect(at).toBeGreaterThan(busyGuard);
+      expect(at).toBeLessThan(close.indexOf("setDialog(null);"));
+    }
     // Plain browser preview cannot save: say so inside the modal and let
     // TodoModal fall back from the disabled input to an enabled control.
     expect(dialog).toContain("浏览器预览不会保存待办");

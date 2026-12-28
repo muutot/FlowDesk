@@ -206,6 +206,13 @@ export type TodoSummary = {
   done_today: number;
   children: Record<string, TodoChildStat>;
 };
+/** Load-time health of one local JSON store (`todos.json` / `meetings.json`). */
+export type StoreHealth = {
+  path: string;
+  read_only: boolean;
+  load_error: string | null;
+  quarantined_to: string | null;
+};
 /** Fields accepted when creating a todo; every field but `title` is optional. */
 export type TodoInput = {
   title: string;

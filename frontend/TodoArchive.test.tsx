@@ -60,6 +60,17 @@ describe("归档页签", () => {
     expect(html).not.toContain("归档是空的");
   });
 
+  it("加载失败时显示错误文本与重试按钮，不显示空归档", () => {
+    const html = renderArchive([], {
+      error: "读取归档失败：IPC 拒绝",
+      onRetry: () => {},
+    });
+    expect(html).toContain("读取归档失败：IPC 拒绝");
+    expect(html).toContain("重试");
+    expect(html).not.toContain("归档是空的");
+    expect(html).toMatch(/<button[^>]*>重试<\/button>/);
+  });
+
   it("没有归档项时显示空状态，清空按钮禁用", () => {
     const html = renderArchive([]);
     expect(html).toContain("归档是空的");
