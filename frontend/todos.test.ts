@@ -18,8 +18,11 @@ import {
   childProgress,
   descendantStats,
   dueState,
+  filterTodoParentTree,
   filterTodos,
   findTodoNode,
+  findTodoParentNode,
+  flattenTodoParentRows,
   formatDueLabel,
   formatTodoTime,
   formatTodosMarkdown,
@@ -29,7 +32,9 @@ import {
   monthGrid,
   reparentTodoError,
   resolveTodoParentDrop,
+  todoParentAncestorIds,
   todoParentOptions,
+  todoParentTree,
   todoSubtreeHeight,
   parseChildView,
   parseTags,
@@ -690,6 +695,121 @@ describe("修改父项（重新挂载）", () => {
     expect(todoParentOptions(capped, "x").map((o) => o.id)).not.toContain("p");
     // The current parent stays selectable even when the group is full.
     expect(todoParentOptions(capped, "k0").map((o) => o.id)).toContain("p");
+  });
+
+  it("父项候选按树层级组织，默认只显示顶层并逐级展开", () => {
+    const tree = todoParentTree(all, "a1");
+    expect(tree.map((node) => node.id)).toEqual(["r"]);
+    expect(tree[0].selectable).toBe(true);
+    expect(tree[0].children.map((node) => node.id)).toEqual(["b", "a"]);
+    expect(tree[0].children[1].children.map((node) => node.id)).toEqual(["a2"]);
+    expect(tree[0].children[1].children[0].depth).toBe(3);
+    expect(tree[0].children[1].children[0].path).toEqual(["根", "A", "A2"]);
+    expect(findTodoParentNode(tree, "a2")?.title).toBe("A2");
+    expect(findTodoParentNode(tree, "a1")).toBeNull();
+    expect(todoParentAncestorIds(tree, "a2")).toEqual(["r", "a"]);
+    expect(todoParentAncestorIds(tree, "r")).toEqual([]);
+    expect(todoParentAncestorIds(tree, "missing")).toEqual([]);
+    // Default collapsed: only the root is visible, not its descendants.
+    expect(
+      flattenTodoParentRows(tree, () => false).map((row) => row.node.id),
+    ).toEqual(["r"]);
+    // Expanding one level reveals only direct children.
+    expect(
+      flattenTodoParentRows(tree, (id) => id === "r").map((row) => row.node.id),
+    ).toEqual(["r", "b", "a"]);
+    expect(
+      flattenTodoParentRows(tree, (id) => id === "r" || id === "a").map(
+        (row) => row.node.id,
+      ),
+    ).toEqual(["r", "b", "a", "a2"]);
+    expect(todoParentTree(all, "r")).toEqual([]);
+    expect(todoParentTree(all, "missing")).toEqual([]);
+  });
+
+  it("超出深度上限的父项分支从候选树中剪除", () => {
+    const t1 = item({ id: "t1", title: "目标 1" });
+    const t2 = item({ id: "t2", parent_id: "t1", sort_order: 0 });
+    const t3 = item({ id: "t3", parent_id: "t2", sort_order: 0 });
+    const t4 = item({ id: "t4", parent_id: "t3", sort_order: 0 });
+    const moving = item({ id: "m", title: "待移动" });
+    const leaf = item({ id: "m1", parent_id: "m", sort_order: 0 });
+    const depthItems = [t1, t2, t3, t4, moving, leaf];
+    // m is two levels tall: level 3 + 2 fits exactly, level 4 would exceed 5.
+    const tree = todoParentTree(depthItems, "m");
+    expect(tree.map((node) => node.id)).toEqual(["t1"]);
+    expect(tree[0].children.map((node) => node.id)).toEqual(["t2"]);
+    expect(tree[0].children[0].children.map((node) => node.id)).toEqual(["t3"]);
+    expect(tree[0].children[0].children[0].children).toEqual([]);
+    expect(todoParentOptions(depthItems, "m").map((o) => o.id)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+    ]);
+    // The leaf fits under t4 (4 + 1 = 5), so the full chain stays available.
+    expect(todoParentOptions(depthItems, "m1").map((o) => o.id)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+      "t4",
+      "m",
+    ]);
+  });
+
+  it("已满父项作为不可选分组保留，仍可展开选择其子项", () => {
+    const capParent = item({ id: "p", title: "满员父项" });
+    const kids = Array.from({ length: TODO_MAX_CHILDREN }, (_, index) =>
+      item({ id: `k${index}`, parent_id: "p", sort_order: index }),
+    );
+    const extra = item({ id: "x", title: "额外" });
+    const capped = [capParent, ...kids, extra];
+    const tree = todoParentTree(capped, "x");
+    expect(tree).toHaveLength(1);
+    expect(tree[0].id).toBe("p");
+    expect(tree[0].selectable).toBe(false);
+    expect(tree[0].reason).toBe(TODO_TOO_MANY_CHILDREN_ERROR);
+    expect(tree[0].children).toHaveLength(TODO_MAX_CHILDREN);
+    expect(tree[0].children[0].selectable).toBe(true);
+    expect(todoParentOptions(capped, "x").map((o) => o.id)).not.toContain("p");
+    expect(todoParentOptions(capped, "x")).toHaveLength(TODO_MAX_CHILDREN);
+    const current = todoParentTree(capped, "k0");
+    expect(current[0].id).toBe("p");
+    expect(current[0].selectable).toBe(true);
+    expect(current[0].children).toHaveLength(TODO_MAX_CHILDREN - 1);
+    // Searching the group title still exposes its branches: the group itself
+    // cannot be chosen, but its selectable children must stay reachable.
+    const found = filterTodoParentTree(tree, "满员父项");
+    expect(found).toHaveLength(1);
+    expect(found[0].matched).toBe(true);
+    expect(found[0].selectable).toBe(false);
+    expect(found[0].children).toHaveLength(TODO_MAX_CHILDREN);
+    expect(found[0].children[0].matched).toBe(false);
+  });
+
+  it("搜索父项保留祖先路径并标记真正匹配的行", () => {
+    const tree = todoParentTree(all, "a1");
+    const found = filterTodoParentTree(tree, "A2");
+    expect(found).toHaveLength(1);
+    expect(found[0].id).toBe("r");
+    expect(found[0].matched).toBe(false);
+    expect(found[0].children.map((node) => node.id)).toEqual(["a"]);
+    expect(found[0].children[0].matched).toBe(false);
+    expect(found[0].children[0].children.map((node) => node.id)).toEqual([
+      "a2",
+    ]);
+    expect(found[0].children[0].children[0].matched).toBe(true);
+    expect(filterTodoParentTree(tree, "zzz")).toEqual([]);
+    expect(filterTodoParentTree(tree, "  ")).toBe(tree);
+    const broad = filterTodoParentTree(tree, "A");
+    expect(broad[0].matched).toBe(false);
+    expect(broad[0].children.map((node) => node.id)).toEqual(["a"]);
+    expect(broad[0].children[0].matched).toBe(true);
+    expect(broad[0].children[0].children.map((node) => node.id)).toEqual([
+      "a2",
+    ]);
+    const rootMatch = filterTodoParentTree(tree, "根");
+    expect(rootMatch.map((node) => node.id)).toEqual(["r"]);
+    expect(rootMatch[0].matched).toBe(true);
   });
 
   it("拖动落点解析：设子项、设顶层、无效与无变化", () => {

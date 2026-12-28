@@ -553,12 +553,32 @@ export type TodoParentOption = {
   path: string[];
 };
 
-/** Active todos that can become the parent of `itemId`, in tree order. */
-export function todoParentOptions(
+/**
+ * One parent picker row. Ineligible ancestors with eligible descendants are
+ * kept as non-selectable group rows so deeper levels stay reachable.
+ */
+export type TodoParentNode = {
+  id: string;
+  title: string;
+  /** 1-based level of the candidate itself. */
+  depth: number;
+  /** Titles from the root down to the candidate. */
+  path: string[];
+  /** Whether this row itself can become the new parent. */
+  selectable: boolean;
+  /** Why an ineligible group row cannot be chosen. */
+  reason?: string;
+  /** Search state: false for an ancestor kept only as path context. */
+  matched?: boolean;
+  children: TodoParentNode[];
+};
+
+/** Active todos that can become the parent of `itemId`, as a tree. */
+export function todoParentTree(
   items: TodoItem[],
   itemId: string,
   repeatRule?: string | null,
-): TodoParentOption[] {
+): TodoParentNode[] {
   const item = items.find((entry) => entry.id === itemId);
   if (!item || item.done || item.archived) return [];
   const effectiveRepeat =
@@ -608,29 +628,198 @@ export function todoParentOptions(
     return depthMemo.get(id) ?? 1;
   };
   const currentParentId = item.parent_id;
-  const options: TodoParentOption[] = [];
-  const walk = (node: TodoNode, path: string[]) => {
-    const nextPath = [...path, node.item.title];
-    const id = node.item.id;
-    const parentDepth = depthOf(id);
-    const otherChildren =
-      (childCount.get(id) ?? 0) - (currentParentId === id ? 1 : 0);
-    if (
-      !blocked.has(id) &&
-      (currentParentId === id || otherChildren < TODO_MAX_CHILDREN) &&
-      parentDepth + itemHeight <= TODO_MAX_DEPTH
-    ) {
-      options.push({
+  // Resolve depths in the same pre-order the old flat walk used. For
+  // hand-edited parent loops, depthOf memoizes along the walk order, so this
+  // keeps the tree and flat options consistent with the previous behavior.
+  const depthByNode = new Map<string, number>();
+  const depthStack: TodoNode[] = [];
+  for (let i = forest.length - 1; i >= 0; i--) depthStack.push(forest[i]);
+  while (depthStack.length > 0) {
+    const node = depthStack.pop()!;
+    depthByNode.set(node.item.id, depthOf(node.item.id));
+    for (let i = node.children.length - 1; i >= 0; i--)
+      depthStack.push(node.children[i]);
+  }
+  const roots: TodoParentNode[] = [];
+  type Frame = {
+    node: TodoNode;
+    path: string[];
+    children: TodoParentNode[];
+    next: number;
+  };
+  for (const root of forest) {
+    if (blocked.has(root.item.id)) continue;
+    const frames: Frame[] = [{ node: root, path: [], children: [], next: 0 }];
+    while (frames.length > 0) {
+      const frame = frames[frames.length - 1];
+      if (frame.next < frame.node.children.length) {
+        const child = frame.node.children[frame.next++];
+        if (!blocked.has(child.item.id)) {
+          frames.push({
+            node: child,
+            path: [...frame.path, frame.node.item.title],
+            children: [],
+            next: 0,
+          });
+        }
+        continue;
+      }
+      frames.pop();
+      const id = frame.node.item.id;
+      const parentDepth = depthByNode.get(id) ?? depthOf(id);
+      const otherChildren =
+        (childCount.get(id) ?? 0) - (currentParentId === id ? 1 : 0);
+      const fitsChildren =
+        currentParentId === id || otherChildren < TODO_MAX_CHILDREN;
+      const fitsDepth = parentDepth + itemHeight <= TODO_MAX_DEPTH;
+      const selectable = fitsChildren && fitsDepth;
+      if (!selectable && frame.children.length === 0) continue;
+      const result: TodoParentNode = {
         id,
-        title: node.item.title,
+        title: frame.node.item.title,
+        depth: frame.node.depth,
+        path: [...frame.path, frame.node.item.title],
+        selectable,
+        ...(selectable
+          ? {}
+          : {
+              reason: !fitsDepth
+                ? TODO_DEPTH_ERROR
+                : TODO_TOO_MANY_CHILDREN_ERROR,
+            }),
+        children: frame.children,
+      };
+      const parent = frames[frames.length - 1];
+      if (parent) parent.children.push(result);
+      else roots.push(result);
+    }
+  }
+  return roots;
+}
+
+/** Active todos that can become the parent of `itemId`, in tree order. */
+export function todoParentOptions(
+  items: TodoItem[],
+  itemId: string,
+  repeatRule?: string | null,
+): TodoParentOption[] {
+  const options: TodoParentOption[] = [];
+  const stack = [...todoParentTree(items, itemId, repeatRule)].reverse();
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.selectable) {
+      options.push({
+        id: node.id,
+        title: node.title,
         depth: node.depth,
-        path: nextPath,
+        path: node.path,
       });
     }
-    for (const child of node.children) walk(child, nextPath);
-  };
-  for (const root of forest) walk(root, []);
+    for (let i = node.children.length - 1; i >= 0; i--)
+      stack.push(node.children[i]);
+  }
   return options;
+}
+
+/** Narrow a parent tree to matches plus the ancestor path needed to reach
+ *  them. A blank query returns the original tree. */
+export function filterTodoParentTree(
+  nodes: TodoParentNode[],
+  query: string,
+): TodoParentNode[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return nodes;
+  const matches = (node: TodoParentNode) =>
+    node.title.toLowerCase().includes(needle) ||
+    node.id.toLowerCase().includes(needle);
+  const asContext = (node: TodoParentNode): TodoParentNode => ({
+    ...node,
+    matched: false,
+    children: node.children.map(asContext),
+  });
+  const walk = (node: TodoParentNode): TodoParentNode | null => {
+    const children = node.children
+      .map(walk)
+      .filter((child): child is TodoParentNode => child !== null);
+    const matched = matches(node);
+    if (!matched && children.length === 0) return null;
+    // A non-selectable group cannot be chosen itself, so a query that only
+    // matches its title still needs its branches to reach selectable children.
+    if (matched && !node.selectable && children.length === 0) {
+      return {
+        ...node,
+        matched,
+        children: node.children.map(asContext),
+      };
+    }
+    return { ...node, matched, children };
+  };
+  return nodes
+    .map(walk)
+    .filter((node): node is TodoParentNode => node !== null);
+}
+
+/** Find one node by id inside a parent tree. */
+export function findTodoParentNode(
+  nodes: TodoParentNode[],
+  id: string,
+): TodoParentNode | null {
+  if (!id) return null;
+  const stack = [...nodes];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.id === id) return node;
+    for (let i = node.children.length - 1; i >= 0; i--)
+      stack.push(node.children[i]);
+  }
+  return null;
+}
+
+/** Ids of every ancestor of `id` in a parent tree, root first. */
+export function todoParentAncestorIds(
+  nodes: TodoParentNode[],
+  id: string,
+): string[] {
+  if (!id) return [];
+  const stack: { node: TodoParentNode; ancestors: string[] }[] = [];
+  for (let i = nodes.length - 1; i >= 0; i--)
+    stack.push({ node: nodes[i], ancestors: [] });
+  while (stack.length > 0) {
+    const { node, ancestors } = stack.pop()!;
+    if (node.id === id) return ancestors;
+    const nextAncestors = [...ancestors, node.id];
+    for (let i = node.children.length - 1; i >= 0; i--)
+      stack.push({ node: node.children[i], ancestors: nextAncestors });
+  }
+  return [];
+}
+
+export type TodoParentRow = {
+  node: TodoParentNode;
+  expanded: boolean;
+  hasChildren: boolean;
+};
+
+/** Flatten a parent tree to the rows currently visible: children appear only
+ *  under an expanded ancestor, one level at a time. */
+export function flattenTodoParentRows(
+  nodes: TodoParentNode[],
+  isExpanded: (id: string) => boolean,
+): TodoParentRow[] {
+  const rows: TodoParentRow[] = [];
+  const stack: TodoParentNode[] = [];
+  for (let i = nodes.length - 1; i >= 0; i--) stack.push(nodes[i]);
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const hasChildren = node.children.length > 0;
+    const expanded = hasChildren && isExpanded(node.id);
+    rows.push({ node, expanded, hasChildren });
+    if (expanded) {
+      for (let i = node.children.length - 1; i >= 0; i--)
+        stack.push(node.children[i]);
+    }
+  }
+  return rows;
 }
 
 export type TodoParentDrop = { itemId: string; parentId: string | null };

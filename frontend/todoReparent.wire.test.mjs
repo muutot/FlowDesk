@@ -5,6 +5,7 @@ const read = (name) =>
   fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 const page = read("TodoPage.tsx");
 const detail = read("TodoDetail.tsx");
+const picker = read("TodoParentPicker.tsx");
 const todos = read("todos.ts");
 const types = read("types.ts");
 const service = read("service.ts");
@@ -17,7 +18,11 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
     expect(todos).toContain("export function todoSubtreeHeight(");
     expect(todos).toContain("export function isTodoDescendant(");
     expect(todos).toContain("export function reparentTodoError(");
+    expect(todos).toContain("export function todoParentTree(");
     expect(todos).toContain("export function todoParentOptions(");
+    expect(todos).toContain("export function filterTodoParentTree(");
+    expect(todos).toContain("export function todoParentAncestorIds(");
+    expect(todos).toContain("export function flattenTodoParentRows(");
     expect(todos).toContain("export function resolveTodoParentDrop(");
     expect(types).toContain("parent_id?: string | null;");
     expect(todos).toContain(
@@ -38,15 +43,39 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
     expect(detail).toContain("onReparented?.(patch.parent_id)");
   });
 
-  it("详情页提供可搜索父项选择器，完成/归档条目只读", () => {
+  it("详情页提供可搜索的层级父项选择器，完成/归档条目只读", () => {
     expect(detail).toContain(
-      "todoParentOptions(\n      items,\n      item.id,\n      draft.repeat_rule || null,",
+      "todoParentTree(items, item.id, draft.repeat_rule || null)",
     );
+    expect(detail).toContain("<TodoParentPicker");
     expect(detail).toContain('ariaLabel="父项"');
     expect(detail).toContain('searchPlaceholder="搜索父项标题"');
-    expect(detail).toContain('label: "无（顶层）"');
+    expect(detail).toContain("const selectedParentTitle = draft.parent_id");
+    expect(detail).toContain("fallbackTitle={selectedParentTitle}");
+    expect(detail).toContain("setDraft({ ...draft, parent_id: next })");
     expect(detail).toContain("已完成或已归档的待办不能修改父项");
     expect(detail).toContain("重复任务需先取消重复");
+  });
+
+  it("父项选择器默认折叠，点击箭头逐级展开并支持搜索", () => {
+    expect(picker).toContain('const TODO_PARENT_TOP_LABEL = "无（顶层）";');
+    expect(picker).toContain("buildTodoParentMenuRows");
+    expect(picker).toContain("filterTodoParentTree(nodes, query)");
+    expect(picker).toContain("openTodoParentExpansion(nodes, value)");
+    expect(picker).toContain("todoParentAncestorIds(nodes, value)");
+    expect(picker).toContain("firstTodoParentMatch(rows)");
+    expect(picker).toContain("resetTodoParentSearch");
+    expect(picker).toContain("toggleTodoParentExpansion");
+    expect(picker).toContain("flattenTodoParentRows(filtered, isExpanded)");
+    expect(picker).toContain(
+      "searchOverrides.get(id) ?? searchDefaultExpanded.has(id)",
+    );
+    expect(picker).toContain(
+      'aria-label={`${expanded ? "折叠" : "展开"} ${node.title}`}',
+    );
+    expect(picker).toContain("aria-expanded={expanded}");
+    expect(picker).toContain('aria-haspopup="listbox"');
+    expect(picker).toContain("createPortal(menu, document.body)");
   });
 
   it("清单页按拖动落点提交 parent_id 并支持设为顶层", () => {
@@ -81,10 +110,14 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
     expect(styles).toContain(".todo-root-drop {");
     expect(styles).toContain(".todo-root-drop.over {");
     expect(styles).toContain(".todo-field-hint {");
+    expect(styles).toContain(".todo-parent-row {");
+    expect(styles).toContain(".app-sort-menu button.todo-parent-toggle {");
+    expect(styles).toContain(".app-sort-menu button.todo-parent-option {");
   });
 
   it("README 说明修改父项与拖动层级", () => {
     expect(readme).toContain("详情页「父项」选择器");
+    expect(readme).toContain("按层级逐级展开");
     expect(readme).toContain("拖到顶部「拖到此处设为顶层」区域");
   });
 });

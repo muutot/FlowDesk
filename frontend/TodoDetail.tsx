@@ -18,6 +18,7 @@ import { DateTimeFields } from "./DateTimeFields";
 import { resolveDetailEscape } from "./escapeLayer";
 import { DropdownSelect } from "./components";
 import { PriorityPicker } from "./PriorityPicker";
+import TodoParentPicker from "./TodoParentPicker";
 import * as service from "./service";
 import type { MeetingItem, TodoChildStat, TodoItem, TodoPatch } from "./types";
 import {
@@ -46,7 +47,7 @@ import {
   leadDraftFor,
   leadToSeconds,
   reparentTodoError,
-  todoParentOptions,
+  todoParentTree,
   type LeadUnit,
   type TodoDetailDraft,
   type TodoNode,
@@ -360,36 +361,15 @@ export default function TodoDetail({
     [draft, item],
   );
   const parentEditable = !item.done && !item.archived;
-  const parentOptions = useMemo(() => {
-    const options = todoParentOptions(
-      items,
-      item.id,
-      draft.repeat_rule || null,
-    ).map((option) => ({
-      value: option.id,
-      label: `${"\u3000".repeat(Math.max(0, option.depth - 1))}${option.title}`,
-    }));
-    const selectedParentId = draft.parent_id;
-    if (
-      selectedParentId &&
-      !options.some((option) => option.value === selectedParentId)
-    ) {
-      const selectedParent = items.find(
-        (entry) => entry.id === selectedParentId,
-      );
-      options.unshift({
-        value: selectedParentId,
-        label: `当前选择：${selectedParent?.title ?? parent?.title ?? "未知父项"}`,
-      });
-    }
-    return [{ value: "", label: "无（顶层）" }, ...options];
-  }, [
-    items,
-    item.id,
-    parent?.title,
-    draft.parent_id,
-    draft.repeat_rule,
-  ]);
+  const parentTree = useMemo(
+    () => todoParentTree(items, item.id, draft.repeat_rule || null),
+    [items, item.id, draft.repeat_rule],
+  );
+  const selectedParentTitle = draft.parent_id
+    ? (items.find((entry) => entry.id === draft.parent_id)?.title ??
+      parent?.title ??
+      "未知父项")
+    : undefined;
   const parentLabel = item.parent_id
     ? (parent?.title ??
       items.find((entry) => entry.id === item.parent_id)?.title ??
@@ -1016,11 +996,11 @@ export default function TodoDetail({
           <label className="todo-field">
             <span>父项</span>
             {parentEditable ? (
-              <DropdownSelect
+              <TodoParentPicker
                 ariaLabel="父项"
                 value={draft.parent_id}
-                options={parentOptions}
-                searchable
+                nodes={parentTree}
+                fallbackTitle={selectedParentTitle}
                 searchPlaceholder="搜索父项标题"
                 onChange={(next: string) =>
                   setDraft({ ...draft, parent_id: next })
