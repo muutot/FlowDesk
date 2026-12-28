@@ -8,6 +8,13 @@ import { fileURLToPath } from "node:url";
 
 const AVX512_REGISTER =
   /\b(?:zmm(?:3[01]|2\d|1\d|\d)|(?:ymm|xmm)(?:3[01]|2\d|1[6-9])|k[0-7])\b/i;
+// In 64-bit mode 0x62 is the EVEX prefix, which can encode AVX-512VL
+// instructions that only use low-numbered xmm/ymm registers.
+const AVX512_EVEX = /^\s*(?:[0-9A-Fa-f]+:\s+)?62(?:\s|$)/i;
+// Mnemonics that only exist in the AVX-512 (including VL/DQ/BW/VBMI) sets.
+const AVX512_MNEMONIC =
+  /\b(?:vpternlog[qd]|vpopcnt[qdwb]|vpcompress[qdwb]|vpexpand[qdwb]|vpmullq|vpermb|vpermw|vpermt2(?:ps|pd|[bdwq])|vpermi2(?:ps|pd|[bdwq])|vpmov[bwdq]2m|vpmovm2[bwdq]|vpblendm[bdwq]|vblendmp[ds]|vshuf[fi](?:32x4|64x2)|valign[qd]|vprol(?:vd|vq|[dq])|vpror(?:vd|vq|[dq])|vpshld(?:vd|vq|[wdq])|vpshrd(?:vd|vq|[wdq])|vpconflict[qd]|vplzcnt[qd]|vp2intersect[qd]|vpcmpu?[bdwq]|vptest(?:n)?m[bdwq]|vmovdqu(?:8|16|32|64)|vmovdqa(?:32|64)|vpxor[qd]|vpand(?:n)?[dq]|vpor[qd]|vfpclass(?:ps|pd|ss|sd)|vgetmant(?:ps|pd|ss|sd)|vgetexp(?:ps|pd|ss|sd)|vfixupimm(?:ps|pd|ss|sd)|vrndscale(?:ps|pd|ss|sd)|vreduce(?:ps|pd|ss|sd)|vrange(?:ps|pd|ss|sd)|vscalef(?:ps|pd|ss|sd)|vrcp14(?:ps|pd|ss|sd)|vrsqrt14(?:ps|pd|ss|sd))\b/i;
+const DISASM_LINE = /^\s*[0-9A-Fa-f]+:\s+\S/;
 
 export const MAIN_EXE = "target/release/flowdesk-desktop.exe";
 export const NSIS_DIR = "target/release/bundle/nsis";
@@ -16,7 +23,13 @@ export const NSIS_DIR = "target/release/bundle/nsis";
 export function findAvx512Hits(text, limit = 10) {
   const hits = [];
   for (const line of String(text).split(/\r?\n/)) {
-    if (!AVX512_REGISTER.test(line)) continue;
+    if (
+      !AVX512_REGISTER.test(line) &&
+      !AVX512_EVEX.test(line) &&
+      !AVX512_MNEMONIC.test(line)
+    ) {
+      continue;
+    }
     hits.push(line.trim());
     if (hits.length >= limit) break;
   }
@@ -91,11 +104,25 @@ function readAvxInput(args) {
 async function runCli() {
   const [command, ...args] = process.argv.slice(2);
   if (command === "avx-check") {
-    const hits = findAvx512Hits(await readAvxInput(args));
+    const text = String(await readAvxInput(args));
+    if (!text.trim()) {
+      throw new Error(
+        "Empty disassembly input - refusing to pass the AVX-512 guard",
+      );
+    }
+    const hasDisassemblyLines = text
+      .split(/\r?\n/)
+      .some((line) => DISASM_LINE.test(line));
+    if (!hasDisassemblyLines) {
+      throw new Error(
+        "No disassembly instruction lines found - refusing to pass the AVX-512 guard",
+      );
+    }
+    const hits = findAvx512Hits(text);
     if (hits.length > 0) {
       console.error(hits.join("\n"));
       throw new Error(
-        "AVX-512 (zmm/high-ymm/high-xmm/k) instructions found - binary would crash on CPUs without AVX-512 (e.g. Raptor Lake)",
+        "AVX-512 (zmm/high-ymm/high-xmm/k/EVEX) instructions found - binary would crash on CPUs without AVX-512 (e.g. Raptor Lake)",
       );
     }
     console.log("OK: no AVX-512 instructions, portable across any x86-64 CPU");

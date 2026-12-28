@@ -10,7 +10,9 @@ fn main() {
 
         if svg_path.exists() && ico_path.exists() && ico_older_than_svg(ico_path, svg_path) {
             if let Some(bytes) = render_svg_to_ico(svg_path) {
-                let _ = std::fs::write(ico_path, &bytes);
+                std::fs::write(ico_path, &bytes).unwrap_or_else(|err| {
+                    panic!("failed to write icon {}: {}", ico_path.display(), err)
+                });
             }
         }
 
@@ -39,7 +41,9 @@ END
             ver = ver_csv
         );
         let rc_dir = std::path::Path::new("static/icon");
-        let _ = std::fs::create_dir_all(rc_dir);
+        std::fs::create_dir_all(rc_dir).unwrap_or_else(|err| {
+            panic!("failed to create resource directory {}: {}", rc_dir.display(), err)
+        });
         let rc_path = rc_dir.join("app.rc");
         // tauri dev watches the project root. An unconditional write bumps app.rc's
         // mtime on every build even when the content is identical, which makes the
@@ -48,7 +52,9 @@ END
             .map(|old| old != rc)
             .unwrap_or(true);
         if changed {
-            let _ = std::fs::write(&rc_path, rc);
+            std::fs::write(&rc_path, rc).unwrap_or_else(|err| {
+                panic!("failed to write resource script {}: {}", rc_path.display(), err)
+            });
         }
         embed_resource::compile(&rc_path, embed_resource::NONE);
     }

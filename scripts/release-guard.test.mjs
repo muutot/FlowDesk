@@ -76,6 +76,34 @@ describe("AVX-512 disassembly guard", () => {
     ).toHaveLength(1);
   });
 
+  it("detects EVEX-encoded AVX-512 instructions using low registers", () => {
+    const samples = [
+      "  0000000140001000: 62 F2 FD 08 40 CF  vpmullq xmm1, xmm0, xmm7",
+      "  0000000140001010: 62 F1 7D 08 66 C2  vpternlogd xmm0, xmm1, xmm2, 3",
+      "  0000000140001020: 62 F2 7D 48 8D 00  vpermb ymm0, ymm0, ymmword ptr [rax]",
+      "  0000000140001030: vpermb ymm0, ymm0, ymmword ptr [rax]",
+      "  0000000140001040: vpternlogd xmm0, xmm1, xmm2, 1",
+      "  0000000140001050: vpopcntd xmm0, xmm1",
+      "  0000000140001060: vpcompressd xmm0, xmm1",
+      "  0000000140001070: vpexpandd xmm0, xmm1",
+    ];
+    for (const sample of samples) {
+      expect(findAvx512Hits(sample), sample).toHaveLength(1);
+    }
+  });
+
+  it("does not flag VEX or scalar baseline instructions", () => {
+    const clean = [
+      "  0000000140001000: C5 F8 77          vzeroupper",
+      "  0000000140001010: C5 FC 10 00       vmovups ymm0, ymmword ptr [rax]",
+      "  0000000140001020: C4 E2 7D 58 C1    vaddps ymm0, ymm0, ymm1",
+      "  0000000140001030: vaddps ymm0, ymm1, ymm2",
+      "  0000000140001040: 48 89 C1          mov rcx, rax",
+      "  0000000140001050: 66 0F 6F C1       movdqa xmm0, xmm1",
+    ].join("\n");
+    expect(findAvx512Hits(clean)).toEqual([]);
+  });
+
   it("accepts baseline x86-64 disassembly", () => {
     const clean = [
       "  0000000140001000: C5 F8 77          vzeroupper",
@@ -104,6 +132,27 @@ describe("AVX-512 disassembly guard", () => {
     });
     expect(cleanRun.status).toBe(0);
     expect(cleanRun.stdout).toContain("OK: no AVX-512 instructions");
+  });
+
+  it("fails closed on empty or unparseable disassembly input", () => {
+    const dir = tempRoot();
+    const empty = path.join(dir, "empty.disasm.txt");
+    writeFileSync(empty, "");
+    const emptyRun = spawnSync(process.execPath, [script, "avx-check", empty], {
+      encoding: "utf8",
+    });
+    expect(emptyRun.status).toBe(1);
+    expect(emptyRun.stderr).toContain("AVX-512");
+
+    const garbage = path.join(dir, "garbage.disasm.txt");
+    writeFileSync(garbage, "abc");
+    const garbageRun = spawnSync(
+      process.execPath,
+      [script, "avx-check", garbage],
+      { encoding: "utf8" },
+    );
+    expect(garbageRun.status).toBe(1);
+    expect(garbageRun.stderr).toContain("AVX-512");
   });
 });
 
@@ -182,10 +231,78 @@ describe("release artifact manifest and checksums", () => {
     expect(workflow).toContain("node scripts/release-guard.mjs checksums");
     expect(workflow).toContain("fail_on_unmatched_files: true");
     expect(workflow).not.toContain("zmm[0-7]");
+
+    const buildJob =
+      workflow.split(/^  build:\s*$/m)[1]?.split(/^  release:\s*$/m)[0] ?? "";
+    const releaseJob = workflow.split(/^  release:\s*$/m)[1] ?? "";
+    expect(workflow).toMatch(/^permissions:\s*\n\s+contents:\s*read\s*$/m);
+    expect(buildJob).toMatch(/permissions:\s*\n\s+contents:\s*read/);
+    expect(buildJob).toContain("persist-credentials: false");
+    expect(releaseJob).toMatch(/permissions:\s*\n\s+contents:\s*write/);
+    expect(workflow.match(/contents:\s*write/g)).toHaveLength(1);
+    expect(workflow).toContain("needs: build");
+    expect(workflow).toContain("actions/upload-artifact@");
+    expect(workflow).toContain("actions/download-artifact@");
+
+    expect(workflow).toContain('toolchain: "1.101.0"');
+    expect(workflow).toContain('node-version: "24.19.0"');
+    expect(workflow).not.toMatch(/toolchain:\s*["']?stable/);
+    expect(workflow).not.toMatch(/node-version:\s*["']?22["']?\b/);
+    const cargoCommands = [
+      ...workflow.matchAll(/^\s*(?:run:\s*)?(cargo\s+.+)$/gm),
+    ].map((match) => match[1].trim());
+    expect(cargoCommands.length).toBeGreaterThanOrEqual(2);
+    for (const command of cargoCommands) {
+      expect(command).toContain("--locked");
+    }
+    expect(workflow.indexOf("cargo metadata --locked")).toBeLessThan(
+      workflow.indexOf("npm run dist"),
+    );
+
+    const dumpbinPos = workflow.indexOf("& $dumpbin /disasm");
+    const dumpbinExitPos = workflow.indexOf("dumpbin failed with exit code");
+    const disasmSizePos = workflow.indexOf("$disasmInfo.Length -lt 1MB");
+    const avxCheckPos = workflow.indexOf(
+      "node scripts/release-guard.mjs avx-check $disasm",
+    );
+    expect(workflow).toContain(
+      'if ($LASTEXITCODE -ne 0) { throw "dumpbin failed with exit code $LASTEXITCODE" }',
+    );
+    expect(dumpbinPos).toBeGreaterThan(-1);
+    expect(dumpbinExitPos).toBeGreaterThan(dumpbinPos);
+    expect(disasmSizePos).toBeGreaterThan(dumpbinExitPos);
+    expect(avxCheckPos).toBeGreaterThan(disasmSizePos);
+
     const cargoConfig = readFileSync(
       path.join(repoRoot, ".cargo", "config.toml"),
       "utf8",
     );
     expect(cargoConfig).toContain("target-cpu=x86-64");
+  });
+
+  it("keeps PR CI and dependency updates configured", () => {
+    const ci = readFileSync(
+      path.join(repoRoot, ".github", "workflows", "ci.yml"),
+      "utf8",
+    );
+    expect(ci).toMatch(/^on:\s*\n\s+pull_request:/m);
+    expect(ci).toMatch(/push:\s*\n\s+branches:\s*\[\s*main\s*\]/);
+    expect(ci).toContain("cancel-in-progress: true");
+    expect(ci).toMatch(/^permissions:\s*\n\s+contents:\s*read\s*$/m);
+    expect(ci).toContain("persist-credentials: false");
+    expect(ci).toContain('toolchain: "1.101.0"');
+    expect(ci).toContain('node-version: "24.19.0"');
+    expect(ci).toContain("npm ci");
+    expect(ci).toContain("npm run check");
+    expect(ci).toContain("cargo test --workspace --locked");
+
+    const dependabot = readFileSync(
+      path.join(repoRoot, ".github", "dependabot.yml"),
+      "utf8",
+    );
+    for (const ecosystem of ["cargo", "npm", "github-actions"]) {
+      expect(dependabot).toContain(`package-ecosystem: "${ecosystem}"`);
+    }
+    expect(dependabot.match(/interval:\s*"weekly"/g)).toHaveLength(3);
   });
 });
