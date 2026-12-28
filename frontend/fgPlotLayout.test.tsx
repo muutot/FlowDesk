@@ -5,7 +5,10 @@ import type { ForegroundHour } from "./types";
 import css from "./styles.css?raw";
 
 const CAT = (category: string, seconds: number) => ({ category, seconds });
-const HOUR = (hour: number, categories: ReturnType<typeof CAT>[]): ForegroundHour => ({
+const HOUR = (
+  hour: number,
+  categories: ReturnType<typeof CAT>[],
+): ForegroundHour => ({
   hour,
   categories,
 });
@@ -38,7 +41,7 @@ describe("前台柱图布局约束", () => {
       HOUR(9, [CAT("browse", 1860)]),
       ...Array.from({ length: 14 }, (_, i) => HOUR(i + 10, [])),
     ];
-    const html = renderToStaticMarkup(<HourStackChart hours={hours} total={1860} />);
+    const html = renderToStaticMarkup(<HourStackChart hours={hours} />);
     // 不再依赖浏览器原生 title 气泡
     expect(html).not.toContain("title=");
     // 分类明细/合计结构由 hover 状态渲染，SSR 下不出现
@@ -56,7 +59,7 @@ describe("前台柱图布局约束", () => {
       HOUR(9, [CAT("browse", 1860)]), // 31 分钟峰值
       ...Array.from({ length: 14 }, (_, i) => HOUR(i + 10, [])),
     ];
-    const html = renderToStaticMarkup(<HourStackChart hours={hours} total={1860} />);
+    const html = renderToStaticMarkup(<HourStackChart hours={hours} />);
     // 满刻度 45m：刻度 15m/30m/45m，绝不出 1h 的大空轴
     expect(html).toContain(">45m</span>");
     expect(html).toContain(">30m</span>");
@@ -71,7 +74,7 @@ describe("前台柱图布局约束", () => {
       HOUR(9, [CAT("code", peak)]),
       ...Array.from({ length: 14 }, (_, i) => HOUR(i + 10, [])),
     ];
-    const html = renderToStaticMarkup(<HourStackChart hours={hours} total={peak} />);
+    const html = renderToStaticMarkup(<HourStackChart hours={hours} />);
     expect(html).toContain(">3h</span>");
     expect(html).not.toContain(">4h</span>");
   });

@@ -102,17 +102,23 @@ export function createKeyCountDisplay(
       for (const key of keys) {
         const n = count(key);
         for (const text of texts.get(key) ?? []) {
-          text.textContent =
+          const next =
             n === 0 && text.dataset.zeroDash === "true" ? "—" : formatCount(n);
+          if (text.textContent !== next) text.textContent = next;
         }
         for (const label of labels.get(key) ?? []) {
           const name = label.dataset.inputLabel;
           // Route through the themed data-tip system: the key div already
           // carries data-tip from render, and overwriting `title` would
           // resurrect the browser native bubble next to it.
-          label.setAttribute("data-tip", `${name} · ${number(n)} 次`);
-          if (label.hasAttribute("aria-label"))
-            label.setAttribute("aria-label", `${name} 键，${number(n)} 次`);
+          const tip = `${name} · ${number(n)} 次`;
+          if (label.getAttribute("data-tip") !== tip)
+            label.setAttribute("data-tip", tip);
+          if (label.hasAttribute("aria-label")) {
+            const aria = `${name} 键，${number(n)} 次`;
+            if (label.getAttribute("aria-label") !== aria)
+              label.setAttribute("aria-label", aria);
+          }
         }
       }
     },

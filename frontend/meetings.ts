@@ -3,6 +3,7 @@ import type {
   MeetingInput,
   MeetingItem,
   MeetingOccurrenceData,
+  MeetingOccurrenceInput,
   MeetingRepeat,
 } from "./types";
 
@@ -16,6 +17,12 @@ export const MEETING_INTERVAL_MIN = 1;
 export const MEETING_INTERVAL_MAX = 99;
 export const MEETING_TODO_LINKS_MAX = 50;
 export const MEETING_TODO_ID_MAX = 128;
+export const MEETING_COUNT_MAX = 500;
+export const MEETING_OCCURRENCE_RECORDS_MAX = 1000;
+
+export const MEETING_FULL_ERROR = "会议数量已达上限 500 个";
+export const MEETING_OCCURRENCE_RECORDS_ERROR =
+  "单个会议最多保存 1000 个周期的内容";
 
 export const MEETING_REPEAT_OPTIONS: { value: MeetingRepeat; label: string }[] =
   [
@@ -110,9 +117,24 @@ export type MeetingOccurrence = {
 
 const DAY_MS = 86_400_000;
 
+function utcDay(year: number, month: number, day: number): number {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return date.getTime() / DAY_MS;
+}
+
+const MIN_SUPPORTED_DAY = utcDay(1, 1, 1);
+const MAX_SUPPORTED_DAY = utcDay(9999, 12, 31);
+
+function clampUtcDay(day: number): number {
+  if (day < MIN_SUPPORTED_DAY) return MIN_SUPPORTED_DAY;
+  if (day > MAX_SUPPORTED_DAY) return MAX_SUPPORTED_DAY;
+  return day;
+}
+
 function dateToUtcDay(date: string): number {
   const [y, m, d] = date.split("-").map(Number);
-  return Date.UTC(y, m - 1, d) / DAY_MS;
+  return utcDay(y, m, d);
 }
 
 function utcDayToDate(day: number): string {
@@ -391,125 +413,161 @@ export function meetingToDraft(
   };
 }
 
-function parseBoundedInteger(
-  raw: string,
-  min: number,
-  max: number,
-): number | null {
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-  const value = Number(trimmed);
-  if (!Number.isSafeInteger(value) || value < min || value > max) return null;
-  return value;
+export type MeetingOccurrenceResult =
+  | { ok: true; occurrence: MeetingOccurrenceInput }
+  | { ok: false; error: string };
+
+/** Validate and normalize a partial occurrence payload without merging it
+ *  onto existing stored content. */
+export function validateMeetingOccurrence(
+  input: MeetingOccurrenceInput,
+): MeetingOccurrenceResult {
+  const occurrence: MeetingOccurrenceInput = {};
+  if (input.location !== undefined) {
+    const location = input.location.trim();
+    if (charCount(location) > MEETING_LOCATION_MAX)
+      return { ok: false, error: ERR_LOCATION_TOO_LONG };
+    occurrence.location = location;
+  }
+  if (input.notes !== undefined) {
+    const notes = input.notes.trim();
+    if (charCount(notes) > MEETING_NOTES_MAX)
+      return { ok: false, error: ERR_NOTES_TOO_LONG };
+    occurrence.notes = notes;
+  }
+  if (input.summary !== undefined) {
+    const summary = input.summary.trim();
+    if (charCount(summary) > MEETING_SUMMARY_MAX)
+      return { ok: false, error: ERR_SUMMARY_TOO_LONG };
+    occurrence.summary = summary;
+  }
+  if (input.todo_ids !== undefined) {
+    const todoIds: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of input.todo_ids) {
+      const id = raw.trim();
+      if (!id || charCount(id) > MEETING_TODO_ID_MAX)
+        return { ok: false, error: ERR_BAD_TODO_ID };
+      if (seen.has(id)) continue;
+      seen.add(id);
+      todoIds.push(id);
+    }
+    if (todoIds.length > MEETING_TODO_LINKS_MAX)
+      return { ok: false, error: ERR_TOO_MANY_TODO_LINKS };
+    occurrence.todo_ids = todoIds;
+  }
+  return { ok: true, occurrence };
 }
 
 /**
- * Validate the editor draft and normalize it to the same wire contract as
+ * Validate and normalize a create/update payload to the same wire contract as
+ * `clean_series_input` + `clean_occurrence_date` + `apply_occurrence` in
  * `src/meeting.rs`. A repeating meeting also has to produce at least one date
  * on or before its end date; otherwise creating it would silently schedule
  * nothing.
  */
-export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
-  const title = draft.title.trim();
+export function validateMeetingInput(input: MeetingInput): MeetingDraftResult {
+  const title = input.title.trim();
   if (!title) return { ok: false, error: ERR_EMPTY_TITLE };
   if (charCount(title) > MEETING_TITLE_MAX)
     return { ok: false, error: ERR_TITLE_TOO_LONG };
 
-  const date = draft.date.trim();
+  const date = input.date.trim();
   if (!isValidDateKey(date)) return { ok: false, error: ERR_BAD_DATE };
 
-  const startTime = draft.start_time.trim();
+  const startTime = input.start_time.trim();
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(startTime))
     return { ok: false, error: ERR_BAD_TIME };
 
-  const duration = parseBoundedInteger(
-    draft.duration_minutes,
-    MEETING_DURATION_MIN,
-    MEETING_DURATION_MAX,
-  );
-  if (duration === null) return { ok: false, error: ERR_BAD_DURATION };
+  const duration = input.duration_minutes;
+  if (
+    !Number.isInteger(duration) ||
+    duration < MEETING_DURATION_MIN ||
+    duration > MEETING_DURATION_MAX
+  )
+    return { ok: false, error: ERR_BAD_DURATION };
 
-  const location = draft.location.trim();
-  if (charCount(location) > MEETING_LOCATION_MAX)
-    return { ok: false, error: ERR_LOCATION_TOO_LONG };
-  const notes = draft.notes.trim();
-  if (charCount(notes) > MEETING_NOTES_MAX)
-    return { ok: false, error: ERR_NOTES_TOO_LONG };
-  const summary = draft.summary.trim();
-  if (charCount(summary) > MEETING_SUMMARY_MAX)
-    return { ok: false, error: ERR_SUMMARY_TOO_LONG };
-
-  if (!MEETING_REPEAT_OPTIONS.some((option) => option.value === draft.repeat))
-    return { ok: false, error: ERR_BAD_REPEAT };
+  const rawRepeat = (input.repeat ?? "none").trim();
+  let repeat: MeetingRepeat;
+  if (rawRepeat === "" || rawRepeat === "none") repeat = "none";
+  else if (
+    rawRepeat === "daily" ||
+    rawRepeat === "weekly" ||
+    rawRepeat === "monthly"
+  )
+    repeat = rawRepeat;
+  else return { ok: false, error: ERR_BAD_REPEAT };
 
   let repeatInterval = 1;
   let repeatWeekdays: number[] = [];
   let repeatUntil: string | null = null;
+  let firstOccurrence: string | null = null;
 
-  if (draft.repeat !== "none") {
-    const interval = parseBoundedInteger(
-      draft.repeat_interval,
-      MEETING_INTERVAL_MIN,
-      MEETING_INTERVAL_MAX,
-    );
-    if (interval === null) return { ok: false, error: ERR_BAD_INTERVAL };
+  if (repeat !== "none") {
+    const interval = input.repeat_interval ?? 1;
+    if (
+      !Number.isInteger(interval) ||
+      interval < MEETING_INTERVAL_MIN ||
+      interval > MEETING_INTERVAL_MAX
+    )
+      return { ok: false, error: ERR_BAD_INTERVAL };
     repeatInterval = interval;
 
-    if (draft.repeat === "weekly") {
+    if (repeat === "weekly") {
+      const rawWeekdays = input.repeat_weekdays ?? [];
+      if (rawWeekdays.length === 0)
+        return { ok: false, error: ERR_WEEKLY_EMPTY };
       if (
-        draft.repeat_weekdays.some(
-          (day) => !Number.isInteger(day) || day < 1 || day > 7,
-        )
+        rawWeekdays.some((day) => !Number.isInteger(day) || day < 1 || day > 7)
       )
         return { ok: false, error: ERR_BAD_WEEKDAY };
-      repeatWeekdays = Array.from(new Set(draft.repeat_weekdays)).sort(
-        (a, b) => a - b,
-      );
-      if (repeatWeekdays.length === 0)
-        return { ok: false, error: ERR_WEEKLY_EMPTY };
+      repeatWeekdays = Array.from(new Set(rawWeekdays)).sort((a, b) => a - b);
     }
 
-    const until = draft.repeat_until.trim();
+    const until = (input.repeat_until ?? "").trim();
     if (until) {
       if (!isValidDateKey(until)) return { ok: false, error: ERR_BAD_UNTIL };
       if (until < date) return { ok: false, error: ERR_UNTIL_BEFORE_START };
-      const first = firstOccurrenceDate(
+      firstOccurrence = firstOccurrenceDate(
         date,
-        draft.repeat,
+        repeat,
         repeatInterval,
         repeatWeekdays,
       );
-      if (!first || first > until)
+      if (!firstOccurrence || firstOccurrence > until)
         return { ok: false, error: ERR_EMPTY_SERIES };
       repeatUntil = until;
     }
+    if (!firstOccurrence) {
+      firstOccurrence = firstOccurrenceDate(
+        date,
+        repeat,
+        repeatInterval,
+        repeatWeekdays,
+      );
+      if (!firstOccurrence) return { ok: false, error: ERR_EMPTY_SERIES };
+    }
   }
 
-  const todoIds: string[] = [];
-  const seenTodoIds = new Set<string>();
-  for (const raw of draft.todo_ids) {
-    const id = raw.trim();
-    if (!id || charCount(id) > MEETING_TODO_ID_MAX)
-      return { ok: false, error: ERR_BAD_TODO_ID };
-    if (seenTodoIds.has(id)) continue;
-    seenTodoIds.add(id);
-    todoIds.push(id);
-  }
-  if (todoIds.length > MEETING_TODO_LINKS_MAX)
-    return { ok: false, error: ERR_TOO_MANY_TODO_LINKS };
-
-  const explicitOccurrence = draft.occurrence_date.trim();
+  const explicitOccurrence = (input.occurrence_date ?? "").trim();
   if (explicitOccurrence && !isValidDateKey(explicitOccurrence))
     return { ok: false, error: ERR_BAD_OCCURRENCE_DATE };
+
+  let occurrence: MeetingOccurrenceInput | undefined;
+  if (input.occurrence !== undefined) {
+    const result = validateMeetingOccurrence(input.occurrence);
+    if (!result.ok) return result;
+    occurrence = result.occurrence;
+  }
+
   let occurrenceDate: string;
-  if (draft.repeat === "none") {
+  if (repeat === "none") {
     occurrenceDate = date;
   } else if (explicitOccurrence) {
     occurrenceDate = explicitOccurrence;
   } else {
-    occurrenceDate =
-      firstOccurrenceDate(date, draft.repeat, repeatInterval, repeatWeekdays) ??
-      date;
+    if (!firstOccurrence) return { ok: false, error: ERR_EMPTY_SERIES };
+    occurrenceDate = firstOccurrence;
   }
 
   return {
@@ -519,19 +577,41 @@ export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
       date,
       start_time: startTime,
       duration_minutes: duration,
-      repeat: draft.repeat,
+      repeat,
       repeat_interval: repeatInterval,
       repeat_weekdays: repeatWeekdays,
       repeat_until: repeatUntil,
       occurrence_date: occurrenceDate,
-      occurrence: {
-        location,
-        notes,
-        summary,
-        todo_ids: todoIds,
-      },
+      ...(occurrence !== undefined ? { occurrence } : {}),
     },
   };
+}
+
+function parseDraftInteger(raw: string): number {
+  const trimmed = raw.trim();
+  return /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+}
+
+/** Validate the editor draft and normalize it to the same wire contract as
+ *  `src/meeting.rs`. */
+export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
+  return validateMeetingInput({
+    title: draft.title,
+    date: draft.date,
+    start_time: draft.start_time,
+    duration_minutes: parseDraftInteger(draft.duration_minutes),
+    repeat: draft.repeat,
+    repeat_interval: parseDraftInteger(draft.repeat_interval),
+    repeat_weekdays: draft.repeat_weekdays,
+    repeat_until: draft.repeat_until,
+    occurrence_date: draft.occurrence_date,
+    occurrence: {
+      location: draft.location,
+      notes: draft.notes,
+      summary: draft.summary,
+      todo_ids: draft.todo_ids,
+    },
+  });
 }
 
 /** Complete wire input for an existing meeting occurrence, used when another
@@ -636,16 +716,19 @@ export function firstOccurrenceDate(
     ),
   ).sort((a, b) => a - b);
   if (days.length === 0) return null;
-  const monday = mondayOfWeek(anchor);
+  const anchorDay = dateToUtcDay(anchor);
+  const mondayDay = anchorDay - (weekdayOfDate(anchor) - 1);
   for (const day of days) {
-    const candidate = addDays(monday, day - 1);
-    if (candidate >= anchor) return candidate;
+    const candidateDay = mondayDay + day - 1;
+    if (candidateDay > MAX_SUPPORTED_DAY) return null;
+    if (candidateDay >= anchorDay) return utcDayToDate(candidateDay);
   }
   const safeInterval = Math.max(
     MEETING_INTERVAL_MIN,
     Math.min(MEETING_INTERVAL_MAX, Math.trunc(interval) || 1),
   );
-  return addDays(monday, safeInterval * 7 + days[0] - 1);
+  const nextDay = mondayDay + safeInterval * 7 + days[0] - 1;
+  return nextDay <= MAX_SUPPORTED_DAY ? utcDayToDate(nextDay) : null;
 }
 
 // ---- Recurrence expansion --------------------------------------------------
@@ -668,9 +751,13 @@ function* occurrenceDateGenerator(
     isValidDateKey(spec.repeat_until)
       ? spec.repeat_until
       : null;
-  const startLimit = fromDate > anchor ? fromDate : anchor;
-  const endLimit = until && until < toDate ? until : toDate;
-  if (startLimit > endLimit) return;
+  const anchorDay = dateToUtcDay(anchor);
+  const fromDay = dateToUtcDay(fromDate);
+  const toDay = dateToUtcDay(toDate);
+  const untilDay = until ? dateToUtcDay(until) : MAX_SUPPORTED_DAY;
+  const startLimitDay = Math.max(fromDay, anchorDay);
+  const endLimitDay = Math.min(toDay, untilDay);
+  if (startLimitDay > endLimitDay) return;
 
   const interval = Math.max(
     MEETING_INTERVAL_MIN,
@@ -684,17 +771,17 @@ function* occurrenceDateGenerator(
 
   switch (spec.repeat) {
     case "none":
-      if (anchor >= startLimit && anchor <= endLimit) yield anchor;
+      if (anchorDay >= startLimitDay && anchorDay <= endLimitDay) yield anchor;
       return;
 
     case "daily": {
-      const delta = daysBetween(anchor, startLimit);
+      const delta = startLimitDay - anchorDay;
       let k = delta <= 0 ? 0 : Math.ceil(delta / interval);
-      let date = addDays(anchor, k * interval);
-      while (date <= endLimit) {
-        if (date >= startLimit) yield date;
+      for (;;) {
+        const day = anchorDay + k * interval;
+        if (day > endLimitDay) break;
+        if (day >= startLimitDay) yield utcDayToDate(day);
         k += 1;
-        date = addDays(anchor, k * interval);
       }
       return;
     }
@@ -708,18 +795,19 @@ function* occurrenceDateGenerator(
         ),
       ).sort((a, b) => a - b);
       if (days.length === 0) return;
-      const anchorMonday = mondayOfWeek(anchor);
-      const firstMonday = mondayOfWeek(startLimit);
-      const weekDiff = daysBetween(anchorMonday, firstMonday) / 7;
+      const anchorMondayDay = anchorDay - (weekdayOfDate(anchor) - 1);
+      const firstMondayDay =
+        startLimitDay - (weekdayOfDate(utcDayToDate(startLimitDay)) - 1);
+      const weekDiff = (firstMondayDay - anchorMondayDay) / 7;
       let k = Math.max(0, Math.ceil(weekDiff / interval));
       for (;;) {
-        const monday = addDays(anchorMonday, k * interval * 7);
-        if (monday > endLimit) break;
+        const mondayDay = anchorMondayDay + k * interval * 7;
+        if (mondayDay > endLimitDay) break;
         for (const weekday of days) {
-          const date = addDays(monday, weekday - 1);
-          if (date < startLimit) continue;
-          if (date > endLimit) return;
-          yield date;
+          const day = mondayDay + weekday - 1;
+          if (day < startLimitDay) continue;
+          if (day > endLimitDay) return;
+          yield utcDayToDate(day);
         }
         k += 1;
       }
@@ -728,9 +816,11 @@ function* occurrenceDateGenerator(
 
     case "monthly": {
       const [anchorYear, anchorMonth] = anchor.split("-").map(Number);
-      const anchorDay = Number(anchor.slice(8, 10));
+      const anchorDayOfMonth = Number(anchor.slice(8, 10));
       const anchorMonthIndex = anchorYear * 12 + (anchorMonth - 1);
-      const [startYear, startMonth] = startLimit.split("-").map(Number);
+      const [startYear, startMonth] = utcDayToDate(startLimitDay)
+        .split("-")
+        .map(Number);
       const startMonthIndex = startYear * 12 + (startMonth - 1);
       const diff = startMonthIndex - anchorMonthIndex;
       let k = diff <= 0 ? 0 : Math.ceil(diff / interval);
@@ -738,10 +828,11 @@ function* occurrenceDateGenerator(
         const index = anchorMonthIndex + k * interval;
         const year = Math.floor(index / 12);
         const month = (index % 12) + 1;
-        const day = Math.min(anchorDay, daysInMonth(year, month));
-        const date = `${String(year).padStart(4, "0")}-${pad(month)}-${pad(day)}`;
-        if (date > endLimit) break;
-        if (date >= startLimit) yield date;
+        const dayOfMonth = Math.min(anchorDayOfMonth, daysInMonth(year, month));
+        const day = utcDay(year, month, dayOfMonth);
+        if (day > endLimitDay) break;
+        if (day >= startLimitDay)
+          yield `${String(year).padStart(4, "0")}-${pad(month)}-${pad(dayOfMonth)}`;
         k += 1;
       }
       return;
@@ -820,7 +911,9 @@ function previousMeetingOccurrenceDates(
       : null;
   const end = until && until < beforeDate ? until : beforeDate;
   if (isValidDateKey(meeting.date) && end < meeting.date) return [];
-  const from = addDays(end, -(limit * maxGapDays + 1));
+  const from = utcDayToDate(
+    clampUtcDay(dateToUtcDay(end) - (limit * maxGapDays + 1)),
+  );
   return meetingOccurrenceDates(meeting, from, end, 1000).slice(-limit);
 }
 
@@ -923,7 +1016,14 @@ const defaultOccurrenceLocalBuilder: OccurrenceLocalBuilder = (
   day,
   hour,
   minute,
-) => new Date(year, monthIndex, day, hour, minute, 0, 0);
+) => {
+  // `new Date(year, ...)` maps years 0-99 to 1900-1999; set the fields on a
+  // neutral Date so the supported 0001..9999 range keeps its real year.
+  const date = new Date(0);
+  date.setFullYear(year, monthIndex, day);
+  date.setHours(hour, minute, 0, 0);
+  return date;
+};
 
 function occurrenceRange(
   date: string,
@@ -1034,10 +1134,11 @@ export function upcomingMeetingOccurrences(
   buildLocal: OccurrenceLocalBuilder = defaultOccurrenceLocalBuilder,
 ): MeetingOccurrence[] {
   const today = dateKey(now);
+  const yesterday = today > "0001-01-01" ? shiftDate(today, -1) : today;
   const out: MeetingOccurrence[] = [];
   for (const date of occurrenceDateGenerator(
     meeting,
-    shiftDate(today, -1),
+    yesterday,
     seriesEndDate(meeting),
   )) {
     const occurrence = makeOccurrence(meeting, date, now, buildLocal);
@@ -1085,8 +1186,11 @@ export function meetingCalendarWindow(
   if (!isValidDateKey(anchor)) return { start: anchor, end: anchor };
   if (scale === "day") return { start: anchor, end: anchor };
   if (scale === "week") {
-    const start = mondayOfWeek(anchor);
-    return { start, end: addDays(start, 6) };
+    const startDay = clampUtcDay(dateToUtcDay(mondayOfWeek(anchor)));
+    return {
+      start: utcDayToDate(startDay),
+      end: utcDayToDate(clampUtcDay(startDay + 6)),
+    };
   }
   const start = `${anchor.slice(0, 7)}-01`;
   const [year, month] = anchor.split("-").map(Number);
@@ -1102,10 +1206,16 @@ export function shiftMeetingAnchor(
   step: number,
 ): string {
   if (!isValidDateKey(anchor)) return anchor;
-  if (scale === "day") return addDays(anchor, step);
-  if (scale === "week") return addDays(anchor, step * 7);
+  if (scale === "day" || scale === "week") {
+    const days = scale === "week" ? step * 7 : step;
+    return utcDayToDate(clampUtcDay(dateToUtcDay(anchor) + days));
+  }
   const [year, month, day] = anchor.split("-").map(Number);
   const total = year * 12 + (month - 1) + step;
+  const minTotal = 12;
+  const maxTotal = 9999 * 12 + 11;
+  if (total < minTotal) return "0001-01-01";
+  if (total > maxTotal) return "9999-12-31";
   const nextYear = Math.floor(total / 12);
   const nextMonth = (((total % 12) + 12) % 12) + 1;
   const clamped = Math.min(day, daysInMonth(nextYear, nextMonth));
@@ -1134,12 +1244,14 @@ export function meetingCalendarTitle(
 export function meetingMonthGrid(anchor: string): string[] {
   if (!isValidDateKey(anchor)) return [];
   const { start, end } = meetingCalendarWindow("month", anchor);
-  const gridStart = mondayOfWeek(start);
+  const endDay = dateToUtcDay(end);
+  let day = clampUtcDay(dateToUtcDay(mondayOfWeek(start)));
   const cells: string[] = [];
-  for (let day = gridStart; day <= end || cells.length % 7 !== 0;) {
-    cells.push(day);
+  while (day <= endDay || cells.length % 7 !== 0) {
+    if (day > MAX_SUPPORTED_DAY) break;
+    cells.push(utcDayToDate(day));
     if (cells.length >= 42) break;
-    day = addDays(day, 1);
+    day += 1;
   }
   return cells;
 }

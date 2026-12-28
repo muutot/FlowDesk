@@ -42,7 +42,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { installTip } from "./tip";
 import { DateField } from "./DateField";
-import type { ForegroundReport, Page, Report, Status } from "./types";
+import type { ForegroundReport, Page, Report, Status, TodoItem } from "./types";
 import { fgColor, fgLabel } from "./fgTheme";
 
 import {
@@ -75,6 +75,7 @@ import {
   fgPresetLabel,
   fgPresetRange,
   fgRangeLabel,
+  followTodayAnchor,
   shiftFgAnchor,
   type FgPreset,
 } from "./lib";
@@ -303,6 +304,10 @@ export default function App() {
     enabled: false,
     lead_minutes: 15,
   });
+  const savedRemindersRef = useRef<service.ReminderSettings>({
+    enabled: false,
+    lead_minutes: 15,
+  });
   const [remindersReady, setRemindersReady] = useState(false);
   const [panelRemember, setPanelRemember] = useState(true);
   const [panelHasSaved, setPanelHasSaved] = useState(false);
@@ -325,6 +330,7 @@ export default function App() {
       .getReminderSettings()
       .then((settings) => {
         if (!cancelled) {
+          savedRemindersRef.current = settings;
           setReminders(settings);
           setRemindersReady(true);
         }
@@ -501,10 +507,7 @@ export default function App() {
           title: "手动子项",
           parent_id: manualParent.id,
         });
-        const manualChildDone = await service.setTodoDone(
-          manualChild.id,
-          true,
-        );
+        const manualChildDone = await service.setTodoDone(manualChild.id, true);
         const manualParentAfterChild = (await service.listTodos()).find(
           (item) => item.id === manualParent.id,
         );
@@ -542,8 +545,129 @@ export default function App() {
         const completedAfterUnarchive = await service.listCompletedTodos();
         const archivedAgain = await service.archiveCompletedTodos();
         const clearedArchived = await service.clearArchivedTodos();
-        const archivedAfterClearArchived =
-          await service.listArchivedTodos();
+        const archivedAfterClearArchived = await service.listArchivedTodos();
+        // Child order, reparent, import snapshot and archive snapshot all
+        // round-trip through the real IPC surface too.
+        const reorderParent = await service.createTodo({
+          title: "重排父项",
+          due_date: "2026-12-13",
+        });
+        const reorderA = await service.createTodo({
+          title: "重排 A",
+          parent_id: reorderParent.id,
+        });
+        const reorderB = await service.createTodo({
+          title: "重排 B",
+          parent_id: reorderParent.id,
+        });
+        const reorderC = await service.createTodo({
+          title: "重排 C",
+          parent_id: reorderParent.id,
+        });
+        const reorderExpected = [reorderC.id, reorderA.id, reorderB.id];
+        const reordered = await invoke<TodoItem[]>("reorder_todo_children", {
+          parentId: reorderParent.id,
+          orderedIds: reorderExpected,
+        });
+        const reorderedIds = (await service.listTodos())
+          .filter((item) => item.parent_id === reorderParent.id)
+          .map((item) => item.id);
+        const reorderOk =
+          reordered.length === 3 &&
+          reordered.every(
+            (item, index) =>
+              item.id === reorderExpected[index] && item.sort_order === index,
+          ) &&
+          reorderedIds.join(",") === reorderExpected.join(",");
+        const reorderGrandchild = await service.createTodo({
+          title: "重排孙项",
+          parent_id: reorderA.id,
+        });
+        const reparentTarget = await service.createTodo({
+          title: "重挂目标",
+        });
+        const reparented = await invoke<TodoItem>("update_todo", {
+          id: reorderA.id,
+          patch: { parent_id: reparentTarget.id },
+        });
+        const reparentedSubtrees = await service.getTodoSubtrees([
+          reorderGrandchild.id,
+        ]);
+        const reparentedParent = reparentedSubtrees.find(
+          (item) => item.id === reparentTarget.id,
+        );
+        const reparentedA = reparentedSubtrees.find(
+          (item) => item.id === reorderA.id,
+        );
+        const reparentedGrandchild = reparentedSubtrees.find(
+          (item) => item.id === reorderGrandchild.id,
+        );
+        const reparentDepth =
+          reparentedGrandchild?.parent_id === reorderA.id &&
+          reparentedA?.parent_id === reparentTarget.id &&
+          reparentedParent?.parent_id === null
+            ? 3
+            : 0;
+        const reparentOk =
+          reparented.parent_id === reparentTarget.id &&
+          reparentDepth === 3 &&
+          !reparentedSubtrees.some((item) => item.id === reorderParent.id);
+        const beforeImport = await service.listAllTodos();
+        const exportedTodos = await invoke<string>("export_todos");
+        const importPreview = await invoke<service.TodoImportPreview>(
+          "preview_todo_import",
+          { text: exportedTodos },
+        );
+        const importedTodoCount = await invoke<number>("import_todos", {
+          text: exportedTodos,
+        });
+        const restoredImportCount = await invoke<number>(
+          "restore_todos_snapshot",
+        );
+        const afterImportRestore = await service.listAllTodos();
+        const beforeImportIds = beforeImport
+          .map((item) => item.id)
+          .sort()
+          .join(",");
+        const afterImportRestoreIds = afterImportRestore
+          .map((item) => item.id)
+          .sort()
+          .join(",");
+        const importOk =
+          importPreview.version >= 1 &&
+          importPreview.total === beforeImport.length &&
+          importPreview.top_level + importPreview.children ===
+            importPreview.total &&
+          importedTodoCount === importPreview.total &&
+          restoredImportCount === beforeImport.length &&
+          afterImportRestore.length === beforeImport.length &&
+          afterImportRestoreIds === beforeImportIds;
+        const archiveCandidate = await service.createTodo({
+          title: "归档快照候选",
+        });
+        await service.setTodoDone(archiveCandidate.id, true);
+        await service.setTodoArchived(archiveCandidate.id, true);
+        const beforeArchiveClear = await service.listAllTodos();
+        const archiveSnapshotCount = beforeArchiveClear.length;
+        const archivedBeforeSnapshotClear = (await service.listArchivedTodos())
+          .length;
+        const clearedArchivedWithSnapshot = await invoke<number>(
+          "clear_archived_todos_with_snapshot",
+        );
+        const archivedAfterSnapshotClear = await service.listArchivedTodos();
+        const restoredArchiveCount = await invoke<number>(
+          "restore_todos_snapshot",
+        );
+        const afterArchiveRestore = await service.listAllTodos();
+        const archiveSnapshotOk =
+          archivedBeforeSnapshotClear > 0 &&
+          clearedArchivedWithSnapshot === archivedBeforeSnapshotClear &&
+          archivedAfterSnapshotClear.length === 0 &&
+          restoredArchiveCount === archiveSnapshotCount &&
+          afterArchiveRestore.length === archiveSnapshotCount &&
+          afterArchiveRestore.some(
+            (item) => item.id === archiveCandidate.id && item.archived,
+          );
         const todos = {
           ok:
             createdFirst.title === "写周报" &&
@@ -582,8 +706,7 @@ export default function App() {
             completedAfterAction.length === 0 &&
             resolvedAfterCascade.length === 4 &&
             resolvedAfterCascade.some(
-              (item) =>
-                item.id === grandchild.id && item.done && item.archived,
+              (item) => item.id === grandchild.id && item.done && item.archived,
             ) &&
             resolvedAfterCascade.some(
               (item) =>
@@ -615,7 +738,11 @@ export default function App() {
             completedAfterUnarchive.length === 1 &&
             archivedAgain === 1 &&
             clearedArchived === 1 &&
-            archivedAfterClearArchived.length === 0,
+            archivedAfterClearArchived.length === 0 &&
+            reorderOk &&
+            reparentOk &&
+            importOk &&
+            archiveSnapshotOk,
           created: [createdFirst, createdSecond],
           patched,
           progress: withProgress.progress.length,
@@ -646,6 +773,20 @@ export default function App() {
           archivedAgain,
           clearedArchived,
           archivedAfterClearArchived: archivedAfterClearArchived.length,
+          reorderedIds,
+          reorderOk,
+          reparentedParentId: reparented.parent_id,
+          reparentDepth,
+          reparentSubtrees: reparentedSubtrees.length,
+          reparentOk,
+          importPreview,
+          importedTodoCount,
+          restoredImportCount,
+          importOk,
+          archiveSnapshotCount,
+          clearedArchivedWithSnapshot,
+          restoredArchiveCount,
+          archiveSnapshotOk,
         };
         await invoke("smoke_complete", {
           result: {
@@ -763,6 +904,13 @@ export default function App() {
   // Hindsight-style view switch: bars (time distribution) vs pie (share).
   const [fgView, setFgView] = useState<"bars" | "pie">("bars");
   const [fgAnchor, setFgAnchor] = useState(today);
+  const previousTodayRef = useRef(today);
+  useEffect(() => {
+    const previous = previousTodayRef.current;
+    previousTodayRef.current = today;
+    if (previous === today) return;
+    setFgAnchor((anchor) => followTodayAnchor(anchor, previous, today));
+  }, [today]);
   const fgRange = useMemo(
     () => fgPresetRange(fgPreset, fgAnchor, today),
     [fgPreset, fgAnchor, today],
@@ -784,7 +932,19 @@ export default function App() {
     error,
     loading,
     refresh: refreshData,
-  } = useDashboardData(range, demo, fgRange, setAppIcons);
+  } = useDashboardData(range, demo, fgRange, setAppIcons, panelMode);
+  useEffect(() => {
+    setFgCatFilter(null);
+  }, [fgPreset, fgAnchor]);
+  useEffect(() => {
+    if (
+      fgCatFilter &&
+      foreground &&
+      !foreground.categories.some((entry) => entry.category === fgCatFilter)
+    ) {
+      setFgCatFilter(null);
+    }
+  }, [foreground, fgCatFilter]);
   const {
     report: networkReport,
     error: networkError,
@@ -841,6 +1001,25 @@ export default function App() {
     } finally {
       setBusy(false);
     }
+  };
+  const commitReminders = (
+    next: service.ReminderSettings,
+    success?: string,
+  ) => {
+    const saved = savedRemindersRef.current;
+    if (
+      saved.enabled === next.enabled &&
+      saved.lead_minutes === next.lead_minutes
+    )
+      return;
+    void act(async () => {
+      const updated = await service.setReminderSettings(
+        next.enabled,
+        next.lead_minutes,
+      );
+      savedRemindersRef.current = updated;
+      setReminders(updated);
+    }, success);
   };
   const selectRange = (preset: RangePreset) => {
     const next = presetRange(preset, today);
@@ -1569,13 +1748,10 @@ export default function App() {
                         aria-checked={reminders.enabled}
                         disabled={!service.desktop || !remindersReady}
                         onClick={() =>
-                          void act(
-                            async () => {
-                              const next = await service.setReminderSettings(
-                                !reminders.enabled,
-                                reminders.lead_minutes,
-                              );
-                              setReminders(next);
+                          commitReminders(
+                            {
+                              ...reminders,
+                              enabled: !reminders.enabled,
                             },
                             reminders.enabled
                               ? "已关闭桌面提醒"
@@ -1609,15 +1785,9 @@ export default function App() {
                             const lead = Number(e.target.value);
                             setReminders({ ...reminders, lead_minutes: lead });
                           }}
-                          onPointerUp={() =>
-                            void act(async () => {
-                              const next = await service.setReminderSettings(
-                                reminders.enabled,
-                                reminders.lead_minutes,
-                              );
-                              setReminders(next);
-                            })
-                          }
+                          onPointerUp={() => commitReminders(reminders)}
+                          onKeyUp={() => commitReminders(reminders)}
+                          onBlur={() => commitReminders(reminders)}
                         />
                       </div>
                     </div>
@@ -1708,7 +1878,9 @@ export default function App() {
                         <div className="backup-card-actions">
                           <button
                             className="secondary-button"
-                            disabled={!report || busy}
+                            disabled={
+                              !report || busy || (!service.desktop && !demo)
+                            }
                             onClick={() => setModal("export")}
                           >
                             <Download size={15} />
@@ -2429,10 +2601,7 @@ export default function App() {
                             </div>
                           </div>
                         ) : fgPreset === "day" ? (
-                          <HourStackChart
-                            hours={foreground.by_hour}
-                            total={foreground.total_seconds}
-                          />
+                          <HourStackChart hours={foreground.by_hour} />
                         ) : (
                           <DayStackChart
                             days={foreground.by_date}

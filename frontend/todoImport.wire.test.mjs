@@ -27,9 +27,9 @@ describe("待办导入安全接线", () => {
   it("桌面命令与快照写入后端并注册", () => {
     expect(main).toContain("fn preview_todo_import(");
     expect(main).toContain("fn import_todos(");
-    expect(main).toContain("state.preview_import_json(&text)");
+    expect(main).toContain("store.preview_import_json(&text)");
     expect(main).toContain("fn restore_todos_snapshot(");
-    expect(main).toContain("state.restore_todos_snapshot()");
+    expect(main).toContain("store.restore_todos_snapshot()");
     expect(main).toContain("preview_todo_import,");
     expect(main).toContain("restore_todos_snapshot,");
     expect(todo).toContain("pub fn import_json_with_snapshot(");

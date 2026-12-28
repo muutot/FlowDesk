@@ -11,15 +11,15 @@ const main = read("../src-tauri/src/main.rs");
 describe("清空已完成前确认并保存快照", () => {
   it("桌面命令保持原清空动作不变，另注册快照版本与归档清空命令", () => {
     expect(main).toContain("fn clear_done_todos(");
-    expect(main).toContain("state.clear_done()");
+    expect(main).toContain("store.clear_done()");
     expect(main).toContain("fn clear_done_todos_with_snapshot(");
-    expect(main).toContain("state.clear_done_with_snapshot()");
+    expect(main).toContain("store.clear_done_with_snapshot()");
     expect(main).toContain("clear_done_todos,");
     expect(main).toContain("clear_done_todos_with_snapshot,");
     expect(main).toContain("fn clear_archived_todos(");
-    expect(main).toContain("state.clear_archived()");
+    expect(main).toContain("store.clear_archived()");
     expect(main).toContain("fn clear_archived_todos_with_snapshot(");
-    expect(main).toContain("state.clear_archived_with_snapshot()");
+    expect(main).toContain("store.clear_archived_with_snapshot()");
     expect(main).toContain("clear_archived_todos,");
     expect(main).toContain("clear_archived_todos_with_snapshot,");
   });

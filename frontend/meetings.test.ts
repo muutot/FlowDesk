@@ -587,6 +587,143 @@ describe("日期与周期展开", () => {
     expect(firstOccurrenceDate("2026-12-17", "weekly", 1, [])).toBeNull();
   });
 
+  it("首次发生日跨 0-99 年不偏移，并在 9999 年末返回 null", () => {
+    expect(weekdayOfDate("0100-01-01")).toBe(5);
+    expect(firstOccurrenceDate("0100-01-01", "weekly", 1, [1])).toBe(
+      "0100-01-04",
+    );
+    expect(firstOccurrenceDate("9999-12-31", "weekly", 1, [1])).toBeNull();
+    expect(firstOccurrenceDate("9999-12-31", "weekly", 1, [5])).toBe(
+      "9999-12-31",
+    );
+    expect(
+      meetingOccurrenceDates(
+        series({ repeat: "daily", date: "0099-12-28" }),
+        "0099-12-28",
+        "0100-01-02",
+      ),
+    ).toEqual([
+      "0099-12-28",
+      "0099-12-29",
+      "0099-12-30",
+      "0099-12-31",
+      "0100-01-01",
+      "0100-01-02",
+    ]);
+  });
+
+  it("0001 年与 0-99 年的发生时间保留真实年份", () => {
+    const now = new Date(0);
+    now.setFullYear(1, 0, 1);
+    now.setHours(9, 0, 0, 0);
+    const once = series({
+      repeat: "none",
+      date: "0001-01-01",
+      start_time: "10:00",
+      duration_minutes: 60,
+    });
+    const upcoming = upcomingMeetingOccurrences(once, now);
+    expect(upcoming.map((entry) => entry.date)).toEqual(["0001-01-01"]);
+    expect(upcoming[0].start.getFullYear()).toBe(1);
+    expect(upcoming[0].start.getMonth()).toBe(0);
+    expect(upcoming[0].start.getDate()).toBe(1);
+    expect(upcoming[0].start.getHours()).toBe(10);
+    expect(upcoming[0].end.getHours()).toBe(11);
+
+    const lowYear = firstMeetingOccurrences(
+      {
+        date: "0099-12-31",
+        start_time: "10:00",
+        duration_minutes: 60,
+        repeat: "daily",
+        repeat_interval: 1,
+        repeat_weekdays: [],
+        repeat_until: null,
+      },
+      2,
+    );
+    expect(lowYear.map((entry) => entry.date)).toEqual([
+      "0099-12-31",
+      "0100-01-01",
+    ]);
+    expect(lowYear[0].start.getFullYear()).toBe(99);
+    expect(lowYear[1].start.getFullYear()).toBe(100);
+  });
+
+  it("9999-12-31 的日/周/月周期快速结束，不生成五位年份", () => {
+    const daily = series({ repeat: "daily", date: "9999-12-31" });
+    expect(meetingOccurrenceDates(daily, "9999-12-01", "9999-12-31")).toEqual([
+      "9999-12-31",
+    ]);
+    expect(
+      firstMeetingOccurrences({
+        date: "9999-12-31",
+        start_time: "10:00",
+        duration_minutes: 60,
+        repeat: "daily",
+        repeat_interval: 1,
+        repeat_weekdays: [],
+        repeat_until: null,
+      }).map((entry) => entry.date),
+    ).toEqual(["9999-12-31"]);
+
+    const weeklyFriday = series({
+      repeat: "weekly",
+      date: "9999-12-31",
+      repeat_weekdays: [5],
+    });
+    expect(
+      meetingOccurrenceDates(weeklyFriday, "9999-12-01", "9999-12-31"),
+    ).toEqual(["9999-12-31"]);
+
+    const weeklyMonday = series({
+      repeat: "weekly",
+      date: "9999-12-31",
+      repeat_weekdays: [1],
+    });
+    expect(
+      meetingOccurrenceDates(weeklyMonday, "9999-12-01", "9999-12-31"),
+    ).toEqual([]);
+    expect(
+      firstMeetingOccurrences({
+        date: "9999-12-31",
+        start_time: "10:00",
+        duration_minutes: 60,
+        repeat: "weekly",
+        repeat_interval: 1,
+        repeat_weekdays: [1],
+        repeat_until: null,
+      }),
+    ).toEqual([]);
+
+    const monthly = series({ repeat: "monthly", date: "9999-12-31" });
+    expect(meetingOccurrenceDates(monthly, "9999-12-01", "9999-12-31")).toEqual(
+      ["9999-12-31"],
+    );
+  });
+
+  it("每周重复没有合法首 occurrence 时草稿校验报错", () => {
+    expect(
+      draftToMeetingInput(
+        draft({
+          date: "9999-12-31",
+          repeat: "weekly",
+          repeat_weekdays: [1],
+        }),
+      ),
+    ).toEqual({ ok: false, error: "结束日期前没有符合条件的会议日期" });
+    expect(
+      draftToMeetingInput(
+        draft({
+          date: "9999-12-31",
+          occurrence_date: "9999-12-31",
+          repeat: "weekly",
+          repeat_weekdays: [1],
+        }),
+      ),
+    ).toEqual({ ok: false, error: "结束日期前没有符合条件的会议日期" });
+  });
+
   it("一次性会议只落在锚点当天", () => {
     const spec = series({ repeat: "none", date: "2026-12-17" });
     expect(meetingOccurrenceDates(spec, "2026-12-01", "2026-12-31")).toEqual([
@@ -806,6 +943,41 @@ describe("日历窗口、分桶与文案", () => {
     expect(shiftMeetingAnchor("month", "2024-01-31", 1)).toBe("2024-02-29");
     expect(shiftMeetingAnchor("month", "2026-03-31", -1)).toBe("2026-02-28");
     expect(shiftMeetingAnchor("month", "2026-12-15", 1)).toBe("2027-01-15");
+  });
+
+  it("翻页在 0001..9999 边界钳制", () => {
+    expect(shiftMeetingAnchor("day", "0001-01-01", -1)).toBe("0001-01-01");
+    expect(shiftMeetingAnchor("week", "0001-01-01", -1)).toBe("0001-01-01");
+    expect(shiftMeetingAnchor("month", "0001-01-15", -1)).toBe("0001-01-01");
+    expect(shiftMeetingAnchor("month", "0001-01-15", 0)).toBe("0001-01-15");
+    expect(shiftMeetingAnchor("day", "9999-12-31", 1)).toBe("9999-12-31");
+    expect(shiftMeetingAnchor("week", "9999-12-31", 1)).toBe("9999-12-31");
+    expect(shiftMeetingAnchor("month", "9999-12-15", 1)).toBe("9999-12-31");
+    expect(shiftMeetingAnchor("month", "9999-11-15", 1)).toBe("9999-12-15");
+    expect(shiftMeetingAnchor("month", "9999-12-15", 0)).toBe("9999-12-15");
+    expect(meetingCalendarWindow("week", "9999-12-31")).toEqual({
+      start: "9999-12-27",
+      end: "9999-12-31",
+    });
+  });
+
+  it("0100-01-01 周边网格与跨 99 年边界正确", () => {
+    expect(meetingCalendarWindow("week", "0100-01-01")).toEqual({
+      start: "0099-12-28",
+      end: "0100-01-03",
+    });
+    expect(meetingVisibleRange("week", "0100-01-01")).toEqual({
+      start: "0099-12-28",
+      end: "0100-01-03",
+    });
+    const grid = meetingMonthGrid("0100-01-01");
+    expect(grid).toHaveLength(35);
+    expect(grid[0]).toBe("0099-12-28");
+    expect(grid[grid.length - 1]).toBe("0100-01-31");
+    expect(grid).toContain("0100-01-01");
+    const endGrid = meetingMonthGrid("9999-12-31");
+    expect(endGrid).toHaveLength(33);
+    expect(endGrid[endGrid.length - 1]).toBe("9999-12-31");
   });
 
   it("月网格从周一开始补齐整周", () => {

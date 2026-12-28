@@ -25,6 +25,7 @@ import {
   resolveDefaultRangePreset,
   FG_PRESETS,
   fgPresetRange,
+  followTodayAnchor,
   fgPresetLabel,
   fgRangeLabel,
   shiftFgAnchor,
@@ -50,10 +51,17 @@ describe("统计口径", () => {
     expect(isValidDateKey("2026-02-31")).toBe(false);
     expect(isValidDateKey("2026-2-8")).toBe(false);
     expect(isValidDateKey("not-a-date")).toBe(false);
+    expect(isValidDateKey("0099-12-28")).toBe(true);
+    expect(isValidDateKey("0000-01-01")).toBe(false);
+    expect(isValidDateKey("9999-12-31")).toBe(true);
+    expect(isValidDateKey("10000-01-01")).toBe(false);
   });
   it("日期跨月跨年正确", () => {
     expect(shiftDate("2026-01-01", -1)).toBe("2025-12-31");
     expect(shiftDate("2024-03-01", -1)).toBe("2024-02-29");
+    expect(shiftDate("0099-12-31", 1)).toBe("0100-01-01");
+    expect(shiftDate("0100-01-01", -1)).toBe("0099-12-31");
+    expect(shiftDate("0001-01-01", 0)).toBe("0001-01-01");
   });
   it("比较等长且日总量一致", () => {
     const r = demoReport("2026-11-22", "2026-11-28");
@@ -195,6 +203,75 @@ describe("统计口径", () => {
     );
     expect(fgRangeLabel("month", "2026-11-01", "2026-11-30")).toBe("2026.11");
     expect(fgRangeLabel("year", "2026-01-01", "2026-12-31")).toBe("2026 年");
+  });
+  it("前台锚点跨午夜跟随今天，手动翻页保持不变", () => {
+    // 跨日、跨周（周日→周一）、跨月末、跨年
+    expect(followTodayAnchor("2026-11-29", "2026-11-29", "2026-11-30")).toBe(
+      "2026-11-30",
+    );
+    expect(followTodayAnchor("2026-11-30", "2026-11-30", "2026-12-01")).toBe(
+      "2026-12-01",
+    );
+    expect(followTodayAnchor("2026-01-31", "2026-01-31", "2026-02-01")).toBe(
+      "2026-02-01",
+    );
+    expect(followTodayAnchor("2026-12-31", "2026-12-31", "2027-01-01")).toBe(
+      "2027-01-01",
+    );
+    // 手动翻到旧日期后不被新的一天拉走
+    expect(followTodayAnchor("2026-11-23", "2026-11-29", "2026-11-30")).toBe(
+      "2026-11-23",
+    );
+    // 跟随后的默认视图始终以新今天结尾（fgIsCurrent 为真）
+    const week = followTodayAnchor("2026-11-29", "2026-11-29", "2026-11-30");
+    expect(fgPresetRange("week", week, "2026-11-30")).toEqual({
+      start: "2026-11-30",
+      end: "2026-11-30",
+    });
+    const month = followTodayAnchor("2026-12-31", "2026-12-31", "2027-01-01");
+    expect(fgPresetRange("month", month, "2027-01-01")).toEqual({
+      start: "2027-01-01",
+      end: "2027-01-01",
+    });
+    const manual = followTodayAnchor("2026-11-23", "2026-11-29", "2026-11-30");
+    expect(fgPresetRange("week", manual, "2026-11-30").end).toBe("2026-11-29");
+  });
+  it("演示会话按日期分布且最长会话与分桶一致", () => {
+    const period = demoReport("2026-12-01", "2026-12-30").current;
+    const sessions = period.activity.sessions;
+    expect(period.activity.session_count).toBe(90);
+    expect(sessions).toHaveLength(30);
+    expect(period.activity.longest_session_seconds).toBe(
+      Math.max(...sessions.map((session) => session.active_seconds)),
+    );
+    const startDates = new Set(
+      sessions.map((session) => session.start.slice(0, 10)),
+    );
+    expect(startDates.size).toBeGreaterThan(1);
+    expect(
+      sessions.some((session) => session.start.slice(0, 10) !== "2026-12-30"),
+    ).toBe(true);
+    // 会话时间戳使用本地墙上时间，不硬编码固定偏移
+    expect(sessions.every((session) => !session.start.includes("+08:00"))).toBe(
+      true,
+    );
+    expect(sessions.every((session) => !session.end.includes("+08:00"))).toBe(
+      true,
+    );
+    const expectedCounts = new Map<number, number>();
+    const expectedInputs = new Map<number, number>();
+    for (const session of sessions) {
+      const hour = new Date(session.start).getHours();
+      expectedCounts.set(hour, (expectedCounts.get(hour) ?? 0) + 1);
+      expectedInputs.set(
+        hour,
+        (expectedInputs.get(hour) ?? 0) + session.keys + session.clicks,
+      );
+    }
+    sessionHours(sessions).forEach((bin, hour) => {
+      expect(bin.count).toBe(expectedCounts.get(hour) ?? 0);
+      expect(bin.inputs).toBe(expectedInputs.get(hour) ?? 0);
+    });
   });
   it("快捷筛选器含当日/本周/本月且区间闭合", () => {
     const today = "2026-11-30"; // 周一

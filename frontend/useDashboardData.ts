@@ -30,6 +30,7 @@ export function useDashboardData(
   setAppIcons: (
     updater: (prev: Record<string, string>) => Record<string, string>,
   ) => void,
+  skipForeground = false,
 ) {
   const [report, setReport] = useState<Report | null>(null);
   const [foreground, setForeground] = useState<ForegroundReport | null>(null);
@@ -53,10 +54,9 @@ export function useDashboardData(
     if (!report) setLoading(true);
     setError("");
     async function load() {
-      // Demo data is generated locally and instant; skipping it while the
-      // document is hidden would leave `loading` stuck (no desktop events
-      // ever re-trigger the load in browser mode).
-      if (!demo && document.hidden) return;
+      // Demo data is generated locally and instant; browser previews also load
+      // without desktop events so a hidden mount never leaves loading stuck.
+      if (service.desktop && !demo && document.hidden) return;
       if (running) return;
       running = true;
       try {
@@ -73,7 +73,10 @@ export function useDashboardData(
           );
         }
       } catch (e) {
-        if (!cancelled) setError(String(e));
+        if (!cancelled) {
+          setError(String(e));
+          if (!service.desktop) setReport(null);
+        }
       } finally {
         running = false;
         if (!cancelled) setLoading(false);
@@ -97,6 +100,10 @@ export function useDashboardData(
     null,
   );
   useEffect(() => {
+    if (skipForeground) {
+      setForeground(null);
+      return;
+    }
     let disposed = false;
     const scheduler = createForegroundFetchScheduler<ForegroundReport>({
       hidden: document.hidden,
@@ -128,10 +135,15 @@ export function useDashboardData(
       scheduler.dispose();
       fgScheduler.current = null;
     };
-  }, []);
+  }, [skipForeground]);
 
   useEffect(() => {
     const scheduler = fgScheduler.current;
+    if (skipForeground) {
+      scheduler?.cancel();
+      setForeground(null);
+      return;
+    }
     if (!scheduler) return;
     if (!demo && !service.desktop) {
       scheduler.cancel();
@@ -145,13 +157,20 @@ export function useDashboardData(
       demo,
       revision: foregroundRevision,
     });
-  }, [fgRange.start, fgRange.end, demo, revision, foregroundRevision]);
+  }, [
+    fgRange.start,
+    fgRange.end,
+    demo,
+    revision,
+    foregroundRevision,
+    skipForeground,
+  ]);
 
   useEffect(() => {
     let cancelled = false,
       running = false;
     async function load() {
-      if (document.hidden) return;
+      if (service.desktop && document.hidden) return;
       if (running) return;
       running = true;
       try {
@@ -172,6 +191,20 @@ export function useDashboardData(
     // `revision` only changes report data; status has its own revision so a
     // report refresh never triggers a redundant status fetch.
   }, [demo, statusRevision]);
+
+  // Browser previews have no desktop event listeners: refresh when the tab
+  // becomes visible again so stale data and hidden mounts converge.
+  useEffect(() => {
+    if (service.desktop) return;
+    const onVisibility = () => {
+      if (document.hidden) return;
+      setRevision((value) => value + 1);
+      setStatusRevision((value) => value + 1);
+      setForegroundRevision((value) => value + 1);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
   // stats-changed / focus / visibility drive the two revision counters;
   // hidden windows stop scheduling so tray mode does no fetch work.

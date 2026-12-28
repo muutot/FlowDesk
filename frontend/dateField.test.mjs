@@ -173,7 +173,9 @@ describe("四项竞品能力接线", () => {
     expect(page).toContain('case "important"');
     expect(page).toContain('case "planned"');
     expect(page).toContain('completed: "已完成"');
-    expect(page).toContain('className="secondary-button todo-archive-completed"');
+    expect(page).toContain(
+      'className="secondary-button todo-archive-completed"',
+    );
     expect(page.indexOf('completed: "已完成"')).toBeLessThan(
       page.indexOf('className="secondary-button todo-archive-completed"'),
     );
@@ -321,10 +323,10 @@ describe("导出导入与快捷键接线", () => {
 
   it("进展与删除操作在演示模式有本地分支", () => {
     expect(svc).toContain(
-      "item.progress.push({ at: new Date().toISOString(), text })",
+      "item.progress.push({ at: localStamp(), text: trimmed })",
     );
     expect(svc).toContain(
-      "item.progress[index] = { ...item.progress[index], text }",
+      "item.progress[index] = { ...item.progress[index], text: trimmed }",
     );
     expect(svc).toContain("item.progress.splice(index, 1)");
     expect(svc).toContain("const before = items.length");
@@ -367,7 +369,10 @@ describe("智能视图与排序同行", () => {
 
   it("筛选在左、排序与新增在右，共用 todo-list-toolbar 一行", () => {
     const start = page.indexOf('className="todo-list-toolbar"');
-    const end = page.indexOf("{completedView && completedCount > 0 && (", start);
+    const end = page.indexOf(
+      "{completedView && completedCount > 0 && (",
+      start,
+    );
     expect(end).toBeGreaterThan(start);
     const block = page.slice(start, end);
     expect(block).toContain('className="todo-smart-views"');
@@ -420,7 +425,9 @@ describe("竞品深挖五项接线", () => {
     expect(types).toContain("reminder_lead_seconds: number | null");
     expect(todos).toContain("next.duration_minutes = duration");
     expect(detail).toContain("leadDraftFor(item.reminder_lead_seconds)");
-    expect(todos).toContain("const lead = leadToSeconds(draft.lead, draft.lead_unit);");
+    expect(todos).toContain(
+      "const lead = leadToSeconds(draft.lead, draft.lead_unit);",
+    );
     expect(todos).toContain("next.reminder_lead_seconds = lead");
   });
 
@@ -857,6 +864,8 @@ describe("自定义日期选择器", () => {
     // 点击日历里的日期也是提交，必须回写父组件 draft（否则只改内部显示）。
     expect(source).toContain("setPicked(next);");
     expect(source).toContain("setOpen(false);");
-    expect(source).toMatch(/setOpen\(false\);[\s\S]{0,320}?onChange\?\.\(next\);/);
+    expect(source).toMatch(
+      /setOpen\(false\);[\s\S]{0,320}?onChange\?\.\(next\);/,
+    );
   });
 });

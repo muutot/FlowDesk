@@ -1636,13 +1636,7 @@ function FgBarPlot({
 }
 
 /** Day view: 24 hourly stacked columns, X labels every 4 hours (00 06 12 18 24). */
-export function HourStackChart({
-  hours,
-  total,
-}: {
-  hours: ForegroundHour[];
-  total: number;
-}) {
+export function HourStackChart({ hours }: { hours: ForegroundHour[] }) {
   const peak = Math.max(
     0,
     ...hours.map((h) => h.categories.reduce((s, c) => s + c.seconds, 0)),

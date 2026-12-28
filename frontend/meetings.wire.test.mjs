@@ -493,7 +493,9 @@ describe("待办与会议双向关联", () => {
     expect(meetings).toContain("export function meetingToInput(");
     expect(meetings).toContain("export function setMeetingTodoLink(");
     expect(meetings).toContain("export function linkedMeetingsForTodo(");
-    expect(meetings).toContain("todo_ids: todoIds");
+    expect(meetings).toContain(
+      "todo_ids: setTodoLink(data.todo_ids, todoId, linked)",
+    );
     expect(service).toContain("todo_ids: [...(data.todo_ids ?? [])]");
     expect(service).toContain("function applyDemoOccurrence(");
     expect(service).toContain(": Array.from(");

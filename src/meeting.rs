@@ -751,7 +751,10 @@ fn clean_date(value: &str, error: &str) -> Result<String, String> {
     if !is_strict_date(trimmed) {
         return Err(error.to_string());
     }
-    parse_date(trimmed).map_err(|_| error.to_string())?;
+    let parsed = parse_date(trimmed).map_err(|_| error.to_string())?;
+    if !(1..=9999).contains(&parsed.year()) {
+        return Err(error.to_string());
+    }
     Ok(trimmed.to_string())
 }
 
@@ -838,7 +841,7 @@ fn first_occurrence_date(clean: &CleanMeeting) -> Result<String, String> {
         &clean.repeat_weekdays,
     )
     .ok_or_else(|| ERR_EMPTY_SERIES.to_string())?;
-    Ok(format_date(first))
+    clean_date(&format_date(first), ERR_EMPTY_SERIES)
 }
 
 fn days_in_month(year: i32, month: u32) -> u32 {
@@ -1019,7 +1022,7 @@ fn is_occurrence_date(clean: &CleanMeeting, date: &str) -> bool {
 fn migration_occurrence_date(clean: &CleanMeeting, today: NaiveDate) -> Result<String, String> {
     let anchor = parse_date(&clean.date)?;
     if clean.repeat == "none" {
-        return Ok(format_date(anchor));
+        return clean_date(&format_date(anchor), ERR_BAD_OCCURRENCE_DATE);
     }
     let end = match clean.repeat_until.as_deref() {
         Some(raw) => Some(parse_date(raw)?),
@@ -1027,12 +1030,12 @@ fn migration_occurrence_date(clean: &CleanMeeting, today: NaiveDate) -> Result<S
     };
     if let Some(target) = first_occurrence_on_or_after(clean, today) {
         if end.map_or(true, |end| target <= end) {
-            return Ok(format_date(target));
+            return clean_date(&format_date(target), ERR_BAD_OCCURRENCE_DATE);
         }
     }
     let limit = end.unwrap_or(today);
     if let Some(target) = last_occurrence_on_or_before(clean, limit) {
-        return Ok(format_date(target));
+        return clean_date(&format_date(target), ERR_BAD_OCCURRENCE_DATE);
     }
     first_occurrence_date(clean)
 }
@@ -1717,6 +1720,156 @@ mod tests {
         assert_eq!(row["occurrences"]["2026-12-21"]["notes"], "23213");
         assert_eq!(row["occurrences"]["2026-12-21"]["todo_ids"][0], "t1");
         assert_eq!(store(&dir).list().len(), 3);
+    }
+
+    #[test]
+    fn first_occurrence_date_rejects_year_out_of_supported_range() {
+        // 9999-12-31 is a Friday: a Monday-only weekly series would next occur
+        // in year 10000 and must be rejected instead of producing a 5-digit key.
+        let weekly = clean_series_for_test("9999-12-31", "weekly", 1, &[1], None);
+        assert_eq!(
+            first_occurrence_date(&weekly).unwrap_err(),
+            ERR_EMPTY_SERIES
+        );
+        let friday = clean_series_for_test("9999-12-31", "weekly", 1, &[5], None);
+        assert_eq!(first_occurrence_date(&friday).unwrap(), "9999-12-31");
+        let daily = clean_series_for_test("9999-12-31", "daily", 1, &[], None);
+        assert_eq!(first_occurrence_date(&daily).unwrap(), "9999-12-31");
+        let monthly = clean_series_for_test("9999-12-31", "monthly", 1, &[], None);
+        assert_eq!(first_occurrence_date(&monthly).unwrap(), "9999-12-31");
+
+        let dir = TempDir::new("first-out-of-range");
+        let s = store(&dir);
+        let mut bad = input("越界周会");
+        bad.date = "9999-12-31".into();
+        bad.repeat = Some("weekly".into());
+        bad.repeat_weekdays = Some(vec![1]);
+        assert_eq!(s.create(bad).unwrap_err(), ERR_EMPTY_SERIES);
+        assert!(s.list().is_empty());
+
+        assert_eq!(
+            clean_date("0000-01-01", ERR_BAD_DATE).unwrap_err(),
+            ERR_BAD_DATE
+        );
+        assert_eq!(
+            clean_date("10000-01-01", ERR_BAD_DATE).unwrap_err(),
+            ERR_BAD_DATE
+        );
+        assert_eq!(
+            clean_date("9999-12-31", ERR_BAD_DATE).unwrap(),
+            "9999-12-31"
+        );
+    }
+
+    #[test]
+    fn legacy_migration_rejects_dates_outside_supported_years() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 18).unwrap();
+        let weekly = clean_series_for_test("9999-12-31", "weekly", 1, &[1], None);
+        assert_eq!(
+            migration_occurrence_date(&weekly, today).unwrap_err(),
+            ERR_BAD_OCCURRENCE_DATE
+        );
+
+        let v1 = serde_json::json!({
+            "version": 1,
+            "items": [{
+                "id": "v1-out",
+                "title": "越界周会",
+                "date": "9999-12-31",
+                "start_time": "10:00",
+                "duration_minutes": 60,
+                "location": "旧地点",
+                "repeat": "weekly",
+                "repeat_interval": 1,
+                "repeat_weekdays": [1],
+                "created_at": "x",
+                "updated_at": "x"
+            }]
+        })
+        .to_string();
+        let v1_dir = TempDir::new("v1-out-of-range");
+        fs::write(v1_dir.file(), &v1).unwrap();
+        let v1_store = MeetingStore::load_at(v1_dir.file(), today);
+        assert!(v1_store.list().is_empty());
+        assert_eq!(
+            fs::read_to_string(v1_dir.0.join("meetings.json.bad")).unwrap(),
+            v1
+        );
+
+        let v2 = serde_json::json!({
+            "version": 2,
+            "items": [{
+                "id": "v2-out",
+                "title": "越界周会",
+                "date": "9999-12-31",
+                "start_time": "10:00",
+                "duration_minutes": 60,
+                "location": "旧地点",
+                "repeat": "weekly",
+                "repeat_interval": 1,
+                "repeat_weekdays": [1],
+                "created_at": "x",
+                "updated_at": "x"
+            }]
+        })
+        .to_string();
+        let v2_dir = TempDir::new("v2-out-of-range");
+        fs::write(v2_dir.file(), &v2).unwrap();
+        let v2_store = MeetingStore::load_at(v2_dir.file(), today);
+        assert!(v2_store.list().is_empty());
+        assert_eq!(
+            fs::read_to_string(v2_dir.0.join("meetings.json.bad")).unwrap(),
+            v2
+        );
+    }
+
+    #[test]
+    fn v3_file_with_out_of_range_date_key_is_quarantined() {
+        let v3 = serde_json::json!({
+            "version": 3,
+            "items": [{
+                "id": "m1",
+                "title": "会议",
+                "date": "9999-12-31",
+                "start_time": "10:00",
+                "duration_minutes": 60,
+                "occurrences": { "10000-01-01": { "notes": "越界" } },
+                "created_at": "x",
+                "updated_at": "x"
+            }]
+        })
+        .to_string();
+        let dir = TempDir::new("v3-out-of-range-key");
+        fs::write(dir.file(), &v3).unwrap();
+        let s = store(&dir);
+        assert!(s.list().is_empty());
+        assert_eq!(
+            fs::read_to_string(dir.0.join("meetings.json.bad")).unwrap(),
+            v3
+        );
+
+        let zero = serde_json::json!({
+            "version": 3,
+            "items": [{
+                "id": "m1",
+                "title": "会议",
+                "date": "0000-01-01",
+                "start_time": "10:00",
+                "duration_minutes": 60,
+                "occurrences": {},
+                "created_at": "x",
+                "updated_at": "x"
+            }]
+        })
+        .to_string();
+        let zero_dir = TempDir::new("v3-zero-year");
+        fs::write(zero_dir.file(), &zero).unwrap();
+        let zero_store = store(&zero_dir);
+        assert!(zero_store.list().is_empty());
+        assert_eq!(
+            fs::read_to_string(zero_dir.0.join("meetings.json.bad")).unwrap(),
+            zero
+        );
     }
 
     #[test]

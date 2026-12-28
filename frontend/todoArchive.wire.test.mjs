@@ -18,13 +18,13 @@ describe("已完成与归档独立管理接线", () => {
     expect(mainRs).toContain("fn list_archived_todos(");
     expect(mainRs).toContain("state.list_archived()");
     expect(mainRs).toContain("fn archive_completed_todos(");
-    expect(mainRs).toContain("state.archive_completed()");
+    expect(mainRs).toContain("store.archive_completed()");
     expect(mainRs).toContain("fn set_todo_archived(");
-    expect(mainRs).toContain("state.set_archived(&id, archived)");
+    expect(mainRs).toContain("store.set_archived(&id, archived)");
     expect(mainRs).toContain("fn clear_archived_todos(");
-    expect(mainRs).toContain("state.clear_archived()");
+    expect(mainRs).toContain("store.clear_archived()");
     expect(mainRs).toContain("fn clear_archived_todos_with_snapshot(");
-    expect(mainRs).toContain("state.clear_archived_with_snapshot()");
+    expect(mainRs).toContain("store.clear_archived_with_snapshot()");
     expect(mainRs).toContain("fn get_todo_summary(");
     expect(mainRs).toContain("state.summary()");
     expect(mainRs).toContain("fn get_todo_subtrees(");
@@ -47,10 +47,16 @@ describe("已完成与归档独立管理接线", () => {
     expect(todoRs).toContain("pub fn list_active(&self) -> Vec<TodoItem>");
     expect(todoRs).toContain("pub fn list_completed(&self) -> Vec<TodoItem>");
     expect(todoRs).toContain("pub fn list_archived(&self) -> Vec<TodoItem>");
-    expect(todoRs).toContain("pub fn archive_completed(&self) -> Result<u32, String>");
-    expect(todoRs).toContain("pub fn set_archived(&self, id: &str, archived: bool) -> Result<TodoItem, String>");
+    expect(todoRs).toContain(
+      "pub fn archive_completed(&self) -> Result<u32, String>",
+    );
+    expect(todoRs).toContain(
+      "pub fn set_archived(&self, id: &str, archived: bool) -> Result<TodoItem, String>",
+    );
     expect(todoRs).toContain("pub fn summary(&self) -> TodoSummary");
-    expect(todoRs).toContain("pub fn subtrees_by_ids(&self, ids: &[String]) -> Vec<TodoItem>");
+    expect(todoRs).toContain(
+      "pub fn subtrees_by_ids(&self, ids: &[String]) -> Vec<TodoItem>",
+    );
   });
 
   it("service 正常列表只返回活动项，已完成/归档与摘要单独按需调用", () => {
@@ -58,13 +64,21 @@ describe("已完成与归档独立管理接线", () => {
     expect(service).toContain('invoke<TodoItem[]>("list_completed_todos")');
     expect(service).toContain('invoke<TodoItem[]>("list_archived_todos")');
     expect(service).toContain('invoke<number>("archive_completed_todos")');
-    expect(service).toContain('invoke<TodoItem>("set_todo_archived", { id, archived })');
+    expect(service).toContain(
+      'invoke<TodoItem>("set_todo_archived", { id, archived })',
+    );
     expect(service).toContain('invoke<TodoSummary>("get_todo_summary")');
-    expect(service).toContain('invoke<TodoItem[]>("get_todo_subtrees", { ids })');
-    expect(service).toContain("(window.__TODO_FIXTURE__ ?? demoFixtures()).filter(");
+    expect(service).toContain(
+      'invoke<TodoItem[]>("get_todo_subtrees", { ids })',
+    );
+    expect(service).toContain(
+      "demoFixtures().filter((item) => !item.done && !item.archived)",
+    );
     expect(service).toContain("export async function listAllTodos()");
     // Exports/backups still include all rows and use the v9 format.
-    expect(service).toContain("formatTodosMarkdown(await listAllTodos(), range)");
+    expect(service).toContain(
+      "formatTodosMarkdown(await listAllTodos(), range)",
+    );
     expect(service).toContain(
       "JSON.stringify({ version: 9, items: await listAllTodos() }, null, 2)",
     );
@@ -97,7 +111,9 @@ describe("已完成与归档独立管理接线", () => {
 
   it("已完成智能视图后面提供归档按钮，点击才调用归档动作并打开归档", () => {
     expect(page).toContain('completed: "已完成"');
-    expect(page).toContain('className="secondary-button todo-archive-completed"');
+    expect(page).toContain(
+      'className="secondary-button todo-archive-completed"',
+    );
     expect(page).toContain('aria-label="归档已完成待办"');
     expect(page).toContain("onClick={() => void archiveCompleted()}");
     expect(page).toContain("await service.archiveCompletedTodos();");

@@ -98,12 +98,16 @@ describe("键位数字轻量实时显示", () => {
       dataset: { liveCount: "menu", zeroDash: "true" },
       textContent: "—",
     };
+    const buttonAttrs = new Map<string, string>();
     const button = {
       dataset: { inputKey: "a", inputLabel: "A" },
       tagName: "BUTTON",
       title: "",
       hasAttribute: vi.fn((name: string) => name === "aria-label"),
-      setAttribute: vi.fn(),
+      getAttribute: vi.fn((name: string) => buttonAttrs.get(name) ?? null),
+      setAttribute: vi.fn((name: string, value: string) => {
+        buttonAttrs.set(name, value);
+      }),
     };
     const root = {
       querySelectorAll: vi.fn((selector: string) =>
@@ -125,6 +129,68 @@ describe("键位数字轻量实时显示", () => {
     );
     display.patch(["a"], () => 109);
     expect(root.querySelectorAll).toHaveBeenCalledTimes(2);
+  });
+  it("相同值不重复写 DOM，React 复位或数值变化仍会纠正", () => {
+    let textValue = "—";
+    const textWrites: string[] = [];
+    const a = {
+      dataset: { liveCount: "a", zeroDash: "true" },
+      get textContent() {
+        return textValue;
+      },
+      set textContent(next: string) {
+        textWrites.push(next);
+        textValue = next;
+      },
+    };
+    const attrs = new Map<string, string>();
+    const button = {
+      dataset: { inputKey: "a", inputLabel: "A" },
+      tagName: "BUTTON",
+      title: "",
+      hasAttribute: (name: string) => name === "aria-label",
+      getAttribute: (name: string) => attrs.get(name) ?? null,
+      setAttribute: vi.fn((name: string, value: string) => {
+        attrs.set(name, value);
+      }),
+    };
+    const root = {
+      querySelectorAll: vi.fn((selector: string) =>
+        selector === "[data-live-count]" ? [a] : [button],
+      ),
+    };
+    const display = createKeyCountDisplay(
+      [root as unknown as HTMLElement],
+      String,
+    );
+    display.patch(["a"], () => 108);
+    expect(textWrites).toEqual(["108"]);
+    expect(button.setAttribute).toHaveBeenCalledTimes(2);
+
+    textWrites.length = 0;
+    button.setAttribute.mockClear();
+    display.patch(["a"], () => 108);
+    expect(textWrites).toEqual([]);
+    expect(button.setAttribute).not.toHaveBeenCalled();
+
+    // React may reset the SSR text between renders; the next layout effect
+    // still corrects it, while unchanged label attributes stay untouched.
+    a.textContent = "—";
+    textWrites.length = 0;
+    attrs.delete("data-tip");
+    display.patch(["a"], () => 108);
+    expect(textWrites).toEqual(["108"]);
+    expect(button.setAttribute).toHaveBeenCalledTimes(1);
+    expect(button.setAttribute).toHaveBeenCalledWith("data-tip", "A · 108 次");
+
+    button.setAttribute.mockClear();
+    display.patch(["a"], () => 109);
+    expect(textWrites).toEqual(["108", "109"]);
+    expect(button.setAttribute).toHaveBeenCalledWith("data-tip", "A · 109 次");
+    expect(button.setAttribute).toHaveBeenCalledWith(
+      "aria-label",
+      "A 键，109 次",
+    );
   });
   it("实时数字与动画/减少动态开关独立，托盘订阅会停止", () => {
     expect(hookSource).not.toMatch(

@@ -5,7 +5,7 @@ const numberFormatter = new Intl.NumberFormat("zh-CN");
 export const number = (n: number) => numberFormatter.format(Math.round(n));
 export const dateKey = (d: Date) =>
   [
-    d.getFullYear(),
+    String(d.getFullYear()).padStart(4, "0"),
     String(d.getMonth() + 1).padStart(2, "0"),
     String(d.getDate()).padStart(2, "0"),
   ].join("-");
@@ -13,11 +13,13 @@ export const dateKey = (d: Date) =>
 export const isValidDateKey = (value: string): boolean => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const [y, m, d] = value.split("-").map(Number);
-  const date = new Date(y, m - 1, d);
+  if (y < 1 || y > 9999) return false;
+  const date = new Date(0);
+  date.setUTCFullYear(y, m - 1, d);
   return (
-    date.getFullYear() === y &&
-    date.getMonth() === m - 1 &&
-    date.getDate() === d
+    date.getUTCFullYear() === y &&
+    date.getUTCMonth() === m - 1 &&
+    date.getUTCDate() === d
   );
 };
 export const shiftDate = (date: string, days: number) => {
@@ -73,6 +75,13 @@ export const fgPresetRange = (
       };
   }
 };
+
+/** 午夜翻日时：仅当锚点仍停在旧「今天」才跟随到新一天，手动翻页保持不变。 */
+export const followTodayAnchor = (
+  anchor: string,
+  previousToday: string,
+  today: string,
+): string => (anchor === previousToday ? today : anchor);
 
 /** 前台页时段平移：anchor 平移一个周期（月按日历平移并钳制月末）。 */
 export const shiftFgAnchor = (
@@ -449,6 +458,39 @@ function demoPeriod(start: string, end: string): Period {
     total: Math.round((keyTotal + clicks) * weight),
   }));
   const seconds = hourly.reduce((s, h) => s + h.active_seconds, 0);
+  const clock = (minutes: number) =>
+    `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(
+      minutes % 60,
+    ).padStart(2, "0")}`;
+  const allSessions: Session[] = [];
+  daily.forEach((day, dayIndex) => {
+    const daySeed =
+      dayIndex +
+      Number(day.date.slice(5, 7)) * 31 +
+      Number(day.date.slice(8, 10));
+    const dayKeys = Math.round(day.total * 0.79);
+    const dayClicks = Math.round(day.total * 0.17);
+    const starts = [9 * 60 + 5, 13 * 60 + 25, 16 * 60 + 40];
+    starts.forEach((startMinutes, slot) => {
+      const activeSeconds = 540 + ((daySeed * 7 + slot * 131) % 540);
+      const endMinutes =
+        startMinutes + Math.max(5, Math.round(activeSeconds / 60)) + 4;
+      allSessions.push({
+        start: `${day.date}T${clock(startMinutes)}:00`,
+        end: `${day.date}T${clock(endMinutes)}:00`,
+        keys:
+          slot === 2
+            ? dayKeys - Math.round(dayKeys / 3) * 2
+            : Math.round(dayKeys / 3),
+        clicks:
+          slot === 2
+            ? dayClicks - Math.round(dayClicks / 3) * 2
+            : Math.round(dayClicks / 3),
+        active_seconds: activeSeconds,
+      });
+    });
+  });
+  const sessions = allSessions.slice(-30);
   return {
     totals: classify(counts),
     counts,
@@ -474,26 +516,12 @@ function demoPeriod(start: string, end: string): Period {
       active_seconds: seconds,
       active_minutes: daily.length * 126,
       keys_per_active_minute: keyTotal / (daily.length * 126),
-      sessions: Array.from(
-        { length: Math.min(daily.length * 3, 30) },
-        (_, i) => ({
-          start:
-            end +
-            "T" +
-            String(16 - (i % 3) * 3).padStart(2, "0") +
-            ":05:00+08:00",
-          end:
-            end +
-            "T" +
-            String(17 - (i % 3) * 3).padStart(2, "0") +
-            ":12:00+08:00",
-          keys: Math.round(keyTotal / (daily.length * 3)),
-          clicks: Math.round(clicks / (daily.length * 3)),
-          active_seconds: 600,
-        }),
-      ),
+      sessions,
       session_count: daily.length * 3,
-      longest_session_seconds: 680,
+      longest_session_seconds: sessions.reduce(
+        (max, session) => Math.max(max, session.active_seconds),
+        0,
+      ),
       coverage_start: shiftDate(end, -90),
     },
   };

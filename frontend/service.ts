@@ -16,9 +16,18 @@ import type {
   TodoPatch,
   TodoSummary,
 } from "./types";
-import { demoReport, dateKey, isValidDateKey, reportCSV } from "./lib";
+import { demoReport, dateKey, reportCSV } from "./lib";
 import { demoNetworkReport } from "./networkDemo";
-import { firstOccurrenceDate, isMeetingOccurrenceDate } from "./meetings";
+import {
+  MEETING_COUNT_MAX,
+  MEETING_FULL_ERROR,
+  MEETING_OCCURRENCE_RECORDS_ERROR,
+  MEETING_OCCURRENCE_RECORDS_MAX,
+  firstOccurrenceDate,
+  isMeetingOccurrenceDate,
+  validateMeetingInput,
+  validateMeetingOccurrence,
+} from "./meetings";
 import type { WeeklyListKind } from "./todos";
 import {
   compareTodoBySavedOrder,
@@ -27,7 +36,13 @@ import {
   reparentTodoError,
   selectWeeklyTodos,
   todoStats,
+  validateDueDate,
+  validateDueTime,
+  validateTodoNotes,
+  validateTodoProgress,
   validateTodoRepeat,
+  validateTodoTitle,
+  validateTags,
 } from "./todos";
 import { previewTodoImportText } from "./todoImport";
 import type { TodoImportPreview } from "./todoImport";
@@ -94,12 +109,11 @@ function demoForeground(start: string, end: string): ForegroundReport {
   };
   const byDate: ForegroundReport["by_date"] = [];
   const perApp = new Map<string, number>();
+  const hourCats = Array.from({ length: 24 }, () => new Map<string, number>());
   for (let d = start; d <= end; d = shiftDate(d, 1)) {
     const wd = weekdayOf(d);
     const isWeekend = wd === 0 || wd === 6;
     const dayRand = fgSeedRandom("fg-day-" + d);
-    const scale = isWeekend ? 0.35 : 0.8 + dayRand() * 0.4;
-    const daySeconds = Math.round(6 * 3600 * scale);
     const cats = new Map<string, number>();
     for (const [hourStr, apps] of Object.entries(HOUR_MIX)) {
       const hour = Number(hourStr);
@@ -114,6 +128,11 @@ function demoForeground(start: string, end: string): ForegroundReport {
         if (secs <= 0) continue;
         cats.set(profile.category, (cats.get(profile.category) ?? 0) + secs);
         perApp.set(app, (perApp.get(app) ?? 0) + secs);
+        const hourMap = hourCats[hour];
+        hourMap.set(
+          profile.category,
+          (hourMap.get(profile.category) ?? 0) + secs,
+        );
       }
     }
     byDate.push({
@@ -138,24 +157,13 @@ function demoForeground(start: string, end: string): ForegroundReport {
       category: PROFILE.find((pr) => pr.app === app)?.category ?? "other",
     }))
     .sort((a, b) => b.seconds - a.seconds);
-  const byHour = Array.from({ length: 24 }, (_, hour) => {
-    const names = HOUR_MIX[hour];
-    if (!names) return { hour, categories: [] };
-    const cats = new Map<string, number>();
-    for (const app of names) {
-      const profile = PROFILE.find((pr) => pr.app === app)!;
-      const dayRand = fgSeedRandom(`fg-hour-${start}-${hour}-${app}`);
-      const secs = Math.round(900 + dayRand() * 2100);
-      cats.set(profile.category, (cats.get(profile.category) ?? 0) + secs);
-    }
-    return {
-      hour,
-      categories: [...cats].map(([category, seconds]) => ({
-        category,
-        seconds,
-      })),
-    };
-  });
+  const byHour = hourCats.map((cats, hour) => ({
+    hour,
+    categories: [...cats].map(([category, seconds]) => ({
+      category,
+      seconds,
+    })),
+  }));
   return {
     start,
     end,
@@ -419,6 +427,10 @@ export async function exportFile(
   demo: boolean,
   format: "json" | "csv",
 ) {
+  if (format === "json" && !desktop && !demo)
+    throw new Error(
+      "JSON 备份仅在桌面端或演示预览中可用；普通浏览器预览请导出 CSV。",
+    );
   const name = "input-" + report.start + "_" + report.end + "." + format;
   const text =
     format === "csv"
@@ -637,6 +649,135 @@ export function syncTodosDemoMode(): boolean {
 }
 
 let demoItems: TodoItem[] | null = null;
+
+/** Local wall-clock RFC 3339 timestamp (with numeric offset), matching the
+ *  timestamps written by the Rust stores. */
+function localStamp(date: Date = new Date()): string {
+  const offset = -date.getTimezoneOffset();
+  const sign = offset >= 0 ? "+" : "-";
+  const abs = Math.abs(offset);
+  const pad2 = (value: number) => String(value).padStart(2, "0");
+  return `${String(date.getFullYear()).padStart(4, "0")}-${pad2(
+    date.getMonth() + 1,
+  )}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(
+    date.getMinutes(),
+  )}:${pad2(date.getSeconds())}${sign}${pad2(Math.floor(abs / 60))}:${pad2(
+    abs % 60,
+  )}`;
+}
+
+function cleanDemoTags(tags: string[]): string[] {
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of tags) {
+    const tag = raw.trim();
+    if (!tag || seen.has(tag)) continue;
+    seen.add(tag);
+    cleaned.push(tag);
+  }
+  const error = validateTags(cleaned);
+  if (error) throw new Error(error);
+  return cleaned;
+}
+
+/** Trim and validate a due date/time pair. Clearing the date clears the time;
+ *  a non-empty time without a date is rejected like the Rust store. */
+function cleanDemoDue(
+  rawDate: string | null | undefined,
+  rawTime: string | null | undefined,
+  currentDate: string | null = null,
+  currentTime: string | null = null,
+): { due_date: string | null; due_time: string | null } {
+  let dueDate: string | null;
+  if (rawDate === undefined) {
+    dueDate = currentDate;
+  } else {
+    const trimmed = (rawDate ?? "").trim();
+    dueDate = trimmed || null;
+    if (dueDate !== null) {
+      const error = validateDueDate(dueDate);
+      if (error) throw new Error(error);
+    }
+  }
+  let dueTime: string | null;
+  if (rawTime === undefined) {
+    dueTime = currentTime;
+  } else {
+    const trimmed = (rawTime ?? "").trim();
+    dueTime = trimmed || null;
+    if (dueTime !== null) {
+      if (dueDate === null) throw new Error("截止时间必须配合截止日期");
+      const error = validateDueTime(dueTime);
+      if (error) throw new Error(error);
+    }
+  }
+  if (dueDate === null) dueTime = null;
+  return { due_date: dueDate, due_time: dueTime };
+}
+
+function cleanDemoRepeat(
+  raw: string | null | undefined,
+  dueDate: string | null,
+  isChild: boolean,
+): string | null {
+  const trimmed = (raw ?? "").trim();
+  const rule = trimmed || null;
+  const error = validateTodoRepeat(rule, dueDate, isChild);
+  if (error) throw new Error(error);
+  return rule;
+}
+
+function shiftDemoIsoDate(date: string, days: number): string | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return null;
+  const probe = new Date(0);
+  probe.setUTCFullYear(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]) + days,
+  );
+  const year = probe.getUTCFullYear();
+  if (year < 1 || year > 9999) return null;
+  return `${String(year).padStart(4, "0")}-${String(
+    probe.getUTCMonth() + 1,
+  ).padStart(2, "0")}-${String(probe.getUTCDate()).padStart(2, "0")}`;
+}
+
+function demoDaysInMonth(year: number, month: number): number {
+  if (month === 2) {
+    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+    return leap ? 29 : 28;
+  }
+  return [31, 0, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+}
+
+/** Next due date for a completed recurring root, mirroring `next_occurrence`
+ *  in src/todo.rs (monthly uses the stored anchor day when available). */
+function nextDemoOccurrenceDate(
+  date: string,
+  rule: string,
+  anchorDay: number | null,
+): string | null {
+  if (rule === "daily") return shiftDemoIsoDate(date, 1);
+  if (rule === "weekly") return shiftDemoIsoDate(date, 7);
+  if (rule !== "monthly") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  if (nextYear > 9999) return null;
+  const anchor =
+    anchorDay !== null && anchorDay >= 1 && anchorDay <= 31 ? anchorDay : day;
+  const nextDay = Math.min(anchor, demoDaysInMonth(nextYear, nextMonth));
+  return `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(
+    2,
+    "0",
+  )}-${String(nextDay).padStart(2, "0")}`;
+}
+
 function demoItem(
   id: string,
   title: string,
@@ -648,7 +789,7 @@ function demoItem(
     notes: "",
     done: false,
     archived: false,
-    created_at: new Date().toISOString(),
+    created_at: localStamp(),
     done_at: null,
     due_date: null,
     due_time: null,
@@ -673,8 +814,20 @@ function demoItem(
  */
 function demoFixtures(): TodoItem[] {
   if (demoItems) return demoItems;
+  const supplied =
+    typeof window !== "undefined" ? window.__TODO_FIXTURE__ : undefined;
+  if (supplied) {
+    // Clone once so writes stay in this store and never touch the caller's
+    // fixture array or objects.
+    demoItems = supplied.map((item) => ({
+      ...item,
+      tags: [...(item.tags ?? [])],
+      progress: (item.progress ?? []).map((entry) => ({ ...entry })),
+    }));
+    return demoItems;
+  }
   const now = new Date();
-  const nowIso = now.toISOString();
+  const nowIso = localStamp(now);
   /** Local `YYYY-MM-DD` at noon `offset` days from today. */
   const day = (offset: number) => {
     const d = new Date(
@@ -687,13 +840,15 @@ function demoFixtures(): TodoItem[] {
   };
   /** Local-time stamp `offset` days from today at `hour:minute`. */
   const stamp = (offset: number, hour = 9, minute = 0) =>
-    new Date(
-      now.getFullYear(),
-      now.getMonth(),
-      now.getDate() + offset,
-      hour,
-      minute,
-    ).toISOString();
+    localStamp(
+      new Date(
+        now.getFullYear(),
+        now.getMonth(),
+        now.getDate() + offset,
+        hour,
+        minute,
+      ),
+    );
   demoItems = [
     demoItem("demo-release-fix", "修复发布阻断问题", {
       notes: "线上回归集中在批量导入后的索引刷新：先回滚，再补修复与回归用例。",
@@ -1083,9 +1238,7 @@ export async function listTodos(): Promise<TodoItem[]> {
   if (!desktop)
     return todosDemoNow()
       ? demoActiveOrder(
-          (window.__TODO_FIXTURE__ ?? demoFixtures()).filter(
-            (item) => !item.done && !item.archived,
-          ),
+          demoFixtures().filter((item) => !item.done && !item.archived),
         )
       : [];
   return invoke<TodoItem[]>("list_todos");
@@ -1095,27 +1248,20 @@ export async function listTodos(): Promise<TodoItem[]> {
 export async function listCompletedTodos(): Promise<TodoItem[]> {
   if (!desktop)
     return todosDemoNow()
-      ? (window.__TODO_FIXTURE__ ?? demoFixtures()).filter(
-          (item) => item.done && !item.archived,
-        )
+      ? demoFixtures().filter((item) => item.done && !item.archived)
       : [];
   return invoke<TodoItem[]>("list_completed_todos");
 }
 /** Explicitly archived todos only, loaded on demand by the archive view. */
 export async function listArchivedTodos(): Promise<TodoItem[]> {
   if (!desktop)
-    return todosDemoNow()
-      ? (window.__TODO_FIXTURE__ ?? demoFixtures()).filter((item) => item.archived)
-      : [];
+    return todosDemoNow() ? demoFixtures().filter((item) => item.archived) : [];
   return invoke<TodoItem[]>("list_archived_todos");
 }
 /** Active + completed + archived rows for whole-list exports and backups. Not
  *  used by normal views: loading finished rows stays an explicit action. */
 export async function listAllTodos(): Promise<TodoItem[]> {
-  if (!desktop)
-    return todosDemoNow()
-      ? [...(window.__TODO_FIXTURE__ ?? demoFixtures())]
-      : [];
+  if (!desktop) return todosDemoNow() ? [...demoFixtures()] : [];
   const [active, completed, archived] = await Promise.all([
     listTodos(),
     listCompletedTodos(),
@@ -1148,12 +1294,12 @@ function demoTodoSummary(items: TodoItem[]): TodoSummary {
 export async function getTodoSummary(): Promise<TodoSummary> {
   if (!desktop)
     return todosDemoNow()
-      ? demoTodoSummary(window.__TODO_FIXTURE__ ?? demoFixtures())
+      ? demoTodoSummary(demoFixtures())
       : { active: 0, completed: 0, archived: 0, done_today: 0, children: {} };
   return invoke<TodoSummary>("get_todo_summary");
 }
 function demoSubtrees(ids: string[]): TodoItem[] {
-  const items = window.__TODO_FIXTURE__ ?? demoFixtures();
+  const items = demoFixtures();
   const wanted = new Set<string>();
   for (const id of ids) {
     const item = items.find((entry) => entry.id === id);
@@ -1173,7 +1319,11 @@ function demoSubtrees(ids: string[]): TodoItem[] {
   while (grew) {
     grew = false;
     for (const item of items) {
-      if (item.parent_id && wanted.has(item.parent_id) && !wanted.has(item.id)) {
+      if (
+        item.parent_id &&
+        wanted.has(item.parent_id) &&
+        !wanted.has(item.id)
+      ) {
         wanted.add(item.id);
         grew = true;
       }
@@ -1190,26 +1340,49 @@ export async function getTodoSubtrees(ids: string[]): Promise<TodoItem[]> {
 }
 export async function createTodo(input: TodoInput): Promise<TodoItem> {
   if (todosDemoNow()) {
-    const fixtures = demoFixtures();
-    // A fixture supplied through __TODO_FIXTURE__ is read-only by design: don't
-    // silently mutate a caller-owned array; take a local copy first.
-    if (fixtures === window.__TODO_FIXTURE__) demoItems = [...fixtures];
+    const title = input.title.trim();
+    const titleError = validateTodoTitle(title);
+    if (titleError) throw new Error(titleError);
+    const notes = (input.notes ?? "").trim();
+    const notesError = validateTodoNotes(notes);
+    if (notesError) throw new Error(notesError);
+    const due = cleanDemoDue(input.due_date, input.due_time);
+    const parentId = input.parent_id?.trim() || null;
+    const repeatRule = cleanDemoRepeat(
+      input.repeat_rule,
+      due.due_date,
+      parentId !== null,
+    );
+    const tags = cleanDemoTags(input.tags ?? []);
+    const store = demoFixtures();
     // Several in-memory creates can land in the same millisecond; keep their
     // ids unique so cascades and deletes only touch their own subtree.
     const idBase = "demo-" + Date.now();
     let id = idBase;
     let suffix = 0;
-    while (fixtures.some((entry) => entry.id === id)) {
+    while (store.some((entry) => entry.id === id)) {
       suffix += 1;
       id = `${idBase}-${suffix}`;
     }
-    const item = demoItem(id, input.title, input as Partial<TodoItem>);
-    const store = demoItems!;
+    const item = demoItem(id, title, {
+      notes,
+      due_date: due.due_date,
+      due_time: due.due_time,
+      repeat_rule: repeatRule,
+      recurrence_anchor_day:
+        repeatRule === "monthly" && due.due_date
+          ? Number(due.due_date.slice(8, 10))
+          : null,
+      duration_minutes: input.duration_minutes ?? null,
+      reminder_lead_seconds: input.reminder_lead_seconds ?? null,
+      priority: input.priority ?? 0,
+      tags,
+      parent_id: parentId,
+      manual_complete: input.manual_complete ?? false,
+    });
     if (item.parent_id) {
       // New sub-items go to the top of their sibling group, mirroring the
-      // Rust store: existing siblings shift down one slot. Replace the array
-      // entries instead of mutating them so a caller-owned fixture object is
-      // never modified in place.
+      // Rust store: existing siblings shift down one slot.
       for (let index = 0; index < store.length; index++) {
         const sibling = store[index];
         if (sibling.parent_id === item.parent_id) {
@@ -1234,25 +1407,47 @@ export async function updateTodo(
     const store = demoFixtures();
     const item = store.find((i) => i.id === id);
     if (!item) throw new Error("待办不存在");
-    const { parent_id: parentPatch, ...rest } = patch;
+    const parentPatch = patch.parent_id;
     const nextParent =
       typeof parentPatch === "string" && parentPatch.trim()
         ? parentPatch.trim()
         : parentPatch === undefined
           ? item.parent_id
           : null;
+    const title = patch.title === undefined ? item.title : patch.title.trim();
+    if (patch.title !== undefined) {
+      const error = validateTodoTitle(title);
+      if (error) throw new Error(error);
+    }
+    const notes = patch.notes === undefined ? item.notes : patch.notes.trim();
+    if (patch.notes !== undefined) {
+      const error = validateTodoNotes(notes);
+      if (error) throw new Error(error);
+    }
+    const tags =
+      patch.tags === undefined ? item.tags : cleanDemoTags(patch.tags);
+    const due = cleanDemoDue(
+      patch.due_date,
+      patch.due_time,
+      item.due_date,
+      item.due_time,
+    );
     const nextRepeat =
-      patch.repeat_rule !== undefined ? patch.repeat_rule : item.repeat_rule;
+      patch.repeat_rule === undefined
+        ? item.repeat_rule
+        : cleanDemoRepeat(patch.repeat_rule, due.due_date, nextParent !== null);
+    const repeatError = validateTodoRepeat(
+      nextRepeat,
+      due.due_date,
+      nextParent !== null,
+    );
+    if (repeatError) throw new Error(repeatError);
     if (nextParent !== item.parent_id) {
       const bad = reparentTodoError(store, id, nextParent, nextRepeat);
       if (bad) throw new Error(bad);
     }
-    const repeatError = validateTodoRepeat(
-      nextRepeat,
-      patch.due_date !== undefined ? patch.due_date : item.due_date,
-      nextParent !== null,
-    );
-    if (repeatError) throw new Error(repeatError);
+    const scheduleChanged =
+      due.due_date !== item.due_date || nextRepeat !== item.repeat_rule;
     if (nextParent !== item.parent_id) {
       if (nextParent) {
         // Same rule as the Rust store and createTodo: the moved row takes slot
@@ -1273,7 +1468,28 @@ export async function updateTodo(
         item.sort_order = null;
       }
     }
-    Object.assign(item, rest);
+    item.title = title;
+    item.notes = notes;
+    item.tags = tags;
+    item.due_date = due.due_date;
+    item.due_time = due.due_time;
+    item.repeat_rule = nextRepeat;
+    if (
+      scheduleChanged ||
+      item.recurrence_anchor_day == null ||
+      nextRepeat !== "monthly"
+    )
+      item.recurrence_anchor_day =
+        nextRepeat === "monthly" && due.due_date
+          ? Number(due.due_date.slice(8, 10))
+          : null;
+    if (patch.priority !== undefined) item.priority = patch.priority;
+    if (patch.duration_minutes !== undefined)
+      item.duration_minutes = patch.duration_minutes;
+    if (patch.reminder_lead_seconds !== undefined)
+      item.reminder_lead_seconds = patch.reminder_lead_seconds;
+    if (patch.manual_complete !== undefined)
+      item.manual_complete = patch.manual_complete;
     return item;
   }
   return invoke<TodoItem>("update_todo", { id, patch });
@@ -1290,20 +1506,28 @@ export async function setTodoDone(
     // ancestors complete/reopen so parent and children never disagree. A parent
     // with manual_complete set is never completed by its children; it has to be
     // toggled itself (reopening any child still reopens it).
-    const now = new Date().toISOString();
-    const apply = (target: TodoItem, value: boolean) => {
-      if (target.done === value) return;
+    const now = new Date();
+    const stamp = localStamp(now);
+    const apply = (target: TodoItem, value: boolean): boolean => {
+      if (target.done === value) return false;
       target.done = value;
-      target.done_at = value ? now : null;
+      target.done_at = value ? stamp : null;
       if (!value) target.archived = false;
       // Mirror apply_done in src/todo.rs: a finished root leaves the manual
       // top-level order so reopening it falls back to the view order.
       if (value && !target.parent_id) target.sort_order = null;
+      return true;
     };
+    const rootWasDone = new Map<string, boolean>();
+    for (const entry of items) {
+      if (!entry.parent_id) rootWasDone.set(entry.id, entry.done);
+    }
+    const cascaded: TodoItem[] = [];
     apply(item, done);
     for (const childId of demoDescendantIds(items, id)) {
       const child = items.find((i) => i.id === childId);
-      if (child) apply(child, done);
+      if (!child) continue;
+      if (apply(child, done)) cascaded.push({ ...child });
     }
     const seen = new Set([id]);
     let parentId = item.parent_id;
@@ -1318,13 +1542,53 @@ export async function setTodoDone(
           .every((child) => child.done);
         if (!allDone || parent.done) break;
         apply(parent, true);
+        cascaded.push({ ...parent });
       } else {
         if (!parent.done) break;
         apply(parent, false);
+        cascaded.push({ ...parent });
       }
       parentId = parent.parent_id;
     }
-    return { item, cascaded: [] };
+    if (done) {
+      const completedRoots = items.filter(
+        (entry) =>
+          !entry.parent_id && entry.done && rootWasDone.get(entry.id) === false,
+      );
+      for (const root of completedRoots) {
+        if (!root.repeat_rule || !root.due_date) continue;
+        const anchorDay =
+          root.repeat_rule === "monthly"
+            ? (root.recurrence_anchor_day ?? Number(root.due_date.slice(8, 10)))
+            : null;
+        const nextDate = nextDemoOccurrenceDate(
+          root.due_date,
+          root.repeat_rule,
+          anchorDay,
+        );
+        if (!nextDate) continue;
+        const idBase = "demo-" + now.getTime();
+        let nextId = idBase;
+        let suffix = 0;
+        while (items.some((entry) => entry.id === nextId)) {
+          suffix += 1;
+          nextId = `${idBase}-${suffix}`;
+        }
+        items.push({
+          ...root,
+          id: nextId,
+          done: false,
+          archived: false,
+          done_at: null,
+          created_at: localStamp(now),
+          due_date: nextDate,
+          recurrence_anchor_day: anchorDay,
+          progress: [],
+          tags: [...root.tags],
+        });
+      }
+    }
+    return { item, cascaded };
   }
   return invoke<TodoDoneResult>("set_todo_done", { id, done });
 }
@@ -1332,11 +1596,7 @@ export async function setTodoDone(
  *  many rows moved; active and already archived rows are untouched. */
 export async function archiveCompletedTodos(): Promise<number> {
   if (todosDemoNow()) {
-    const base = demoFixtures();
-    const items =
-      base === window.__TODO_FIXTURE__
-        ? base.map((item) => ({ ...item }))
-        : base;
+    const items = demoFixtures();
     let count = 0;
     for (const item of items) {
       if (item.done && !item.archived) {
@@ -1344,7 +1604,6 @@ export async function archiveCompletedTodos(): Promise<number> {
         count += 1;
       }
     }
-    if (count > 0 && items !== base) demoItems = items;
     return count;
   }
   if (!desktop) return 0;
@@ -1372,8 +1631,7 @@ export async function deleteTodo(id: string): Promise<number> {
     const ids = new Set([id, ...demoDescendantIds(items, id)]);
     const before = items.length;
     const next = items.filter((item) => !ids.has(item.id));
-    if (items === window.__TODO_FIXTURE__) demoItems = next;
-    else items.splice(0, items.length, ...next);
+    items.splice(0, items.length, ...next);
     return before - next.length;
   }
   return invoke<number>("delete_todo", { id });
@@ -1383,8 +1641,7 @@ function clearDemoDoneTodos(): number {
   const items = demoFixtures();
   const before = items.length;
   const next = items.filter((item) => !(item.done && !item.archived));
-  if (items === window.__TODO_FIXTURE__) demoItems = next;
-  else items.splice(0, items.length, ...next);
+  items.splice(0, items.length, ...next);
   return before - next.length;
 }
 export async function clearDoneTodos(): Promise<number> {
@@ -1405,8 +1662,7 @@ function clearDemoArchivedTodos(): number {
   const items = demoFixtures();
   const before = items.length;
   const next = items.filter((item) => !item.archived);
-  if (items === window.__TODO_FIXTURE__) demoItems = next;
-  else items.splice(0, items.length, ...next);
+  items.splice(0, items.length, ...next);
   return before - next.length;
 }
 export async function clearArchivedTodos(): Promise<number> {
@@ -1428,24 +1684,20 @@ export async function reorderTodoChildren(
 ): Promise<TodoItem[]> {
   if (todosDemoNow()) {
     const items = demoFixtures();
-    const position = new Map(orderedIds.map((id, index) => [id, index]));
+    if (!items.some((item) => item.id === parentId))
+      throw new Error("父待办不存在");
     const siblings = items.filter((item) => item.parent_id === parentId);
+    const siblingIds = new Set(siblings.map((item) => item.id));
     if (
-      siblings.length !== orderedIds.length ||
-      orderedIds.some(
-        (id) =>
-          !position.has(id) ||
-          !items.some((item) => item.id === id && item.parent_id === parentId),
-      )
+      new Set(orderedIds).size !== orderedIds.length ||
+      orderedIds.length !== siblings.length ||
+      orderedIds.some((id) => !siblingIds.has(id))
     ) {
       throw new Error("子项顺序必须包含该父项下的全部子项，且不重复");
     }
+    const position = new Map(orderedIds.map((id, index) => [id, index]));
     for (const item of siblings)
       item.sort_order = position.get(item.id) ?? null;
-    // listTodos() returns the caller-owned fixture verbatim. Clone it so a
-    // reorder mutates the same store the next reload reads.
-    if (items === window.__TODO_FIXTURE__)
-      demoItems = items.map((item) => ({ ...item }));
     return siblings.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
   }
   return invoke<TodoItem[]>("reorder_todo_children", { parentId, orderedIds });
@@ -1481,7 +1733,10 @@ export async function addTodoProgress(
   if (todosDemoNow()) {
     const item = demoFixtures().find((i) => i.id === id);
     if (!item) throw new Error("待办不存在");
-    item.progress.push({ at: new Date().toISOString(), text });
+    const trimmed = text.trim();
+    const error = validateTodoProgress(trimmed);
+    if (error) throw new Error(error);
+    item.progress.push({ at: localStamp(), text: trimmed });
     return item;
   }
   return invoke<TodoItem>("add_todo_progress", { id, text });
@@ -1494,7 +1749,10 @@ export async function updateTodoProgress(
   if (todosDemoNow()) {
     const item = demoFixtures().find((i) => i.id === id);
     if (!item?.progress[index]) throw new Error("进展不存在");
-    item.progress[index] = { ...item.progress[index], text };
+    const trimmed = text.trim();
+    const error = validateTodoProgress(trimmed);
+    if (error) throw new Error(error);
+    item.progress[index] = { ...item.progress[index], text: trimmed };
     return item;
   }
   return invoke<TodoItem>("update_todo_progress", { id, index, text });
@@ -1726,21 +1984,35 @@ function demoMeetingFixtures(): MeetingItem[] {
   return demoMeetings;
 }
 
-function demoMeetingFields(input: MeetingInput) {
-  const repeat = input.repeat ?? "none";
+type DemoMeetingFields = {
+  title: string;
+  date: string;
+  start_time: string;
+  duration_minutes: number;
+  repeat: MeetingRepeat;
+  repeat_interval: number;
+  repeat_weekdays: number[];
+  repeat_until: string | null;
+  occurrence_date: string | null;
+  occurrence?: MeetingOccurrenceInput;
+};
+
+function demoMeetingFields(input: MeetingInput): DemoMeetingFields {
+  const result = validateMeetingInput(input);
+  if (!result.ok) throw new Error(result.error);
+  const next = result.input;
+  const requested = (input.occurrence_date ?? "").trim();
   return {
-    title: input.title.trim(),
-    date: input.date,
-    start_time: input.start_time,
-    duration_minutes: input.duration_minutes,
-    repeat,
-    repeat_interval: repeat === "none" ? 1 : (input.repeat_interval ?? 1),
-    repeat_weekdays:
-      repeat === "weekly"
-        ? Array.from(new Set(input.repeat_weekdays ?? [])).sort((a, b) => a - b)
-        : [],
-    repeat_until:
-      repeat !== "none" && input.repeat_until ? input.repeat_until : null,
+    title: next.title,
+    date: next.date,
+    start_time: next.start_time,
+    duration_minutes: next.duration_minutes,
+    repeat: next.repeat ?? "none",
+    repeat_interval: next.repeat_interval ?? 1,
+    repeat_weekdays: next.repeat_weekdays ?? [],
+    repeat_until: next.repeat_until ?? null,
+    occurrence_date: requested || null,
+    ...(next.occurrence !== undefined ? { occurrence: next.occurrence } : {}),
   };
 }
 
@@ -1750,6 +2022,9 @@ function applyDemoOccurrence(
   existing: MeetingOccurrenceData | undefined,
   input: MeetingOccurrenceInput,
 ): MeetingOccurrenceData {
+  const result = validateMeetingOccurrence(input);
+  if (!result.ok) throw new Error(result.error);
+  const next = result.occurrence;
   const base: MeetingOccurrenceData = existing ?? {
     location: "",
     notes: "",
@@ -1757,20 +2032,13 @@ function applyDemoOccurrence(
     todo_ids: [],
   };
   return {
-    location:
-      input.location === undefined ? base.location : input.location.trim(),
-    notes: input.notes === undefined ? base.notes : input.notes.trim(),
-    summary: input.summary === undefined ? base.summary : input.summary.trim(),
+    location: next.location === undefined ? base.location : next.location,
+    notes: next.notes === undefined ? base.notes : next.notes,
+    summary: next.summary === undefined ? base.summary : next.summary,
     todo_ids:
-      input.todo_ids === undefined
+      next.todo_ids === undefined
         ? [...base.todo_ids]
-        : Array.from(
-            new Set(
-              input.todo_ids
-                .map((id) => id.trim())
-                .filter((id) => id.length > 0),
-            ),
-          ).slice(0, 50),
+        : Array.from(next.todo_ids),
   };
 }
 
@@ -1809,21 +2077,30 @@ function sortDemoMeetings(items: MeetingItem[]): MeetingItem[] {
 
 let demoMeetingSeq = 0;
 
-function demoMeetingFromInput(id: string, input: MeetingInput): MeetingItem {
+function demoMeetingFromInput(
+  id: string,
+  fields: DemoMeetingFields,
+): MeetingItem {
   const stamp = new Date().toISOString();
-  const fields = demoMeetingFields(input);
   const occurrences: Record<string, MeetingOccurrenceData> = {};
   // Creation content always belongs to the first real occurrence (one-off:
   // its own date), matching `MeetingStore::create`.
-  if (input.occurrence) {
-    const content = applyDemoOccurrence(undefined, input.occurrence);
+  if (fields.occurrence) {
+    const content = applyDemoOccurrence(undefined, fields.occurrence);
     if (!demoOccurrenceEmpty(content)) {
       occurrences[demoFirstOccurrenceDate(fields)] = content;
     }
   }
   return {
     id,
-    ...fields,
+    title: fields.title,
+    date: fields.date,
+    start_time: fields.start_time,
+    duration_minutes: fields.duration_minutes,
+    repeat: fields.repeat,
+    repeat_interval: fields.repeat_interval,
+    repeat_weekdays: fields.repeat_weekdays,
+    repeat_until: fields.repeat_until,
     occurrences,
     created_at: stamp,
     updated_at: stamp,
@@ -1840,10 +2117,13 @@ export async function listMeetings(): Promise<MeetingItem[]> {
 
 export async function createMeeting(input: MeetingInput): Promise<MeetingItem> {
   if (todosDemoNow()) {
+    const fields = demoMeetingFields(input);
+    if (demoMeetingFixtures().length >= MEETING_COUNT_MAX)
+      throw new Error(MEETING_FULL_ERROR);
     demoMeetingSeq += 1;
     const item = demoMeetingFromInput(
       "demo-meeting-" + Date.now() + "-" + demoMeetingSeq,
-      input,
+      fields,
     );
     demoMeetings = sortDemoMeetings([...demoMeetingFixtures(), item]);
     return cloneMeeting(item);
@@ -1857,10 +2137,10 @@ export async function updateMeeting(
   input: MeetingInput,
 ): Promise<MeetingItem> {
   if (todosDemoNow()) {
+    const fields = demoMeetingFields(input);
     const items = demoMeetingFixtures();
     const item = items.find((entry) => entry.id === id);
     if (!item) throw new Error("会议不存在");
-    const fields = demoMeetingFields(input);
     const oldRepeat = item.repeat;
     const oldDate = item.date;
     const newRepeat = fields.repeat;
@@ -1870,10 +2150,7 @@ export async function updateMeeting(
       oldRepeat === "none" || newRepeat === "none"
         ? {}
         : cloneMeeting(item).occurrences;
-    const requested =
-      input.occurrence_date && isValidDateKey(input.occurrence_date)
-        ? input.occurrence_date
-        : null;
+    const requested = fields.occurrence_date;
     let targetDate: string;
     if (newRepeat === "none") {
       targetDate = fields.date;
@@ -1900,8 +2177,8 @@ export async function updateMeeting(
       oldRepeat === "none"
         ? item.occurrences[oldDate]
         : item.occurrences[targetDate];
-    if (input.occurrence) {
-      const content = applyDemoOccurrence(existing, input.occurrence);
+    if (fields.occurrence) {
+      const content = applyDemoOccurrence(existing, fields.occurrence);
       if (demoOccurrenceEmpty(content)) delete occurrences[targetDate];
       else occurrences[targetDate] = content;
     } else if (oldRepeat === "none") {
@@ -1920,10 +2197,18 @@ export async function updateMeeting(
         };
       }
     }
-    Object.assign(item, fields, {
-      occurrences,
-      updated_at: new Date().toISOString(),
-    });
+    if (Object.keys(occurrences).length > MEETING_OCCURRENCE_RECORDS_MAX)
+      throw new Error(MEETING_OCCURRENCE_RECORDS_ERROR);
+    item.title = fields.title;
+    item.date = fields.date;
+    item.start_time = fields.start_time;
+    item.duration_minutes = fields.duration_minutes;
+    item.repeat = fields.repeat;
+    item.repeat_interval = fields.repeat_interval;
+    item.repeat_weekdays = fields.repeat_weekdays;
+    item.repeat_until = fields.repeat_until;
+    item.occurrences = occurrences;
+    item.updated_at = new Date().toISOString();
     demoMeetings = sortDemoMeetings(items);
     return cloneMeeting(item);
   }
