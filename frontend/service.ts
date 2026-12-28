@@ -21,6 +21,7 @@ import { demoNetworkReport } from "./networkDemo";
 import { firstOccurrenceDate, isMeetingOccurrenceDate } from "./meetings";
 import type { WeeklyListKind } from "./todos";
 import {
+  compareTodoBySavedOrder,
   formatTodosMarkdown,
   formatWeeklyList,
   reparentTodoError,
@@ -1065,14 +1066,26 @@ function demoDescendantIds(items: TodoItem[], id: string): string[] {
   return out;
 }
 
+/** Stable saved-order view for demo rows: roots first (manual slots before
+ *  rows without one), then children in saved sibling order, matching the Rust
+ *  store's active list. Ties keep the fixture order like the backend fallback. */
+function demoActiveOrder(items: TodoItem[]): TodoItem[] {
+  const roots = items.filter((item) => !item.parent_id);
+  const children = items.filter((item) => item.parent_id);
+  roots.sort(compareTodoBySavedOrder);
+  children.sort(compareTodoBySavedOrder);
+  return [...roots, ...children];
+}
 /** Open todos only. Normal views never load finished rows; the completed view
  *  and archive fetch their rows on demand through `listCompletedTodos` and
  *  `listArchivedTodos`. */
 export async function listTodos(): Promise<TodoItem[]> {
   if (!desktop)
     return todosDemoNow()
-      ? (window.__TODO_FIXTURE__ ?? demoFixtures()).filter(
-          (item) => !item.done && !item.archived,
+      ? demoActiveOrder(
+          (window.__TODO_FIXTURE__ ?? demoFixtures()).filter(
+            (item) => !item.done && !item.archived,
+          ),
         )
       : [];
   return invoke<TodoItem[]>("list_todos");
@@ -1283,6 +1296,9 @@ export async function setTodoDone(
       target.done = value;
       target.done_at = value ? now : null;
       if (!value) target.archived = false;
+      // Mirror apply_done in src/todo.rs: a finished root leaves the manual
+      // top-level order so reopening it falls back to the view order.
+      if (value && !target.parent_id) target.sort_order = null;
     };
     apply(item, done);
     for (const childId of demoDescendantIds(items, id)) {
@@ -1433,6 +1449,30 @@ export async function reorderTodoChildren(
     return siblings.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
   }
   return invoke<TodoItem[]>("reorder_todo_children", { parentId, orderedIds });
+}
+/** Persist the complete manual order of the active top-level todos. Finished
+ *  and archived roots stay outside the list, matching the Rust store. */
+export async function reorderTopLevelTodos(
+  orderedIds: string[],
+): Promise<TodoItem[]> {
+  if (todosDemoNow()) {
+    const items = demoFixtures();
+    const roots = items.filter(
+      (item) => !item.parent_id && !item.done && !item.archived,
+    );
+    const rootIds = new Set(roots.map((item) => item.id));
+    if (
+      new Set(orderedIds).size !== orderedIds.length ||
+      orderedIds.length !== roots.length ||
+      orderedIds.some((id) => !rootIds.has(id))
+    ) {
+      throw new Error("顶层顺序必须包含全部未完成顶层待办，且不重复");
+    }
+    const position = new Map(orderedIds.map((id, index) => [id, index]));
+    for (const item of roots) item.sort_order = position.get(item.id) ?? null;
+    return roots.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
+  }
+  return invoke<TodoItem[]>("reorder_todo_roots", { orderedIds });
 }
 export async function addTodoProgress(
   id: string,

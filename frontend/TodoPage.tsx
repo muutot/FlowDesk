@@ -20,7 +20,6 @@ import {
   ChevronRight,
   ClipboardCheck,
   Filter,
-  GripVertical,
   PanelRightOpen,
   LayoutDashboard,
   LayoutGrid,
@@ -94,30 +93,38 @@ import {
   buildTodoTree,
   buildTodoTreeNested,
   canToggleTodoChildren,
+  compareTodoBySavedOrder,
   type TodoNode,
   dueState,
   filterTodos,
   formatChildView,
   formatDueLabel,
   isTodoRowDoubleClickTarget,
+  isTodoRowDragTarget,
   parseChildView,
   isImportantTodo,
   canJoinMyDay,
+  reorderIdsByPosition,
   resolveTodoParentDrop,
   todoParentCounts,
   TODO_CHILD_PREVIEW_LIMITS,
   TODO_CHILD_VIEW_KEY,
+  todoRowDropZone,
   todoStats,
   todayKeyOf,
   validateTodoTitle,
   visibleTodoChildren,
 } from "./todos";
 
-type TodoReparentDrag = {
+type TodoListDrag = {
   draggedId: string;
   active: boolean;
+  /** Row highlighted as the new parent (dropped on its middle). */
   targetId: string | null;
   root: boolean;
+  /** Sibling row the dragged row would be inserted before/after. */
+  insertId: string | null;
+  insertAfter: boolean;
 };
 
 /** Stable empty row list so derived detail memos keep their identity. */
@@ -360,9 +367,11 @@ export default function TodoPage({
   );
   const [expandedParents, setExpandedParents] = useState<string[]>([]);
   const completedView = smartView === "completed";
-  // Drag-to-reparent: capture the pointer on the list, find the row under the
-  // pointer while moving, and commit one parent_id patch on release.
-  const [todoDragUi, setTodoDragUi] = useState<TodoReparentDrag | null>(null);
+  // Drag from a row's blank area: capture the pointer on the list once the
+  // gesture passes a small threshold, show an insertion line between siblings
+  // or highlight a new parent, and commit one write on release.
+  const [todoDragUi, setTodoDragUi] = useState<TodoListDrag | null>(null);
+  const [reorderStatus, setReorderStatus] = useState("");
   const todoDragRef = useRef<{
     id: string;
     pointerId: number;
@@ -371,31 +380,36 @@ export default function TodoPage({
     active: boolean;
     targetKey: string | null;
   } | null>(null);
-  const todoDragUiRef = useRef<TodoReparentDrag | null>(null);
+  const todoDragUiRef = useRef<TodoListDrag | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const rootDropRef = useRef<HTMLDivElement | null>(null);
   const itemsRef = useRef(items);
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
-  const setTodoDragUiIfChanged = useCallback(
-    (next: TodoReparentDrag | null) => {
-      const prev = todoDragUiRef.current;
-      if (
-        prev === next ||
-        (prev &&
-          next &&
-          prev.draggedId === next.draggedId &&
-          prev.active === next.active &&
-          prev.targetId === next.targetId &&
-          prev.root === next.root)
-      )
-        return;
-      todoDragUiRef.current = next;
-      setTodoDragUi(next);
-    },
-    [],
-  );
+  const summaryRef = useRef(summary);
+  useEffect(() => {
+    summaryRef.current = summary;
+  }, [summary]);
+  const sortByRef = useRef(sortBy);
+  sortByRef.current = sortBy;
+  const setTodoDragUiIfChanged = useCallback((next: TodoListDrag | null) => {
+    const prev = todoDragUiRef.current;
+    if (
+      prev === next ||
+      (prev &&
+        next &&
+        prev.draggedId === next.draggedId &&
+        prev.active === next.active &&
+        prev.targetId === next.targetId &&
+        prev.root === next.root &&
+        prev.insertId === next.insertId &&
+        prev.insertAfter === next.insertAfter)
+    )
+      return;
+    todoDragUiRef.current = next;
+    setTodoDragUi(next);
+  }, []);
   const [savedFilters, setSavedFilters] = useState<TodoSavedFilter[]>(() =>
     service.todosDemo
       ? service.demoSavedFilters()
@@ -750,6 +764,59 @@ export default function TodoPage({
     [run, onToast],
   );
 
+  // Move a row before/after a sibling and persist the sibling group's order.
+  // The normal list loads active rows only, so a child group with finished
+  // siblings fetches its family first: the store rejects a partial order.
+  const commitSiblingReorder = useCallback(
+    async (
+      draggedId: string,
+      targetId: string,
+      position: "before" | "after",
+    ) => {
+      const dragged = itemsRef.current.find((entry) => entry.id === draggedId);
+      const target = itemsRef.current.find((entry) => entry.id === targetId);
+      if (!dragged || !target || dragged.parent_id !== target.parent_id) return;
+      const parentId = dragged.parent_id;
+      void run(async () => {
+        let siblings: string[];
+        if (parentId === null) {
+          siblings = itemsRef.current
+            .filter((entry) => !entry.parent_id)
+            .sort(compareTodoBySavedOrder)
+            .map((entry) => entry.id);
+        } else {
+          const active = itemsRef.current
+            .filter((entry) => entry.parent_id === parentId)
+            .sort(compareTodoBySavedOrder);
+          const total = summaryRef.current?.children[parentId]?.total;
+          if (total === active.length) {
+            siblings = active.map((entry) => entry.id);
+          } else {
+            const family = await service.getTodoSubtrees([parentId]);
+            siblings = family
+              .filter((entry) => entry.parent_id === parentId)
+              .sort(compareTodoBySavedOrder)
+              .map((entry) => entry.id);
+          }
+        }
+        const next = reorderIdsByPosition(
+          siblings,
+          draggedId,
+          targetId,
+          position,
+        );
+        if (next.every((id, index) => id === siblings[index])) return;
+        if (parentId === null) await service.reorderTopLevelTodos(next);
+        else await service.reorderTodoChildren(parentId, next);
+        const at = next.indexOf(draggedId);
+        setReorderStatus(
+          `已将「${dragged.title}」移到第 ${at + 1} 项，共 ${next.length} 项`,
+        );
+      });
+    },
+    [run],
+  );
+
   const finishTodoDrag = useCallback(
     (commit: boolean) => {
       const drag = todoDragRef.current;
@@ -766,6 +833,14 @@ export default function TodoPage({
         }
       }
       if (!commit || !drag || !ui?.active) return;
+      if (ui.insertId) {
+        void commitSiblingReorder(
+          drag.id,
+          ui.insertId,
+          ui.insertAfter ? "after" : "before",
+        );
+        return;
+      }
       // Releasing over empty space is a cancel; only the root drop zone means
       // "move to top level".
       if (!ui.root && ui.targetId === null) return;
@@ -778,7 +853,12 @@ export default function TodoPage({
       if (!drop) return;
       void moveTodoToParent(drop.itemId, drop.parentId);
     },
-    [moveTodoToParent, parentCounts, setTodoDragUiIfChanged],
+    [
+      commitSiblingReorder,
+      moveTodoToParent,
+      parentCounts,
+      setTodoDragUiIfChanged,
+    ],
   );
 
   // Window listeners see the whole gesture even when pointer capture retargets
@@ -793,41 +873,83 @@ export default function TodoPage({
         Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 4
       )
         return;
-      drag.active = true;
+      if (!drag.active) {
+        drag.active = true;
+        // Capture only once the gesture is a real drag: capturing on
+        // pointerdown would retarget the click/double-click on the row.
+        try {
+          if (!list.hasPointerCapture(event.pointerId))
+            list.setPointerCapture(event.pointerId);
+        } catch {
+          // Capture can be refused once the pointer is gone; the window
+          // listeners still see the gesture.
+        }
+      }
       event.preventDefault();
       const hit = document.elementFromPoint(event.clientX, event.clientY);
       let root = false;
       let targetId: string | null = null;
+      let insertId: string | null = null;
+      let insertAfter = false;
       if (hit && rootDropRef.current?.contains(hit)) {
         root = true;
       } else {
         const row = hit?.closest?.("li.todo-row[data-todo-id]") as
           | HTMLElement
           | null;
-        if (row && list.contains(row)) targetId = row.dataset.todoId ?? null;
+        const rowId =
+          row && list.contains(row) ? (row.dataset.todoId ?? null) : null;
+        if (row && rowId && rowId !== drag.id) {
+          const dragged = itemsRef.current.find(
+            (entry) => entry.id === drag.id,
+          );
+          const sameParent =
+            (row.dataset.todoParent ?? "") === (dragged?.parent_id ?? "");
+          const rect = row.getBoundingClientRect();
+          const zone =
+            sameParent && sortByRef.current === "smart"
+              ? todoRowDropZone(event.clientY, rect.top, rect.height)
+              : "child";
+          if (zone === "before" || zone === "after") {
+            insertId = rowId;
+            insertAfter = zone === "after";
+          } else {
+            targetId = rowId;
+          }
+        }
       }
-      // Only re-validate when the hovered row changes; pointermove fires often
-      // and the parent checks walk the whole list.
-      const targetKey = root ? "root" : (targetId ?? "");
+      // Only re-validate when the hovered row or zone changes; pointermove
+      // fires often and the parent checks walk the whole list.
+      const targetKey = `${root ? "root" : ""}|${insertId ?? ""}|${
+        insertId && insertAfter ? "after" : "before"
+      }|${targetId ?? ""}`;
       if (drag.targetKey === targetKey) return;
       drag.targetKey = targetKey;
-      const drop = resolveTodoParentDrop(
-        itemsRef.current,
-        drag.id,
-        root ? null : targetId,
-        parentCounts,
-      );
+      const drop = root
+        ? resolveTodoParentDrop(itemsRef.current, drag.id, null, parentCounts)
+        : targetId !== null
+          ? resolveTodoParentDrop(
+              itemsRef.current,
+              drag.id,
+              targetId,
+              parentCounts,
+            )
+          : null;
       setTodoDragUiIfChanged({
         draggedId: drag.id,
         active: true,
         targetId: !root && drop !== null ? targetId : null,
         root: root && drop !== null,
+        insertId,
+        insertAfter: insertId !== null && insertAfter,
       });
     };
     const onUp = (event: PointerEvent) => {
       const drag = todoDragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
-      event.preventDefault();
+      // A plain click on the row must still reach its expand/double-click
+      // handler; only a real drag swallows the release.
+      if (drag.active) event.preventDefault();
       finishTodoDrag(true);
     };
     // In WebView2 a native gesture can emit pointercancel before pointerup;
@@ -1033,23 +1155,21 @@ export default function TodoPage({
     </div>
   );
 
-  const onDragHandlePointerDown = (
-    event: ReactPointerEvent<HTMLButtonElement>,
+  const onRowPointerDown = (
+    event: ReactPointerEvent<HTMLLIElement>,
     item: TodoItem,
   ) => {
     if (
       event.button !== 0 ||
       busy ||
       completedView ||
-      item.repeat_rule ||
-      todoDragRef.current
+      editingId === item.id ||
+      todoDragRef.current ||
+      !isTodoRowDragTarget(event.target)
     )
       return;
     const list = listRef.current;
     if (!list) return;
-    event.preventDefault();
-    event.stopPropagation();
-    list.setPointerCapture(event.pointerId);
     todoDragRef.current = {
       id: item.id,
       pointerId: event.pointerId,
@@ -1063,6 +1183,8 @@ export default function TodoPage({
       active: false,
       targetId: null,
       root: false,
+      insertId: null,
+      insertAfter: false,
     });
   };
 
@@ -1090,9 +1212,18 @@ export default function TodoPage({
         key={item.id}
         data-todo-id={item.id}
         data-todo-parent={item.parent_id ?? ""}
+        data-todo-draggable={
+          !completedView && editingId !== item.id ? "true" : undefined
+        }
         data-todo-drop={
-          todoDragUi?.active && todoDragUi.targetId === item.id
-            ? "child"
+          todoDragUi?.active
+            ? todoDragUi.targetId === item.id
+              ? "child"
+              : todoDragUi.insertId === item.id
+                ? todoDragUi.insertAfter
+                  ? "after"
+                  : "before"
+                : undefined
             : undefined
         }
         data-todo-dragging={
@@ -1100,7 +1231,9 @@ export default function TodoPage({
             ? "true"
             : undefined
         }
+        data-window-drag-block
         className={"todo-row" + (item.done ? " done" : "")}
+        onPointerDown={(e) => onRowPointerDown(e, item)}
         onMouseDown={
           canDoubleExpand
             ? (e) => {
@@ -1121,27 +1254,6 @@ export default function TodoPage({
             : undefined
         }
       >
-        {!completedView && editingId !== item.id && (
-          <button
-            type="button"
-            className="todo-drag-handle todo-list-drag-handle"
-            aria-label={`拖动修改父项：${item.title}`}
-            data-tip={
-              item.repeat_rule
-                ? "重复任务不能作为子项"
-                : "按住拖到另一条待办上设为子项；拖到顶部可设为顶层"
-            }
-            data-window-drag-block
-            draggable={false}
-            disabled={busy || Boolean(item.repeat_rule)}
-            data-todo-drag-pointer={
-              todoDragUi?.draggedId === item.id ? "true" : undefined
-            }
-            onPointerDown={(e) => onDragHandlePointerDown(e, item)}
-          >
-            <GripVertical size={13} aria-hidden="true" />
-          </button>
-        )}
         {canExpand && (
           <button
             type="button"
@@ -1899,7 +2011,12 @@ export default function TodoPage({
               detail={`没有内容包含「${query.trim()}」`}
             />
           ) : (
-            <ul className="todo-list" ref={listRef}>
+            <ul
+              className={
+                "todo-list" + (todoDragUi ? " todo-list-dragging" : "")
+              }
+              ref={listRef}
+            >
               {tree.map(({ parent, children }) => {
                 const groupExpanded = expandedParents.includes(parent.id);
                 const rootNode = nestedRoots.get(parent.id);
@@ -1912,6 +2029,9 @@ export default function TodoPage({
               })}
             </ul>
           )}
+          <p className="todo-reorder-status" role="status" aria-live="polite">
+            {reorderStatus}
+          </p>
         </Panel>
       )}
 

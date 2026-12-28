@@ -103,7 +103,8 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
     expect(page).toContain("todoParentCounts,");
     expect(page).toContain("todoParentCounts(summary)");
     expect(page).toContain("parentCounts={parentCounts}");
-    expect(page).toContain("const onDragHandlePointerDown = (");
+    expect(page).toContain("const onRowPointerDown = (");
+    expect(page).toContain("isTodoRowDragTarget(event.target)");
     expect(page).toContain(
       "document.elementFromPoint(event.clientX, event.clientY)",
     );
@@ -117,6 +118,30 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
     expect(page).toContain("松开设为子项");
     expect(page).toContain("ref={listRef}");
     expect(page).toContain("onReparented={(parentId) => {");
+    // No handle button in front of list rows: the row itself starts the drag.
+    expect(page).not.toContain("todo-list-drag-handle");
+    expect(page).not.toContain("GripVertical");
+  });
+
+  it("清单页从空白处拖动可调整同级顺序", () => {
+    expect(todos).toContain("export function reorderIdsByPosition(");
+    expect(todos).toContain("export function todoRowDropZone(");
+    expect(todos).toContain("export function isTodoRowDragTarget(");
+    expect(page).toContain("compareTodoBySavedOrder,");
+    expect(page).toContain("reorderIdsByPosition,");
+    expect(page).toContain("todoRowDropZone,");
+    expect(page).toContain("commitSiblingReorder");
+    expect(page).toContain("const onRowPointerDown = (");
+    expect(page).toContain("service.reorderTopLevelTodos(next)");
+    expect(page).toContain("service.reorderTodoChildren(parentId, next)");
+    expect(page).toContain("service.getTodoSubtrees([parentId])");
+    expect(page).toContain('sortByRef.current === "smart"');
+    expect(page).toContain("data-todo-draggable=");
+    expect(page).toContain("todo-list-dragging");
+    expect(page).toContain("todo-reorder-status");
+    expect(service).toContain("export async function reorderTopLevelTodos(");
+    expect(service).toContain("demoActiveOrder(");
+    expect(service).toContain('invoke<TodoItem[]>("reorder_todo_roots"');
   });
 
   it("演示模式同样校验并前置新子项", () => {
@@ -129,6 +154,9 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
 
   it("拖动与父项字段有独立样式", () => {
     expect(styles).toContain('.todo-row[data-todo-drop="child"]');
+    expect(styles).toContain('.todo-row[data-todo-drop="before"]::before');
+    expect(styles).toContain('.todo-row[data-todo-drop="after"]::after');
+    expect(styles).toContain('.todo-row[data-todo-draggable="true"]');
     expect(styles).toContain(".todo-drop-label {");
     expect(styles).toContain(".todo-root-drop {");
     expect(styles).toContain(".todo-root-drop.over {");

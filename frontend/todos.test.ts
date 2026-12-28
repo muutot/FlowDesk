@@ -32,7 +32,9 @@ import {
   formatWeeklyList,
   isTodoDescendant,
   isTodoRowDoubleClickTarget,
+  isTodoRowDragTarget,
   monthGrid,
+  reorderIdsByPosition,
   reparentTodoError,
   resolveTodoParentDrop,
   todoParentAncestorIds,
@@ -40,6 +42,7 @@ import {
   todoParentOptions,
   todoParentTopBlockedReason,
   todoParentTree,
+  todoRowDropZone,
   todoSubtreeHeight,
   parseChildView,
   parseTags,
@@ -1008,6 +1011,64 @@ describe("条目行双击展开", () => {
     expect(isTodoRowDoubleClickTarget(control(() => null))).toBe(true);
     expect(
       isTodoRowDoubleClickTarget(
+        control((query) => (query === selector ? control(() => null) : null)),
+      ),
+    ).toBe(false);
+  });
+});
+
+describe("清单行拖动排序", () => {
+  it("reorderIdsByPosition 把拖动项插到目标行前后", () => {
+    const ids = ["a", "b", "c", "d"];
+    expect(reorderIdsByPosition(ids, "a", "c", "after")).toEqual([
+      "b",
+      "c",
+      "a",
+      "d",
+    ]);
+    expect(reorderIdsByPosition(ids, "d", "b", "before")).toEqual([
+      "a",
+      "d",
+      "b",
+      "c",
+    ]);
+    // 反向拖动和相邻位置也保持完整列表。
+    expect(reorderIdsByPosition(ids, "c", "a", "before")).toEqual([
+      "c",
+      "a",
+      "b",
+      "d",
+    ]);
+    expect(reorderIdsByPosition(ids, "b", "a", "after")).toEqual(ids);
+    // 拖到自己、目标不在同一组或列表不完整时原样返回，由调用方判为无变化。
+    expect(reorderIdsByPosition(ids, "b", "b", "before")).toEqual(ids);
+    expect(reorderIdsByPosition(ids, "x", "b", "before")).toEqual(ids);
+    expect(reorderIdsByPosition(ids, "b", "x", "after")).toEqual(ids);
+  });
+
+  it("todoRowDropZone 上/下边缘插入、中间设为子项", () => {
+    // 行高 40，top=100：ratio 0.3 与 0.7 属于中间区，边缘只认更靠外的部分。
+    expect(todoRowDropZone(100, 100, 40)).toBe("before");
+    expect(todoRowDropZone(111, 100, 40)).toBe("before");
+    expect(todoRowDropZone(112, 100, 40)).toBe("child");
+    expect(todoRowDropZone(120, 100, 40)).toBe("child");
+    expect(todoRowDropZone(128, 100, 40)).toBe("child");
+    expect(todoRowDropZone(129, 100, 40)).toBe("after");
+    expect(todoRowDropZone(140, 100, 40)).toBe("after");
+    // 折叠或尚未布局的行没有高度，退回子项落点。
+    expect(todoRowDropZone(100, 100, 0)).toBe("child");
+  });
+
+  it("只在行的空白和标题区域开始拖动，控件不触发", () => {
+    const control = (closest: (selector: string) => Element | null) =>
+      ({ closest }) as unknown as Element;
+    const selector =
+      "button, input, select, textarea, a, form, label, [contenteditable], [role='button'], .todo-actions, .todo-edit";
+    expect(isTodoRowDragTarget(null)).toBe(true);
+    expect(isTodoRowDragTarget({} as EventTarget)).toBe(true);
+    expect(isTodoRowDragTarget(control(() => null))).toBe(true);
+    expect(
+      isTodoRowDragTarget(
         control((query) => (query === selector ? control(() => null) : null)),
       ),
     ).toBe(false);

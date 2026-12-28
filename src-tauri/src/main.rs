@@ -459,6 +459,16 @@ fn reorder_todo_children(
     state.reorder_children(&parent_id, &ordered_ids)
 }
 #[tauri::command]
+async fn reorder_todo_roots(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    ordered_ids: Vec<String>,
+) -> Result<Vec<TodoItem>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.reorder_roots(&ordered_ids))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 fn export_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<String, String> {
     state.export_json()
 }
@@ -1192,6 +1202,7 @@ fn main() {
             clear_archived_todos,
             clear_archived_todos_with_snapshot,
             reorder_todo_children,
+            reorder_todo_roots,
         export_todos,
         import_todos,
         preview_todo_import,

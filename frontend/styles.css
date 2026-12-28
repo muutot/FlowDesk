@@ -4626,6 +4626,7 @@ textarea { font-size: inherit; }
   margin: 0; padding: 0; list-style: none;
 }
 .todo-row {
+  position: relative;
   display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 5px 9px;
   border: 1px solid rgba(220,232,235,.055);
   border-radius: var(--radius-sm);
@@ -4658,6 +4659,17 @@ textarea { font-size: inherit; }
 }
 .todo-row.drop-target { border-color: var(--accent-blue); background: rgba(86,156,214,.12); }
 .todo-row[data-todo-drop="child"] { border-color: var(--accent-blue); background: rgba(86,156,214,.12); }
+/* Sibling reorder: a line on the edge of the row under the pointer marks the
+   insertion point between the dragged row and this sibling. */
+.todo-row[data-todo-drop="before"]::before,
+.todo-row[data-todo-drop="after"]::after {
+  content: ""; position: absolute; left: 0; right: 0; height: 2px;
+  border-radius: 2px; background: var(--accent-blue);
+  box-shadow: 0 0 0 1px rgba(86,156,214,.22);
+  pointer-events: none;
+}
+.todo-row[data-todo-drop="before"]::before { top: -3px; }
+.todo-row[data-todo-drop="after"]::after { bottom: -3px; }
 .todo-row[data-todo-dragging="true"] { opacity: .5; }
 .todo-drop-label {
   flex: 0 0 auto; padding: 1px 6px;
@@ -4767,9 +4779,14 @@ textarea { font-size: inherit; }
 .todo-due.soon { color: var(--accent-blue-text); }
 .todo-row { cursor: default; }
 .todo-row > .todo-body { cursor: pointer; }
-/* While a My Today drag is active, keep the grabbing cursor over the whole
-   list; placed after the row/body cursor rules so it wins at equal specificity. */
+/* List rows drag from their blank area without a handle button. */
+.todo-row[data-todo-draggable="true"] { cursor: grab; }
+.todo-row[data-todo-draggable="true"] > .todo-body { cursor: grab; }
+/* While a drag is active, keep the grabbing cursor over the whole list and
+   stop the browser selecting row text; placed after the row/body cursor rules
+   so it wins at equal specificity. */
 .todo-list.todo-list-dragging, .todo-list.todo-list-dragging * { cursor: grabbing; }
+.todo-list.todo-list-dragging * { user-select: none; -webkit-user-select: none; }
 .todo-body small { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 /* My Today rows keep the title, due date and actions on one line: the title
    shrinks with an ellipsis, while the date and action buttons never wrap. */

@@ -77,6 +77,7 @@ const ERR_PARENT_LOOP: &str = "不能把待办移到它自己或它的子项下"
 const ERR_REPEAT_CHILD: &str = "子项不支持独立重复规则";
 const ERR_REPEAT_NEEDS_DATE: &str = "重复任务必须有截止日期";
 const ERR_BAD_ORDER: &str = "子项顺序必须包含该父项下的全部子项，且不重复";
+const ERR_BAD_ROOT_ORDER: &str = "顶层顺序必须包含全部未完成顶层待办，且不重复";
 const ERR_EMPTY_PROGRESS: &str = "进展内容不能为空";
 const ERR_PROGRESS_TOO_LONG: &str = "进展内容最多 500 个字符";
 const ERR_TOO_MANY_PROGRESS: &str = "进展记录最多 200 条";
@@ -133,8 +134,9 @@ pub struct TodoItem {
     pub parent_id: Option<String>,
     /// Position among siblings. New children take slot 0 and shift the existing
     /// siblings down, so the newest sub-item sits at the top of the group;
-    /// existing files default to their array order. Only child rows use it, and
-    /// the UI writes the full sibling order at once.
+    /// existing files default to their array order. Top-level rows use it once
+    /// the user drags them into a manual order (active roots only; finished
+    /// roots sort by finish time). The UI writes the full sibling order at once.
     #[serde(default)]
     pub sort_order: Option<usize>,
     /// When true, finishing every child leaves this item open: the upward
@@ -1091,7 +1093,7 @@ impl TodoStore {
     /// Replace the sibling order under one parent, at any level. The caller
     /// sends every child id exactly once; a partial or duplicated list is
     /// rejected rather than silently dropping a row. Only `sort_order` changes —
-    /// due dates and priorities still govern the top-level view.
+    /// due dates and priorities still govern rows without a manual slot.
     pub fn reorder_children(&self, parent_id: &str, ordered_ids: &[String]) -> Result<Vec<TodoItem>, String> {
         self.check_writable()?;
         let mut items = self.items.lock();
@@ -1124,6 +1126,42 @@ impl TodoStore {
         children.sort_by_key(|item| item.sort_order.unwrap_or(usize::MAX));
         self.commit(&mut items, next)?;
         Ok(children)
+    }
+
+    /// Replace the manual order of the active top-level rows. `ordered_ids`
+    /// must list every unfinished, unarchived root exactly once; finished roots
+    /// keep sorting by finish time and stay outside the manual slots, so the
+    /// normal list's active-only slice is already complete here.
+    pub fn reorder_roots(&self, ordered_ids: &[String]) -> Result<Vec<TodoItem>, String> {
+        self.check_writable()?;
+        let mut items = self.items.lock();
+        let mut next = items.clone();
+        {
+            let ids: HashSet<&str> = ordered_ids.iter().map(String::as_str).collect();
+            let active_roots: Vec<&TodoItem> = next
+                .iter()
+                .filter(|item| item.parent_id.is_none() && !item.done && !item.archived)
+                .collect();
+            if ids.len() != ordered_ids.len()
+                || active_roots.len() != ordered_ids.len()
+                || active_roots.iter().any(|item| !ids.contains(item.id.as_str()))
+            {
+                return Err(ERR_BAD_ROOT_ORDER.to_string());
+            }
+        }
+        for (position, id) in ordered_ids.iter().enumerate() {
+            if let Some(item) = next.iter_mut().find(|item| item.id == *id) {
+                item.sort_order = Some(position);
+            }
+        }
+        let mut roots: Vec<TodoItem> = next
+            .iter()
+            .filter(|item| item.parent_id.is_none() && !item.done && !item.archived)
+            .cloned()
+            .collect();
+        roots.sort_by_key(|item| item.sort_order.unwrap_or(usize::MAX));
+        self.commit(&mut items, next)?;
+        Ok(roots)
     }
 
     /// Split the list into completed-but-unarchived rows and the rows that
@@ -1209,6 +1247,12 @@ fn apply_done(items: &mut [TodoItem], id: &str, done: bool, now: &str) {
             item.done_at = if done { Some(now.to_string()) } else { None };
             if !done {
                 item.archived = false;
+            }
+            // A finished root leaves the manual top-level order, so reopening
+            // it falls back to the view order instead of an old slot that a
+            // later root drag may already have reused.
+            if done && item.parent_id.is_none() {
+                item.sort_order = None;
             }
         }
     }
@@ -1634,15 +1678,16 @@ fn clean_tags(tags: Vec<String>) -> Result<Vec<String>, String> {
 /// Finished items after, newest finish first.
 fn sort_items(items: &mut [TodoItem]) {
     // Sub-items are stored flat with their parent id, but their deliberate
-    // order must survive every save. Sort the top-level group in view order and
-    // each sibling group in `sort_order`, then emit every parent directly
-    // before its descendants (depth first). Building the order explicitly
-    // instead of comparing pairs keeps the relation transitive: ordering a
-    // same-parent pair by `sort_order` but a cross-parent pair by view order
-    // can form cycles (a < b < c < a), which makes Rust's sort panic and abort
-    // the process. Rows whose parent is missing from this slice (`list_active`
-    // and friends drop finished rows) or whose parent links form a loop are
-    // treated as roots so every row is emitted exactly once.
+    // order must survive every save. Sort the top-level group by manual slots
+    // when set (active rows only) and otherwise in view order, and each sibling
+    // group in `sort_order`, then emit every parent directly before its
+    // descendants (depth first). Building the order explicitly instead of
+    // comparing pairs keeps the relation transitive: ordering a same-parent
+    // pair by `sort_order` but a cross-parent pair by view order can form
+    // cycles (a < b < c < a), which makes Rust's sort panic and abort the
+    // process. Rows whose parent is missing from this slice (`list_active` and
+    // friends drop finished rows) or whose parent links form a loop are treated
+    // as roots so every row is emitted exactly once.
     let len = items.len();
     if len < 2 {
         return;
@@ -1670,7 +1715,26 @@ fn sort_items(items: &mut [TodoItem]) {
     // every visible field (duplicate ids in a hand-edited file) still have a
     // strict total order.
     let view = |a: usize, b: usize| compare_todo_view(&items[a], &items[b]).then_with(|| a.cmp(&b));
-    roots.sort_by(|&a, &b| view(a, b));
+    // Active roots honor a manual order when one was saved; rows without a
+    // slot, finished roots and rows promoted from a broken parent chain keep
+    // the view order. Active roots always sort before finished ones, so a
+    // mixed full-list slice stays a strict total order (comparing slots only
+    // inside the active group avoids cycles) while the completed/archived
+    // views keep their newest-first order.
+    let root_slot = |index: usize| {
+        if items[index].parent_id.is_none() {
+            items[index].sort_order.unwrap_or(usize::MAX)
+        } else {
+            usize::MAX
+        }
+    };
+    let active = |index: usize| !items[index].done && !items[index].archived;
+    roots.sort_by(|&a, &b| match (active(a), active(b)) {
+        (true, true) => root_slot(a).cmp(&root_slot(b)).then_with(|| view(a, b)),
+        (false, false) => view(a, b),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+    });
     for siblings in children.iter_mut() {
         siblings.sort_by(|&a, &b| {
             let a_order = items[a].sort_order.unwrap_or(usize::MAX);
@@ -2445,6 +2509,131 @@ mod tests {
             s.reorder_children(&parent.id, &[active.id.clone(), done.id.clone()])
                 .unwrap_err(),
             ERR_BAD_ORDER
+        );
+    }
+
+    #[test]
+    fn roots_can_be_reordered_persistently() {
+        let dir = TempDir::new("root-reorder");
+        let s = store(&dir);
+        let dated = s
+            .create(TodoInput {
+                title: "有截止".into(),
+                due_date: Some("2026-12-01".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let later = s.create(input("无截止甲")).unwrap();
+        let _other = s.create(input("无截止乙")).unwrap();
+        let before: Vec<String> = s.list_active().iter().map(|item| item.id.clone()).collect();
+        assert_eq!(before[0], dated.id, "view order puts the dated root first");
+        let mut wanted = before.clone();
+        wanted.reverse();
+        let returned = s.reorder_roots(&wanted).unwrap();
+        assert_eq!(
+            returned.iter().map(|item| item.id.clone()).collect::<Vec<_>>(),
+            wanted
+        );
+        assert_eq!(
+            returned.iter().map(|item| item.sort_order).collect::<Vec<_>>(),
+            vec![Some(0), Some(1), Some(2)]
+        );
+        let listed: Vec<String> = s
+            .list_active()
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(listed, wanted);
+        assert_eq!(
+            store(&dir)
+                .list_active()
+                .into_iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            wanted,
+            "manual root order survives a reload"
+        );
+        assert_eq!(
+            s.reorder_roots(&[wanted[0].clone()]).unwrap_err(),
+            ERR_BAD_ROOT_ORDER
+        );
+        assert_eq!(
+            s.reorder_roots(&[wanted[0].clone(), wanted[0].clone(), wanted[1].clone()])
+                .unwrap_err(),
+            ERR_BAD_ROOT_ORDER
+        );
+        assert_eq!(
+            s.reorder_roots(&[wanted[0].clone(), wanted[1].clone(), "t404".into()])
+                .unwrap_err(),
+            ERR_BAD_ROOT_ORDER
+        );
+        let kid = child(&s, &later, "子项");
+        assert_eq!(
+            s.reorder_roots(&[wanted[0].clone(), wanted[1].clone(), kid.id.clone()])
+                .unwrap_err(),
+            ERR_BAD_ROOT_ORDER
+        );
+    }
+
+    #[test]
+    fn finished_roots_stay_outside_the_manual_order() {
+        let dir = TempDir::new("root-reorder-finished");
+        let s = store(&dir);
+        let a = s.create(input("A")).unwrap();
+        let b = s.create(input("B")).unwrap();
+        let c = s.create(input("C")).unwrap();
+        let wanted = vec![c.id.clone(), a.id.clone(), b.id.clone()];
+        s.reorder_roots(&wanted).unwrap();
+        // Completing a root clears its manual slot; the completed view stays
+        // newest-finish-first and the remaining active roots keep their slots.
+        s.set_done(&a.id, true).unwrap();
+        assert_eq!(
+            s.list_completed()
+                .iter()
+                .find(|item| item.id == a.id)
+                .unwrap()
+                .sort_order,
+            None
+        );
+        assert_eq!(
+            s.list_active()
+                .into_iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            vec![c.id.clone(), b.id.clone()]
+        );
+        // Mixed full-list sorting keeps active slots first and finished rows
+        // after them in view order, without tripping over slot/view cycles.
+        assert_eq!(
+            s.list()
+                .into_iter()
+                .filter(|item| item.parent_id.is_none())
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            vec![c.id.clone(), b.id.clone(), a.id.clone()]
+        );
+        // A finished root is not part of the active top-level order.
+        assert_eq!(
+            s.reorder_roots(&[b.id.clone(), c.id.clone(), a.id.clone()])
+                .unwrap_err(),
+            ERR_BAD_ROOT_ORDER
+        );
+        s.reorder_roots(&[b.id.clone(), c.id.clone()]).unwrap();
+        assert_eq!(
+            s.list_active()
+                .into_iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            vec![b.id.clone(), c.id.clone()]
+        );
+        // Reopening falls back to the view order after the ordered active rows.
+        s.set_done(&a.id, false).unwrap();
+        assert_eq!(
+            s.list_active()
+                .into_iter()
+                .map(|item| item.id)
+                .collect::<Vec<_>>(),
+            vec![b.id.clone(), c.id.clone(), a.id.clone()]
         );
     }
 
