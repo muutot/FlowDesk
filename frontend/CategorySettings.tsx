@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, GitMerge, Pencil, Plus, Search, Trash2, X } from "lucide-react";
-import { DropdownSelect } from "./components";
+import { DropdownSelect, Note } from "./components";
 import { AppIcon } from "./AppIcon";
 import { appName } from "./lib";
 import type { CategoryDef } from "./service";
@@ -39,6 +39,9 @@ export default function CategorySettings({
   icons = {},
   onChange,
 }: Props) {
+  // Browser previews only implement read calls for categories; keep every
+  // mutation control disabled so actions never appear to succeed and roll back.
+  const editable = service.desktop;
   const [categories, setCategories] = useState<CategoryDef[]>([]);
   // The builtin "other" category is derived by name rules and gets its own
   // tab; it must not inflate the user-classified count.
@@ -93,6 +96,7 @@ export default function CategorySettings({
   );
 
   const apply = async (fn: () => Promise<void>) => {
+    if (!editable) return;
     setError("");
     try {
       await fn();
@@ -106,6 +110,7 @@ export default function CategorySettings({
   // One-click path to the builtin "other" (No Kind) bucket, kept separate
   // from the "归类到…" dropdown so apps that belong nowhere need no menu trip.
   const assignToOther = (app: string) => {
+    if (!editable) return;
     void apply(async () => {
       await service.assignAppCategory(app, OTHER_CATEGORY_ID);
     });
@@ -113,6 +118,7 @@ export default function CategorySettings({
 
   const [creating, setCreating] = useState(false);
   const create = () => {
+    if (!editable) return;
     const trimmed = name.trim();
     if (!trimmed || creating) return;
     // Non-latin names (e.g. Chinese) slug to nothing; a plain "cat" fallback
@@ -132,11 +138,13 @@ export default function CategorySettings({
   };
 
   const startRename = (cat: CategoryDef) => {
+    if (!editable) return;
     setEditingId(cat.id);
     setEditName(cat.name);
   };
 
   const commitRename = () => {
+    if (!editable) return;
     const id = editingId;
     const next = editName.trim();
     setEditingId(null);
@@ -179,6 +187,7 @@ export default function CategorySettings({
     ? allKnownApps.filter((app) => app.toLowerCase() !== mergeFrom.toLowerCase())
     : [];
   const commitMerge = (from: string, to: string) => {
+    if (!editable) return;
     setMergeFrom(null);
     if (to === from) return;
     if (
@@ -204,6 +213,7 @@ export default function CategorySettings({
         <p>
           给应用自定义分类。分类变更后，前台时长按当前分类重新聚合，历史数据同步重归类。
         </p>
+        {!editable && <Note>浏览器预览仅可查看分类，修改需在桌面端进行。</Note>}
         {error && <div className="cat-error">{error}</div>}
       </div>
 
@@ -213,6 +223,7 @@ export default function CategorySettings({
           placeholder="新分类名称（如：工作）"
           maxLength={16}
           value={name}
+          disabled={!editable}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") create();
@@ -226,7 +237,11 @@ export default function CategorySettings({
               aria-pressed={color === c}
               className={color === c ? "selected" : ""}
               style={{ background: c }}
-              onClick={() => setColor(c)}
+              disabled={!editable}
+              onClick={() => {
+                if (!editable) return;
+                setColor(c);
+              }}
             >
               {color === c && <Check size={12} />}
             </button>
@@ -234,7 +249,7 @@ export default function CategorySettings({
         </div>
         <button
           className="secondary-button"
-          disabled={!name.trim() || creating}
+          disabled={!editable || !name.trim() || creating}
           onClick={create}
         >
           <Plus size={14} /> 新建
@@ -267,6 +282,7 @@ export default function CategorySettings({
                     aria-label={`重命名 ${cat.name}`}
                     maxLength={16}
                     value={editName}
+                    disabled={!editable}
                     onChange={(e) => setEditName(e.target.value)}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") commitRename();
@@ -285,8 +301,10 @@ export default function CategorySettings({
                       className="icon-button"
                       aria-label={`重命名分类 ${cat.name}`}
                       data-tip="重命名"
+                      disabled={!editable}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (!editable) return;
                         startRename(cat);
                       }}
                     >
@@ -296,8 +314,10 @@ export default function CategorySettings({
                       className="icon-button"
                       aria-label={`删除分类 ${cat.name}`}
                       data-tip="删除分类（已归类应用会退回内置分类）"
+                      disabled={!editable}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (!editable) return;
                         void apply(() => service.deleteCategory(cat.id));
                       }}
                     >
@@ -384,7 +404,11 @@ export default function CategorySettings({
                         className="icon-button cat-merge-trigger"
                         aria-label={`把 ${appName(a.app)} 合并到其它应用`}
                         data-tip="合并到其它应用（改名）"
-                        onClick={() => setMergeFrom(a.app)}
+                        disabled={!editable}
+                        onClick={() => {
+                          if (!editable) return;
+                          setMergeFrom(a.app);
+                        }}
                       >
                         <GitMerge size={12} />
                       </button>
@@ -392,11 +416,13 @@ export default function CategorySettings({
                         className="icon-button"
                         aria-label={`取消 ${appName(a.app)} 的其它归类`}
                         data-tip="移回待归类"
-                        onClick={() =>
+                        disabled={!editable}
+                        onClick={() => {
+                          if (!editable) return;
                           void apply(async () => {
                             await service.unassignApp(a.app);
-                          })
-                        }
+                          });
+                        }}
                       >
                         <X size={12} />
                       </button>
@@ -422,7 +448,11 @@ export default function CategorySettings({
                       className="icon-button cat-merge-trigger"
                       aria-label={`把 ${appName(app)} 合并到其它应用`}
                       data-tip="合并到其它应用（改名）"
-                      onClick={() => setMergeFrom(app)}
+                      disabled={!editable}
+                      onClick={() => {
+                        if (!editable) return;
+                        setMergeFrom(app);
+                      }}
                     >
                       <GitMerge size={12} />
                     </button>
@@ -430,35 +460,47 @@ export default function CategorySettings({
                       className="cat-other-button"
                       aria-label={`把 ${appName(app)} 添加到其它`}
                       data-tip="添加到内置「其它」分类（No Kind）"
+                      disabled={!editable}
                       onClick={() => assignToOther(app)}
                     >
                       添加到其它
                     </button>
-                    <DropdownSelect
-                      ariaLabel={`将 ${app} 归类到`}
-                      value=""
-                      options={[
-                        { value: "", label: "归类到…" },
-                        // The builtin "other" bucket has its own button; leave
-                        // it out here so both paths cannot diverge.
-                        ...categories
-                          .filter((c) => c.id !== OTHER_CATEGORY_ID)
-                          .map((c) => ({
-                            value: c.id,
-                            label: c.name,
-                          })),
-                      ]}
-                      onChange={(id) => {
-                        if (!id) return;
-                        void apply(async () => {
-                          await service.assignAppCategory(app, id);
-                          setAssignments((prev) => [
-                            ...prev,
-                            { app, category: id },
-                          ]);
-                        });
-                      }}
-                    />
+                    {editable ? (
+                      <DropdownSelect
+                        ariaLabel={`将 ${app} 归类到`}
+                        value=""
+                        options={[
+                          { value: "", label: "归类到…" },
+                          // The builtin "other" bucket has its own button; leave
+                          // it out here so both paths cannot diverge.
+                          ...categories
+                            .filter((c) => c.id !== OTHER_CATEGORY_ID)
+                            .map((c) => ({
+                              value: c.id,
+                              label: c.name,
+                            })),
+                        ]}
+                        onChange={(id) => {
+                          if (!editable || !id) return;
+                          void apply(async () => {
+                            await service.assignAppCategory(app, id);
+                            setAssignments((prev) => [
+                              ...prev,
+                              { app, category: id },
+                            ]);
+                          });
+                        }}
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        className="app-sort-trigger"
+                        aria-label={`将 ${app} 归类到`}
+                        disabled
+                      >
+                        归类到…
+                      </button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -495,21 +537,27 @@ export default function CategorySettings({
                       className="icon-button cat-merge-trigger"
                       aria-label={`把 ${appName(a.app)} 合并到其它应用`}
                       data-tip="合并到其它应用（改名）"
-                      onClick={() => setMergeFrom(a.app)}
+                      disabled={!editable}
+                      onClick={() => {
+                        if (!editable) return;
+                        setMergeFrom(a.app);
+                      }}
                     >
                       <GitMerge size={12} />
                     </button>
                     <button
                       className="icon-button"
                       aria-label={`取消 ${appName(a.app)} 的归类`}
-                      onClick={() =>
+                      disabled={!editable}
+                      onClick={() => {
+                        if (!editable) return;
                         void apply(async () => {
                           await service.unassignApp(a.app);
                           setAssignments((prev) =>
                             prev.filter((x) => x.app !== a.app),
                           );
-                        })
-                      }
+                        });
+                      }}
                     >
                       <X size={12} />
                     </button>
@@ -525,18 +573,24 @@ export default function CategorySettings({
         <div className="cat-merge-bar" role="group" aria-label="合并应用到其它应用">
           <GitMerge size={13} />
           <span className="cat-merge-source">合并「{appName(mergeFrom)}」到</span>
-          <DropdownSelect
-            ariaLabel={`把 ${appName(mergeFrom)} 合并到`}
-            value=""
-            triggerLabel="选择目标应用…"
-            searchable
-            searchPlaceholder="搜索目标应用…"
-            options={mergeTargets.map((app) => ({
-              value: app,
-              label: appName(app),
-            }))}
-            onChange={(to) => commitMerge(mergeFrom, to)}
-          />
+          {editable ? (
+            <DropdownSelect
+              ariaLabel={`把 ${appName(mergeFrom)} 合并到`}
+              value=""
+              triggerLabel="选择目标应用…"
+              searchable
+              searchPlaceholder="搜索目标应用…"
+              options={mergeTargets.map((app) => ({
+                value: app,
+                label: appName(app),
+              }))}
+              onChange={(to) => commitMerge(mergeFrom, to)}
+            />
+          ) : (
+            <button type="button" className="app-sort-trigger" disabled>
+              选择目标应用…
+            </button>
+          )}
           <button
             className="icon-button"
             aria-label="取消合并"

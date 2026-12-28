@@ -16,7 +16,6 @@ import {
   formatDueLabel,
   reorderByTargetIndex,
   todoStats,
-  todayKeyOf,
 } from "./todos";
 
 const MY_DAY_HINT =
@@ -75,17 +74,22 @@ export default function TodoWorkbench({
 }: WorkbenchProps) {
   const stats = todoStats(items);
   const tree = buildTodoTree(items);
-  const todayKey = todayKeyOf(new Date());
-
-  const dueToday = tree.filter(
-    ({ parent }) =>
-      !parent.done && parent.due_date && parent.due_date <= todayKey,
-  );
+  // Cards and due panels share one row set: both only count top-level rows so
+  // a child due date cannot appear in a card without a row in the panel below.
+  // Active and done-today totals stay item-wide (children included).
+  const rootStats = todoStats(tree.map(({ parent }) => parent));
+  const now = new Date();
+  const dueToday = tree.filter(({ parent }) => {
+    if (parent.done) return false;
+    const state = dueState(parent, now);
+    return state === "overdue" || state === "today";
+  });
   const upcoming = tree
-    .filter(
-      ({ parent }) =>
-        !parent.done && parent.due_date && parent.due_date > todayKey,
-    )
+    .filter(({ parent }) => {
+      if (parent.done) return false;
+      const state = dueState(parent, now);
+      return state === "soon" || state === "later";
+    })
     .slice(0, 5);
 
   const selectedMinutes = myDayEstimatedMinutes(selectedItems);
@@ -474,14 +478,14 @@ export default function TodoWorkbench({
         <div>
           <span>今天到期</span>
           <strong>
-            {stats.dueToday}
+            {rootStats.dueToday}
             <small>条</small>
           </strong>
         </div>
         <div>
           <span>已过期</span>
           <strong>
-            {stats.overdue}
+            {rootStats.overdue}
             <small>条</small>
           </strong>
         </div>

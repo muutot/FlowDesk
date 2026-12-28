@@ -191,3 +191,121 @@ describe("工作台提示收进悬浮弹窗", () => {
     expect(clockBack).toContain("系统日期早于上次选择日期");
   });
 });
+
+describe("工作台概览卡片与到期面板口径一致", () => {
+  const cardCount = (html: string, label: string) => {
+    const match = new RegExp(
+      `<span>${label}</span>\\s*<strong>\\s*(\\d+)\\s*<small>条</small>`,
+    ).exec(html);
+    return Number(match?.[1] ?? NaN);
+  };
+  const panelCount = (html: string, title: string) => {
+    const at = html.indexOf(`<h2>${title}</h2>`);
+    expect(at).toBeGreaterThan(-1);
+    const match = /<span class="panel-tag">(\d+) 条<\/span>/.exec(
+      html.slice(at),
+    );
+    return Number(match?.[1] ?? NaN);
+  };
+  const render = (items: TodoItem[]) =>
+    renderToStaticMarkup(<TodoWorkbench items={items} onOpen={() => {}} />);
+
+  it("只有子项到期时卡片与面板都不计数", () => {
+    const html = render([
+      item("parent", { title: "无截止父项" }),
+      item("child-today", {
+        title: "子项今日",
+        parent_id: "parent",
+        due_date: "2026-12-22",
+      }),
+      item("child-overdue", {
+        title: "子项昨日",
+        parent_id: "parent",
+        due_date: "2026-12-21",
+      }),
+      item("child-past-time", {
+        title: "子项今日已过时刻",
+        parent_id: "parent",
+        due_date: "2026-12-22",
+        due_time: "09:00:00",
+      }),
+      item("child-future", {
+        title: "子项明日",
+        parent_id: "parent",
+        due_date: "2026-12-23",
+      }),
+    ]);
+    expect(cardCount(html, "今天到期")).toBe(0);
+    expect(cardCount(html, "已过期")).toBe(0);
+    expect(panelCount(html, "今天与逾期")).toBe(0);
+    expect(html).toContain("今天没有到期或逾期条目。");
+    expect(panelCount(html, "接下来")).toBe(0);
+    expect(html).toContain("没有设置未来截止日期的待办。");
+  });
+
+  it("根条目的今天、逾期与当天已过时刻合计匹配今天与逾期面板", () => {
+    const items = [
+      item("parent", { title: "父项无日期" }),
+      item("root-today", {
+        title: "根项今日全天",
+        due_date: "2026-12-22",
+      }),
+      item("root-evening", {
+        title: "根项今日傍晚",
+        due_date: "2026-12-22",
+        due_time: "18:00:00",
+      }),
+      item("root-overdue", {
+        title: "根项昨日全天",
+        due_date: "2026-12-21",
+      }),
+      item("root-past-time", {
+        title: "根项今日已过时刻",
+        due_date: "2026-12-22",
+        due_time: "09:00:00",
+      }),
+      item("root-future", {
+        title: "根项明日",
+        due_date: "2026-12-23",
+      }),
+      item("root-later", {
+        title: "根项下周",
+        due_date: "2026-12-28",
+      }),
+      item("child-today", {
+        title: "子项今日",
+        parent_id: "parent",
+        due_date: "2026-12-22",
+      }),
+      item("child-overdue", {
+        title: "子项昨日",
+        parent_id: "parent",
+        due_date: "2026-12-21",
+      }),
+      item("child-future", {
+        title: "子项明日",
+        parent_id: "parent",
+        due_date: "2026-12-23",
+      }),
+    ];
+    const html = render(items);
+    const dueTodayCard = cardCount(html, "今天到期");
+    const overdueCard = cardCount(html, "已过期");
+    const duePanel = panelCount(html, "今天与逾期");
+    expect(dueTodayCard).toBe(2);
+    expect(overdueCard).toBe(2);
+    expect(dueTodayCard + overdueCard).toBe(duePanel);
+    expect(html).toContain("根项今日全天");
+    expect(html).toContain("根项今日傍晚");
+    expect(html).toContain("根项昨日全天");
+    expect(html).toContain("根项今日已过时刻");
+    expect(html).not.toContain("子项今日");
+    expect(html).not.toContain("子项昨日");
+    expect(panelCount(html, "接下来")).toBe(2);
+    expect(html).toContain("根项明日");
+    expect(html).toContain("根项下周");
+    expect(html).not.toContain("子项明日");
+    // 待完成卡片仍统计全部条目（含子项），只有到期分桶按根条目对齐。
+    expect(cardCount(html, "待完成")).toBe(items.length);
+  });
+});
