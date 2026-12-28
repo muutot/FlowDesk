@@ -68,6 +68,10 @@ import {
 const meetingSelectionKey = (meetingId: string, date: string) =>
   `${meetingId}::${date}`;
 
+/** Finished rows cannot take new sub-items: a fresh active child under a
+ *  completed/archived parent would be promoted to a top-level row in the list. */
+const TODO_FINISHED_SUB_ERROR = "已完成或已归档的待办不能添加子项";
+
 /**
  * Full editor for one todo. Every field is edited in a local draft and written
  * with a single sparse patch on save, so a cancelled edit leaves the stored
@@ -80,6 +84,7 @@ export default function TodoDetail({
   parent,
   children,
   childStats = null,
+  childrenLoading = false,
   onClose,
   onChanged,
   onOpenMeeting,
@@ -101,8 +106,11 @@ export default function TodoDetail({
   parent: TodoItem | null;
   children: TodoItem[];
   /** Direct-child counts including completed/archived children, so progress
-   *  stays true when finished children are not loaded. Falls back to `children`. */
+   *  stays true even while finished children are still loading. Falls back to
+   *  `children`. */
   childStats?: TodoChildStat | null;
+  /** True while the detail's completed/archived children are being fetched. */
+  childrenLoading?: boolean;
   onClose: () => void;
   /** Jump to the parent's own detail view. */
   onOpenParent: (parent: TodoItem) => void;
@@ -223,9 +231,19 @@ export default function TodoDetail({
     for (const node of rootChildren) if (node.item.done) done += 1;
     return { total: rootChildren.length, done };
   }, [rootChildren, childStats]);
-  // Finished children live in the completed view or archive and are not
-  // loaded in normal views; keep the true ratio above and say where they went.
+  // Finished children are not part of the main list; the detail fetches them
+  // on demand. Keep the true ratio above and say what is still loading (or,
+  // when the fetch failed, where the rest live) instead of dropping them.
   const hiddenChildCount = Math.max(0, stats.total - rootChildren.length);
+  // Drag-reorder needs positive proof that the sibling list is complete: the
+  // summary must be available (it counts finished children the active list does
+  // not carry), nothing may be loading, and the loaded direct children must
+  // match it exactly. Both hidden finished children and stale rows left after a
+  // delete fail this check.
+  const childrenComplete =
+    childStats != null &&
+    !childrenLoading &&
+    rootChildren.length === stats.total;
   // The manual-completion switch belongs to a parent item; keep it visible
   // while the stored setting is on even if the parent currently has no
   // children left (for example after clearing finished sub-items), so turning
@@ -267,7 +285,10 @@ export default function TodoDetail({
     effectiveSubTargetId === item.id
       ? itemDepth
       : (subTargetNode?.depth ?? itemDepth);
-  const subParentCanAdd = subParentDepth < TODO_MAX_DEPTH;
+  const subParentFinished = subTargetNode
+    ? subTargetNode.item.done || subTargetNode.item.archived
+    : item.done || item.archived;
+  const subParentCanAdd = subParentDepth < TODO_MAX_DEPTH && !subParentFinished;
   const subTargetTitle = subTargetNode?.item.title ?? null;
   const orderedNodes = (nodes: TodoNode[], parentId: string): TodoNode[] => {
     if (dragParentId !== parentId || !dragOrder) return nodes;
@@ -561,6 +582,10 @@ export default function TodoDetail({
   };
 
   const addSub = () => {
+    if (subParentFinished) {
+      setError(TODO_FINISHED_SUB_ERROR);
+      return;
+    }
     if (!subParentCanAdd) {
       setError(TODO_DEPTH_ERROR);
       return;
@@ -658,6 +683,7 @@ export default function TodoDetail({
       busy ||
       !parentId ||
       siblings.length < 2 ||
+      !childrenComplete ||
       draggingId.current
     )
       return;
@@ -741,7 +767,13 @@ export default function TodoDetail({
     const child = childNode.item;
     const childChildren = childNode.children;
     const childDone = childChildren.filter((entry) => entry.item.done).length;
-    const canAddBelow = childNode.depth < TODO_MAX_DEPTH;
+    // Finished children are shown for review; they cannot take new sub-items.
+    const childFinished = child.done || child.archived;
+    const canAddBelow = childNode.depth < TODO_MAX_DEPTH && !childFinished;
+    // Reordering needs every sibling id; until the summary confirms the loaded
+    // children are the full sibling set a partial or stale order would be
+    // rejected by the store.
+    const dragDisabled = busy || siblingCount < 2 || !childrenComplete;
     return (
       <div key={child.id} className="todo-detail-branch">
         <li
@@ -758,10 +790,14 @@ export default function TodoDetail({
             type="button"
             className="todo-drag-handle"
             aria-label="拖动子项排序"
-            data-tip="按住拖动排序"
+            data-tip={
+              childrenComplete
+                ? "按住拖动排序"
+                : "子项尚未加载完整，暂不能拖动排序"
+            }
             data-window-drag-block
             draggable={false}
-            disabled={busy || siblingCount < 2}
+            disabled={dragDisabled}
             onPointerDown={(e) => onDragHandlePointerDown(e, child.id)}
           >
             <GripVertical size={13} aria-hidden="true" />
@@ -833,7 +869,11 @@ export default function TodoDetail({
               type="button"
               aria-label="添加子项"
               data-tip={
-                canAddBelow ? "在这个子项下添加下级子项" : TODO_DEPTH_ERROR
+                childFinished
+                  ? "已完成或已归档的子项不能添加下级子项"
+                  : canAddBelow
+                    ? "在这个子项下添加下级子项"
+                    : TODO_DEPTH_ERROR
               }
               disabled={busy || !canAddBelow}
               onClick={() => {
@@ -1210,7 +1250,9 @@ export default function TodoDetail({
               ? `${stats.done}/${stats.total} 完成 · ${Math.round((stats.done / stats.total) * 100)}%`
               : itemDepth >= TODO_MAX_DEPTH
                 ? `已达最大层级（${TODO_MAX_DEPTH} 层），不能再添加子项`
-                : "拆成可勾选的小步"}
+                : item.done || item.archived
+                  ? "已完成或已归档，不能再添加子项"
+                  : "拆成可勾选的小步"}
           </div>
           {stats.total > 0 && (
             <div className="todo-subbar" aria-hidden="true">
@@ -1219,7 +1261,9 @@ export default function TodoDetail({
           )}
           {hiddenChildCount > 0 && (
             <p className="todo-hint todo-sub-archived-hint">
-              另有 {hiddenChildCount} 个已完成或已归档子项在「已完成」/「归档」中管理，不在这里加载。
+              {childrenLoading
+                ? `正在加载 ${hiddenChildCount} 个已完成或已归档子项…`
+                : `另有 ${hiddenChildCount} 个已完成或已归档子项在「已完成」/「归档」中管理，不在这里加载。`}
             </p>
           )}
           {/* The add form sits above the list: new sub-items are inserted at
@@ -1253,11 +1297,13 @@ export default function TodoDetail({
               ref={subInputRef}
               aria-label="新增子项"
               placeholder={
-                subParentCanAdd
-                  ? subTargetTitle
-                    ? `添加到「${subTargetTitle}」，回车添加`
-                    : "新增子项，回车添加"
-                  : `已达最大层级（${TODO_MAX_DEPTH} 层）`
+                subParentFinished
+                  ? TODO_FINISHED_SUB_ERROR
+                  : subParentCanAdd
+                    ? subTargetTitle
+                      ? `添加到「${subTargetTitle}」，回车添加`
+                      : "新增子项，回车添加"
+                    : `已达最大层级（${TODO_MAX_DEPTH} 层）`
               }
               disabled={!subParentCanAdd}
               value={subDraft}

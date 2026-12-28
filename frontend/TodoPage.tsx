@@ -42,6 +42,7 @@ import TodoCalendar from "./TodoCalendar";
 import TodoQuadrants from "./TodoQuadrants";
 import TodoMeetings from "./TodoMeetings";
 import TodoArchive from "./TodoArchive";
+import { mergeTodoDetailRows, todoDetailNeedsFamily } from "./todoDetailFamily";
 import {
   formatQuickAddPreview,
   parseQuickAdd,
@@ -117,6 +118,9 @@ type TodoReparentDrag = {
   targetId: string | null;
   root: boolean;
 };
+
+/** Stable empty row list so derived detail memos keep their identity. */
+const NO_TODO_ROWS: TodoItem[] = [];
 
 function TodoDeleteDialog({
   title,
@@ -300,7 +304,20 @@ export default function TodoPage({
   const [completedLoading, setCompletedLoading] = useState(false);
   const [archivedItems, setArchivedItems] = useState<TodoItem[] | null>(null);
   const [archiveLoading, setArchiveLoading] = useState(false);
-  const [detailExtras, setDetailExtras] = useState<TodoItem[]>([]);
+  // Family rows fetched on demand for the open detail, bound to the detail id
+  // they were resolved for so navigating to another detail never reads the
+  // previous detail's snapshot.
+  const [detailExtras, setDetailExtras] = useState<{
+    forId: string;
+    rows: TodoItem[];
+  } | null>(null);
+  // True while the open detail's finished children are being fetched; the
+  // detail shows a loading hint instead of the "not loaded here" fallback.
+  const [detailFamilyLoading, setDetailFamilyLoading] = useState(false);
+  // Last resolved row of the open detail, kept while its fresh family loads so
+  // completing the root (or its last child, which auto-completes it) does not
+  // unmount the panel and drop its tab and unsaved drafts mid-refresh.
+  const [detailSnapshot, setDetailSnapshot] = useState<TodoItem | null>(null);
   const [summary, setSummary] = useState<TodoSummary | null>(null);
   const [meetings, setMeetings] = useState<MeetingItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -522,28 +539,19 @@ export default function TodoPage({
   ) => {
     setDetailTab(tab);
     setDetailId(id);
-    // A linked completed/archived todo (e.g. from a meeting) is not part of
-    // the active list and its view may never have been opened: resolve just its
-    // family on demand so the detail panel can render it.
-    if (
-      !byId.has(id) &&
-      !detailExtras.some((item) => item.id === id)
-    ) {
-      void service
-        .getTodoSubtrees([id])
-        .then((rows) => {
-          if (rows.length === 0) return;
-          setDetailExtras((prev) => {
-            const seen = new Set(prev.map((item) => item.id));
-            const next = [...prev];
-            for (const row of rows) if (!seen.has(row.id)) next.push(row);
-            return next.length === prev.length ? prev : next;
-          });
-        })
-        .catch(() => {
-          // The detail panel simply stays closed when the row cannot load.
-        });
-    }
+    // Keep the row already on hand as the snapshot so the panel does not close
+    // while the new detail's family loads (for example a finished child opened
+    // from its parent's 子项 tab, which only lived in the previous family rows).
+    setDetailSnapshot(
+      items.find((row) => row.id === id) ??
+        detailExtras?.rows.find((row) => row.id === id) ??
+        null,
+    );
+    // The family effect below decides whether this detail needs finished rows
+    // (its own completed/archived children, or a linked completed/archived row
+    // outside the active list); start in the loading state so the subs tab
+    // never flashes the "not loaded here" fallback first.
+    setDetailFamilyLoading(true);
   };
   // Jumping from a todo's linked meeting closes the todo detail, switches to
   // the meetings tab and hands that meeting occurrence to TodoMeetings
@@ -596,6 +604,58 @@ export default function TodoPage({
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  // Family rows belong to the detail they were fetched for: navigating to
+  // another detail (for example a child row) must not reuse the previous
+  // detail's snapshot.
+  const familyExtras =
+    detailExtras && detailExtras.forId === detailId
+      ? detailExtras.rows
+      : NO_TODO_ROWS;
+
+  // The main list only carries open rows, but the detail's 子项 tab shows
+  // completed and archived children too (and drag-reorder needs every sibling
+  // id). Resolve the open detail's family on demand whenever the summary says
+  // finished children exist, a count drifted after a write, or the detail row
+  // is no longer active (e.g. a completed todo linked from a meeting).
+  // Closing the detail drops the family copy so a later detail can never read
+  // stale rows from an earlier one. `detailExtras` is intentionally not a
+  // dependency: loading the family must not loop.
+  useEffect(() => {
+    if (!detailId) {
+      setDetailExtras((prev) => (prev === null ? prev : null));
+      setDetailSnapshot((prev) => (prev === null ? prev : null));
+      setDetailFamilyLoading(false);
+      return;
+    }
+    if (!todoDetailNeedsFamily(detailId, items, familyExtras, summary)) {
+      setDetailFamilyLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setDetailFamilyLoading(true);
+    void service
+      .getTodoSubtrees([detailId])
+      .then((fetched) => {
+        if (cancelled) return;
+        setDetailExtras((prev) =>
+          prev &&
+          prev.forId === detailId &&
+          JSON.stringify(prev.rows) === JSON.stringify(fetched)
+            ? prev
+            : { forId: detailId, rows: fetched },
+        );
+      })
+      .catch((e) => {
+        if (!cancelled) setError(String(e));
+      })
+      .finally(() => {
+        if (!cancelled) setDetailFamilyLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [detailId, items, summary]);
 
   const loadCompleted = useCallback(async () => {
     setCompletedLoading(true);
@@ -839,32 +899,40 @@ export default function TodoPage({
   };
 
   const stats = todoStats(items);
-  // Active rows plus any completed/archived rows already on hand (their view
-  // loaded, or resolved for a linked meeting) so detail/delete can find them.
+  // Active rows first, then the open detail's freshly fetched family rows, then
+  // the completed/archived view caches, so detail/delete can find them.
   const byId = useMemo(() => {
     const map = new Map(items.map((i) => [i.id, i]));
-    for (const list of [completedItems ?? [], archivedItems ?? [], detailExtras])
+    for (const list of [
+      familyExtras,
+      archivedItems ?? [],
+      completedItems ?? [],
+    ])
       for (const item of list) if (!map.has(item.id)) map.set(item.id, item);
     return map;
-  }, [items, completedItems, archivedItems, detailExtras]);
-  const detail = detailId ? (byId.get(detailId) ?? null) : null;
+  }, [items, familyExtras, completedItems, archivedItems]);
+  const liveDetail = detailId ? (byId.get(detailId) ?? null) : null;
+  const detail =
+    liveDetail ??
+    (detailSnapshot && detailSnapshot.id === detailId ? detailSnapshot : null);
+  useEffect(() => {
+    if (liveDetail) setDetailSnapshot(liveDetail);
+  }, [liveDetail]);
   const draggingTodo = todoDragUi
     ? (byId.get(todoDragUi.draggedId) ?? null)
     : null;
-  // A finished detail needs its whole family (finished parent/children); an
-  // open detail keeps receiving only open rows so finished children stay out
-  // of the normal views.
-  const detailItems = useMemo(() => {
-    if (!detail || !detail.done) return items;
-    const map = new Map<string, TodoItem>();
-    for (const list of [completedItems ?? [], archivedItems ?? [], detailExtras])
-      for (const item of list) map.set(item.id, item);
-    // Active rows win over any stale completed/archived copy, and the detail
-    // row itself is always current.
-    for (const item of items) map.set(item.id, item);
-    map.set(detail.id, detail);
-    return [...map.values()];
-  }, [detail, items, completedItems, archivedItems, detailExtras]);
+  // The open detail sees every row of its family: active rows plus the family
+  // rows resolved for the detail (its ancestors and subtree). Whole-table
+  // completed/archived caches stay out so a stale cache cannot resurrect a
+  // deleted child or revert a fresh row. The main list keeps reading `items`
+  // only, so finished children stay hidden there.
+  const detailItems = useMemo(
+    () =>
+      detail
+        ? mergeTodoDetailRows(items, familyExtras, detail)
+        : items,
+    [detail, items, familyExtras],
+  );
   const pendingDelete =
     dialog?.kind === "delete" ? (byId.get(dialog.id) ?? null) : null;
   useEffect(() => {
@@ -2377,6 +2445,7 @@ export default function TodoPage({
                 items={detailItems}
                 meetings={meetings}
                 childStats={summary?.children[detail.id] ?? null}
+                childrenLoading={detailFamilyLoading}
                 initialTab={detailTab}
                 onDelete={deleteItem}
                 parent={

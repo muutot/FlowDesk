@@ -2417,6 +2417,38 @@ mod tests {
     }
 
     #[test]
+    fn reorder_children_accepts_completed_and_archived_siblings() {
+        let dir = TempDir::new("child-reorder-finished");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let active = child(&s, &parent, "进行中");
+        let done = child(&s, &parent, "已完成");
+        let archived = child(&s, &parent, "已归档");
+        s.set_done(&done.id, true).unwrap();
+        s.set_done(&archived.id, true).unwrap();
+        s.set_archived(&archived.id, true).unwrap();
+
+        // The detail subs tab lists finished children too, so a drag carries
+        // every direct child id, finished ones included.
+        let wanted = vec![archived.id.clone(), active.id.clone(), done.id.clone()];
+        s.reorder_children(&parent.id, &wanted).unwrap();
+        let actual: Vec<String> = s
+            .list()
+            .into_iter()
+            .filter(|item| item.parent_id.as_deref() == Some(parent.id.as_str()))
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(actual, wanted);
+
+        // Leaving a finished sibling out is still rejected as a partial order.
+        assert_eq!(
+            s.reorder_children(&parent.id, &[active.id.clone(), done.id.clone()])
+                .unwrap_err(),
+            ERR_BAD_ORDER
+        );
+    }
+
+    #[test]
     fn nested_siblings_keep_independent_orders() {
         let dir = TempDir::new("nested-reorder");
         let s = store(&dir);
@@ -4443,5 +4475,45 @@ mod tests {
         assert_eq!(only_other.len(), 1);
         assert_eq!(only_other[0].id, other.id);
         assert!(s.subtrees_by_ids(&[]).is_empty());
+    }
+
+    #[test]
+    fn subtrees_by_ids_includes_completed_and_archived_children_of_an_active_parent() {
+        let dir = TempDir::new("todo-subtrees-finished");
+        let s = store(&dir);
+        let parent = s.create(input("父")).unwrap();
+        let active = child(&s, &parent, "进行中");
+        let completed = child(&s, &parent, "已完成");
+        let archived = child(&s, &parent, "已归档");
+        s.set_done(&completed.id, true).unwrap();
+        s.set_done(&archived.id, true).unwrap();
+        s.set_archived(&archived.id, true).unwrap();
+
+        // The normal list still carries only open rows, so the detail panel
+        // needs the family closure to show finished children.
+        let active_ids: HashSet<String> =
+            s.list_active().into_iter().map(|item| item.id).collect();
+        assert!(active_ids.contains(&parent.id));
+        assert!(active_ids.contains(&active.id));
+        assert!(!active_ids.contains(&completed.id));
+        assert!(!active_ids.contains(&archived.id));
+
+        let got = s.subtrees_by_ids(&[parent.id.clone()]);
+        let by_id: HashMap<&str, &TodoItem> =
+            got.iter().map(|item| (item.id.as_str(), item)).collect();
+        assert_eq!(got.len(), 4);
+        assert!(by_id.contains_key(active.id.as_str()));
+        assert_eq!(
+            by_id
+                .get(completed.id.as_str())
+                .map(|item| (item.done, item.archived)),
+            Some((true, false))
+        );
+        assert_eq!(
+            by_id
+                .get(archived.id.as_str())
+                .map(|item| (item.done, item.archived)),
+            Some((true, true))
+        );
     }
 }

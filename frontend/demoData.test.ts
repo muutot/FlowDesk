@@ -96,6 +96,20 @@ describe("演示模式：待办与会议演示数据", () => {
     expect(resolvedChild.some((item) => item.id === "demo-torch-mxfp8")).toBe(
       true,
     );
+    // Opening an active parent's detail resolves its finished children too, so
+    // the subs tab can list every direct child and drag all siblings.
+    const resolvedTorch = await service.getTodoSubtrees(["demo-torch"]);
+    expect(
+      resolvedTorch
+        .filter((item) => item.parent_id === "demo-torch")
+        .map((item) => item.id)
+        .sort(),
+    ).toEqual(["demo-torch-hif8", "demo-torch-mxfp8", "demo-torch-w4a8"]);
+    const torchDoneChild = resolvedTorch.find(
+      (item) => item.id === "demo-torch-mxfp8",
+    );
+    expect(torchDoneChild?.done).toBe(true);
+    expect(torchDoneChild?.archived).toBe(false);
 
     expect(new Set(items.map((item) => item.id)).size).toBe(items.length);
     expect(items.some((item) => item.notes.trim())).toBe(true);

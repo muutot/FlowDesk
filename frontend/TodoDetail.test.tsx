@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import TodoDetail from "./TodoDetail";
-import type { TodoItem } from "./types";
+import type { TodoChildStat, TodoItem } from "./types";
 
 const todo = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
   id,
@@ -23,7 +23,14 @@ const todo = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
   ...extra,
 });
 
-function renderSubsTab(item: TodoItem, items: TodoItem[]) {
+function renderSubsTab(
+  item: TodoItem,
+  items: TodoItem[],
+  options: {
+    childStats?: TodoChildStat | null;
+    childrenLoading?: boolean;
+  } = {},
+) {
   return renderToStaticMarkup(
     <TodoDetail
       item={item}
@@ -31,6 +38,8 @@ function renderSubsTab(item: TodoItem, items: TodoItem[]) {
       meetings={[]}
       parent={null}
       children={items.filter((entry) => entry.parent_id === item.id)}
+      childStats={options.childStats ?? null}
+      childrenLoading={options.childrenLoading ?? false}
       onClose={() => {}}
       onChanged={async () => {}}
       onOpenMeeting={() => {}}
@@ -102,6 +111,199 @@ describe("待办详情「子项」页签只列出直接子项", () => {
     expect(childHtml).not.toContain("第三层子项丁");
     expect(childHtml).toContain('子项<span class="todo-tab-count">1</span>');
     expect(childHtml).toContain("0/1 完成 · 0%");
+  });
+});
+
+describe("待办详情「子项」页签显示已完成与已归档子项", () => {
+  const root = todo("root", { title: "根任务" });
+  const active = todo("active", { title: "进行中的子项", parent_id: "root" });
+  const active2 = todo("active2", { title: "另一个子项", parent_id: "root" });
+  const done = todo("done", {
+    title: "已完成的子项",
+    parent_id: "root",
+    done: true,
+    done_at: "2026-12-10T10:00:00+08:00",
+  });
+  const archived = todo("archived", {
+    title: "已归档的子项",
+    parent_id: "root",
+    done: true,
+    archived: true,
+    done_at: "2026-12-09T10:00:00+08:00",
+  });
+  const all = [root, active, done, archived];
+  const childRow = (html: string, id: string) => {
+    const start = html.indexOf(`data-todo-id="${id}"`);
+    const rest = html.slice(start + 1);
+    const next = rest.indexOf("data-todo-id=");
+    return next === -1 ? rest : rest.slice(0, next);
+  };
+
+  it("已完成和已归档的直接子项都渲染为已勾选行，不再显示未加载提示", () => {
+    const html = renderSubsTab(root, all, {
+      childStats: { total: 3, done: 2 },
+    });
+    expect(html).toContain("进行中的子项");
+    expect(html).toContain("已完成的子项");
+    expect(html).toContain("已归档的子项");
+    expect(html).toContain('子项<span class="todo-tab-count">3</span>');
+    expect(html).toContain("2/3 完成 · 67%");
+    expect(html).not.toContain("另有");
+    expect(html).not.toContain("不在这里加载");
+    expect((html.match(/class="todo-row done"/g) ?? []).length).toBe(2);
+    expect(childRow(html, "done")).toContain('aria-pressed="true"');
+    expect(childRow(html, "archived")).toContain('aria-pressed="true"');
+    expect(childRow(html, "active")).toContain('aria-pressed="false"');
+  });
+
+  it("子项加载期间显示加载提示，不闪现未加载说明", () => {
+    const html = renderSubsTab(root, [root], {
+      childStats: { total: 3, done: 3 },
+      childrenLoading: true,
+    });
+    expect(html).toContain("正在加载 3 个已完成或已归档子项…");
+    expect(html).not.toContain("不在这里加载");
+    expect(html).toContain("3/3 完成 · 100%");
+  });
+
+  it("加载失败或未加载时保留回退说明", () => {
+    const html = renderSubsTab(root, [root], {
+      childStats: { total: 3, done: 3 },
+    });
+    expect(html).toContain(
+      "另有 3 个已完成或已归档子项在「已完成」/「归档」中管理，不在这里加载。",
+    );
+    expect(html).not.toContain("正在加载");
+  });
+
+  it("已完成或已归档的子项行禁用添加下级子项", () => {
+    const html = renderSubsTab(root, all, {
+      childStats: { total: 3, done: 2 },
+    });
+    const doneRow = childRow(html, "done");
+    expect(doneRow).toContain(
+      'data-tip="已完成或已归档的子项不能添加下级子项"',
+    );
+    expect(doneRow).toContain('aria-label="添加子项"');
+    expect(doneRow).toContain('disabled=""');
+    expect(doneRow).toContain('aria-label="标记为未完成"');
+    const archivedRow = childRow(html, "archived");
+    expect(archivedRow).toContain(
+      'data-tip="已完成或已归档的子项不能添加下级子项"',
+    );
+    expect(archivedRow).toContain('disabled=""');
+    expect(archivedRow).toContain('aria-label="标记为未完成"');
+    const activeRow = childRow(html, "active");
+    expect(activeRow).toContain('data-tip="在这个子项下添加下级子项"');
+    expect(activeRow).not.toContain("disabled");
+  });
+
+  it("子项列表与摘要不一致（缺已完成子项或残留已删除行）时禁用拖动排序手柄", () => {
+    const dragHandle = (html: string) =>
+      html.match(/<button[^>]*aria-label="拖动子项排序"[^>]*>/)?.[0] ?? "";
+
+    const loadingHandle = dragHandle(
+      renderSubsTab(root, [root, active, active2], {
+        childStats: { total: 4, done: 2 },
+      }),
+    );
+    expect(loadingHandle).toContain(
+      'data-tip="子项尚未加载完整，暂不能拖动排序"',
+    );
+    expect(loadingHandle).toContain('disabled=""');
+
+    // A deleted child still cached makes the loaded list longer than the summary.
+    const staleHandle = dragHandle(
+      renderSubsTab(root, [root, active, active2], {
+        childStats: { total: 1, done: 0 },
+      }),
+    );
+    expect(staleHandle).toContain(
+      'data-tip="子项尚未加载完整，暂不能拖动排序"',
+    );
+    expect(staleHandle).toContain('disabled=""');
+
+    // Without the summary there is no proof the active rows are all siblings.
+    const unknownHandle = dragHandle(
+      renderSubsTab(root, [root, active, active2]),
+    );
+    expect(unknownHandle).toContain(
+      'data-tip="子项尚未加载完整，暂不能拖动排序"',
+    );
+    expect(unknownHandle).toContain('disabled=""');
+
+    // A refresh in flight disables dragging even while the counts still match.
+    const refreshingHandle = dragHandle(
+      renderSubsTab(root, all, {
+        childStats: { total: 3, done: 2 },
+        childrenLoading: true,
+      }),
+    );
+    expect(refreshingHandle).toContain(
+      'data-tip="子项尚未加载完整，暂不能拖动排序"',
+    );
+    expect(refreshingHandle).toContain('disabled=""');
+
+    const loadedHtml = renderSubsTab(root, all, {
+      childStats: { total: 3, done: 2 },
+    });
+    const loadedHandles = [
+      ...loadedHtml.matchAll(/<button[^>]*aria-label="拖动子项排序"[^>]*>/g),
+    ].map((match) => match[0]);
+    // Every sibling row — active, completed and archived — can be dragged.
+    expect(loadedHandles).toHaveLength(3);
+    for (const handle of loadedHandles) {
+      expect(handle).toContain('data-tip="按住拖动排序"');
+      expect(handle).not.toContain("disabled");
+    }
+  });
+
+  it("已完成或已归档的待办详情禁用新增子项表单", () => {
+    const doneRoot = todo("done-root", {
+      title: "已完成的父项",
+      done: true,
+      done_at: "2026-12-10T10:00:00+08:00",
+    });
+    const doneHtml = renderSubsTab(doneRoot, [doneRoot]);
+    expect(doneHtml).toContain(
+      'placeholder="已完成或已归档的待办不能添加子项"',
+    );
+    // The empty-state line must not invite splitting a finished leaf.
+    expect(doneHtml).toContain("已完成或已归档，不能再添加子项");
+    expect(doneHtml).not.toContain("拆成可勾选的小步");
+    const doneInput =
+      doneHtml.match(/<input[^>]*aria-label="新增子项"[^>]*>/)?.[0] ?? "";
+    expect(doneInput).toContain("disabled");
+
+    const archivedRoot = todo("archived-root", {
+      title: "已归档的父项",
+      done: true,
+      archived: true,
+    });
+    const archivedHtml = renderSubsTab(archivedRoot, [archivedRoot]);
+    expect(archivedHtml).toContain(
+      'placeholder="已完成或已归档的待办不能添加子项"',
+    );
+    expect(archivedHtml).toContain("已完成或已归档，不能再添加子项");
+    expect(archivedHtml).not.toContain("拆成可勾选的小步");
+    const archivedInput =
+      archivedHtml.match(/<input[^>]*aria-label="新增子项"[^>]*>/)?.[0] ?? "";
+    expect(archivedInput).toContain("disabled");
+  });
+
+  it("进行中的待办仍可新增子项", () => {
+    const html = renderSubsTab(root, [root, active], {
+      childStats: { total: 1, done: 0 },
+    });
+    expect(html).toContain('placeholder="新增子项，回车添加"');
+    const input =
+      html.match(/<input[^>]*aria-label="新增子项"[^>]*>/)?.[0] ?? "";
+    expect(input).not.toContain("disabled");
+
+    const leafHtml = renderSubsTab(root, [root], {
+      childStats: null,
+    });
+    expect(leafHtml).toContain("拆成可勾选的小步");
   });
 });
 
