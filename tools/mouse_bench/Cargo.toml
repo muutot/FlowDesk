@@ -3,7 +3,7 @@ name = "mouse-bench"
 version = "0.1.0"
 edition = "2021"
 
-[dependencies]
+[target.'cfg(windows)'.dependencies]
 flowdesk-rawinput = { path = "../../rawinput" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",

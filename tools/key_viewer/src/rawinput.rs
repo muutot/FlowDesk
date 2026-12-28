@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 pub fn start() {
     unsafe {
         let hwnd = match flowdesk_rawinput::create_message_window(
-            b"KeyViewerRawInputWndClass\0",
+            c"KeyViewerRawInputWndClass",
             Some(DefWindowProcA),
         ) {
             Ok(h) => h,
@@ -70,7 +70,11 @@ unsafe fn process_keyboard(kb: &RAWKEYBOARD) {
         "按下"
     };
     let vk = kb.VKey as u32;
-    let mapped = flowdesk_common::maps::vk_to_string(vk).unwrap_or("(无映射)");
+    let extended = u32::from(kb.Flags) & RI_KEY_E0 != 0;
+    let key = flowdesk_common::maps::key_from_raw(kb.VKey, kb.MakeCode, extended);
+    let mapped = flowdesk_common::maps::key_to_string(&key)
+        .map(|c| c.into_owned())
+        .unwrap_or_else(|| "(无映射)".to_string());
     let info = format!("VK={}", vk);
     let name = msg_name(kb.Message);
     println!(

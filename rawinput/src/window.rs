@@ -1,10 +1,17 @@
+use std::ffi::CStr;
 use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub fn create_message_window(class_name: &[u8], wnd_proc: WNDPROC) -> Result<HWND, String> {
+pub fn create_message_window(class_name: &CStr, wnd_proc: WNDPROC) -> Result<HWND, String> {
+    if class_name.to_bytes().is_empty() {
+        return Err("Window class name must not be empty".into());
+    }
+    if wnd_proc.is_none() {
+        return Err("Window procedure must not be null".into());
+    }
     unsafe {
         let hinst = GetModuleHandleA(null_mut());
         if hinst.is_null() {
@@ -24,7 +31,10 @@ pub fn create_message_window(class_name: &[u8], wnd_proc: WNDPROC) -> Result<HWN
             lpszClassName: class_name.as_ptr() as _,
         };
         if RegisterClassA(&wc) == 0 {
-            return Err("Failed to register window class".into());
+            return Err(format!(
+                "Failed to register window class: {}",
+                std::io::Error::last_os_error()
+            ));
         }
 
         // A message-only window (HWND_MESSAGE) never receives broadcast
@@ -46,9 +56,35 @@ pub fn create_message_window(class_name: &[u8], wnd_proc: WNDPROC) -> Result<HWN
             null_mut(),
         );
         if hwnd.is_null() {
-            return Err("Failed to create message window".into());
+            let os_error = std::io::Error::last_os_error();
+            // Only unregister the class that this call registered successfully.
+            UnregisterClassA(class_name.as_ptr() as _, hinst);
+            return Err(format!("Failed to create message window: {os_error}"));
         }
 
         Ok(hwnd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_empty_class_name_and_missing_wnd_proc() {
+        assert!(create_message_window(c"", Some(DefWindowProcA)).is_err());
+        assert!(create_message_window(c"RawInputTestClass", None).is_err());
+    }
+
+    #[test]
+    fn creates_and_destroys_message_window() {
+        unsafe {
+            let hwnd = create_message_window(c"RawInputTestWindowClass", Some(DefWindowProcA))
+                .expect("message window");
+            assert!(!hwnd.is_null());
+            assert!(DestroyWindow(hwnd) != 0);
+            let hinst = GetModuleHandleA(null_mut());
+            let _ = UnregisterClassA(c"RawInputTestWindowClass".as_ptr() as _, hinst);
+        }
     }
 }

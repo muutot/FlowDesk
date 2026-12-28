@@ -41,10 +41,11 @@ fn table_sep_re() -> &'static Regex {
     TABLE_SEP_RE.get_or_init(|| Regex::new(r"^\|---").unwrap())
 }
 
-/// Strips ` — (, , , , )` style artifacts left by removing hash links from
-/// a legacy ` — ([h1], [h2], [h3])` literal tail.
+/// Strips repeated ` — (, , , , )` style artifacts left by removing hash links
+/// from a legacy ` — ([h1], [h2], [h3])` literal tail.
 fn hash_tail_parens_re() -> &'static Regex {
-    HASH_TAIL_PARENS_RE.get_or_init(|| Regex::new(r"\s*—\s*\(\s*(?:,\s*)*\)\s*$").unwrap())
+    HASH_TAIL_PARENS_RE
+        .get_or_init(|| Regex::new(r"(?:\s*—\s*\(\s*(?:,\s*)*\)\s*)+$").unwrap())
 }
 
 fn trailing_dash_re() -> &'static Regex {
@@ -107,8 +108,9 @@ pub fn check(text: &str) -> Vec<String> {
     let mut in_entry = false;
     let mut prev_display = String::new();
     let mut in_code_block = false;
+    let lines: Vec<&str> = text.lines().collect();
 
-    for (i, raw) in text.lines().enumerate() {
+    for (i, raw) in lines.iter().enumerate() {
         let stripped = raw.trim_end_matches('\n');
 
         if stripped.starts_with("```") {
@@ -142,9 +144,32 @@ pub fn check(text: &str) -> Vec<String> {
         let is_m = is_meta(stripped);
         if is_c && !is_m && in_entry {
             let cont_words: Vec<&str> = display_text.split_whitespace().collect();
-            if let Some(first_word) = cont_words.first() {
+            if let Some(&first_word) = cont_words.first() {
                 if word_char_re().is_match(first_word) {
-                    let merged_len = prev_display.chars().count() + 1 + first_word.chars().count();
+                    let mut merged_len =
+                        prev_display.chars().count() + 1 + first_word.chars().count();
+                    // format_entry reserves the hash-tail width for the last
+                    // word of the entry. Mirror that here: when this is the
+                    // final continuation line and only a ` — [hash]` /
+                    // ` — (, )` tail remains after the first word, the tail
+                    // width is part of the merged line.
+                    let is_last_entry_line = lines.get(i + 1).map_or(true, |next| {
+                        let next = next.trim_end_matches('\n');
+                        !(is_continuation(next) && !is_meta(next))
+                    });
+                    if is_last_entry_line {
+                        let rest = display_text
+                            .trim_start()
+                            .strip_prefix(first_word)
+                            .unwrap_or("");
+                        let tail_only = rest.chars().all(|c| {
+                            c.is_whitespace()
+                                || matches!(c, '—' | '–' | '-' | '(' | ')' | ',')
+                        });
+                        if tail_only {
+                            merged_len += rest.chars().count();
+                        }
+                    }
                     if merged_len <= WIDTH {
                         errs.push(format!(
                             "  MERGE-UP L{}: {:?} fits on L{} (merged={} <= {}): {:?}",
@@ -184,9 +209,15 @@ fn collect_hash_links(body: &str) -> Vec<String> {
 }
 
 fn strip_hash_links(body: &str) -> String {
-    let s = hash_link_re().replace_all(body, "");
-    let s = hash_tail_parens_re().replace(&s, "");
-    let s = trailing_dash_re().replace(&s, "");
+    let mut s = hash_link_re().replace_all(body, "").into_owned();
+    loop {
+        let prev = s.clone();
+        s = hash_tail_parens_re().replace_all(&s, "").into_owned();
+        s = trailing_dash_re().replace(&s, "").into_owned();
+        if s == prev {
+            break;
+        }
+    }
     s.trim().to_string()
 }
 
@@ -303,28 +334,26 @@ pub fn format_entry(bullet: &str, cont_texts: &[&str]) -> Vec<String> {
 /// Format an entire CHANGELOG (read as text). Returns the reformatted text.
 ///
 /// Preserves the original line terminators (LF or CRLF) for every non-entry
-/// line. Each reformatted entry line is emitted with `\n`; callers that need
-/// CRLF output should pre-convert the input.
+/// line. Each reflowed entry reuses the terminator recorded on its first line
+/// (defaulting to `\n` when that line had none).
 pub fn format_text(text: &str) -> String {
     // Walk the original text and record (line_content, line_terminator) for
-    // each line. This lets us preserve CRLF vs LF for non-entry lines.
+    // each line. This lets us preserve CRLF vs LF for non-entry lines and
+    // reuse an entry's own terminator when its lines are reflowed.
     let mut splits: Vec<(&str, &str)> = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
         if let Some(idx) = rest.find('\n') {
-            let (line, after) = rest.split_at(idx);
-            let term = if after.starts_with("\r\n") {
+            let mut line = &rest[..idx];
+            let term = if let Some(stripped) = line.strip_suffix('\r') {
+                line = stripped;
                 "\r\n"
             } else {
                 "\n"
             };
-            let after_term = if term.len() == 2 {
-                &after[2..]
-            } else {
-                &after[1..]
-            };
+            let after = &rest[idx + 1..];
             splits.push((line, term));
-            rest = after_term;
+            rest = after;
         } else {
             splits.push((rest, ""));
             rest = "";
@@ -349,9 +378,13 @@ pub fn format_text(text: &str) -> String {
             })
             .collect();
         let reformatted = format_entry(&bullet, &cont);
+        let entry_term = match splits[*start].1 {
+            "" => "\n",
+            term => term,
+        };
         let replacement: Vec<String> = reformatted
             .into_iter()
-            .map(|ln| format!("{}\n", ln))
+            .map(|ln| format!("{}{}", ln, entry_term))
             .collect();
         new_lines.splice(*start..=*end, replacement);
     }
@@ -364,7 +397,7 @@ fn collect_entries(lines: &[String]) -> Vec<(usize, usize, Vec<String>)> {
     let mut cur_end: Option<usize> = None;
     let mut cur_texts: Vec<String> = Vec::new();
     for (i, raw) in lines.iter().enumerate() {
-        let stripped = raw.trim_end_matches('\n');
+        let stripped = raw.as_str();
         if looks_like_bullet(stripped) {
             if let Some(s) = cur_start {
                 entries.push((s, cur_end.unwrap(), std::mem::take(&mut cur_texts)));
@@ -515,6 +548,158 @@ mod tests {
         }
     }
 
+    #[test]
+    fn format_entry_single_hash_tail_passes_check() {
+        let raw = concat!(
+            "## [X]\n",
+            "\n",
+            "### Features\n",
+            "- (settings) The backup tab now pairs JSON/CSV and to-do export/import in separate cards — [`d11fb23`](https://github.com/muutot/keymouse_monitor/commit/d11fb23)\n",
+        );
+        let formatted = format_text(raw);
+        let errs = check(&formatted);
+        assert!(
+            errs.is_empty(),
+            "formatting single-hash tail produced violations: {:?}\n--- formatted ---\n{}",
+            errs,
+            formatted
+        );
+        assert!(
+            formatted.contains("— [`d11fb23`]"),
+            "hash tail lost: {}",
+            formatted
+        );
+        assert!(
+            formatted.lines().count() > raw.lines().count(),
+            "fixture should wrap: {}",
+            formatted
+        );
+    }
+
+    #[test]
+    fn format_check_roundtrip_multi_hash_chinese_and_no_hash() {
+        let cases = [
+            "- (db) merge SQLite fallback and keep every exported wide-table label intact — ([`aaa1111`](u), [`bbb2222`](u))\n",
+            "- (ui) 备份标签页现在把 JSON 和 CSV 以及待办导入导出拆成独立的卡片并保留说明 — [`d11fb23`](u)\n",
+            "- (ci) update the release workflow and gitignore settings for the build pipeline without extra flags\n",
+        ];
+        for entry in cases {
+            let raw = format!("## [X]\n\n### Changes\n{}\n", entry);
+            let formatted = format_text(&raw);
+            let errs = check(&formatted);
+            assert!(
+                errs.is_empty(),
+                "format->check failed for {entry:?}: {errs:?}\n{}",
+                formatted
+            );
+            assert_eq!(
+                format_text(&formatted),
+                formatted,
+                "not idempotent: {formatted}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_hash_links_removes_all_legacy_artifacts() {
+        let cases = [
+            (
+                "main binary now depend on shared crates; raw input logic moved to reusable library —(, , ) —([`e22ad9f`](u), [`31aec76`](u), [`47d22ed`](u))",
+                "main binary now depend on shared crates; raw input logic moved to reusable library",
+            ),
+            (
+                "commits write macro summaries into CHANGELOG.md —(, , , ) —([`1325675`](u), [`ca2b3b7`](u), [`924fa2d`](u), [`72d12cd`](u))",
+                "commits write macro summaries into CHANGELOG.md",
+            ),
+        ];
+        for (body, expected) in cases {
+            let cleaned = strip_hash_links(body);
+            assert_eq!(cleaned, expected, "unexpected cleanup result");
+            assert!(!cleaned.contains("—("), "artifact remains: {cleaned}");
+            assert_eq!(strip_hash_links(&cleaned), cleaned, "not idempotent");
+        }
+    }
+
+    #[test]
+    fn format_text_preserves_crlf() {
+        let text = concat!(
+            "# Changelog\r\n",
+            "\r\n",
+            "## [X]\r\n",
+            "\r\n",
+            "### Features\r\n",
+            "- (cli) add the -h flag to all 4 binaries, the\r\n",
+            "  tools folder, and the db_check helper — [`abc1234`](http://x)\r\n",
+            "- (frontend) fix export/import/version using relative URLs —\r\n",
+            "  use `${API_URL}` prefix so they work from external static hosting — [`def5678`](http://x)\r\n",
+        );
+        let formatted = format_text(text);
+        for (i, b) in formatted.bytes().enumerate() {
+            if b == b'\n' {
+                assert!(
+                    i > 0 && formatted.as_bytes()[i - 1] == b'\r',
+                    "bare LF at byte {i}: {:?}",
+                    formatted
+                );
+            }
+        }
+        assert!(
+            formatted.lines().count() < text.lines().count(),
+            "fixture should reflow: {formatted:?}"
+        );
+        assert_eq!(
+            format_text(&formatted),
+            formatted,
+            "CRLF formatting not idempotent"
+        );
+    }
+
+    #[test]
+    fn format_text_preserves_lf() {
+        let text = concat!(
+            "## [X]\n",
+            "\n",
+            "### Features\n",
+            "- (cli) add the -h flag to all 4 binaries, the\n",
+            "  tools folder — [`abc1234`](http://x)\n",
+        );
+        let formatted = format_text(text);
+        assert!(!formatted.contains('\r'), "unexpected CR: {formatted:?}");
+        assert!(formatted.contains('\n'));
+        let errs = check(&formatted);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert_eq!(format_text(&formatted), formatted);
+    }
+
+    #[test]
+    fn format_text_preserves_mixed_entry_terminators() {
+        let text = concat!(
+            "# C\r\n",
+            "\r\n",
+            "- (cli) add the -h flag to all 4 binaries, the\r\n",
+            "  tools folder — [`abc1234`](http://x)\n",
+            "- (db) merge SQLite fallback — ([`aaa1111`](u), [`bbb2222`](u))\n",
+        );
+        let formatted = format_text(text);
+        let mut saw_cli = false;
+        let mut saw_db = false;
+        for line in formatted.split_inclusive('\n') {
+            if line.contains("(cli)") {
+                saw_cli = true;
+                assert!(line.ends_with("\r\n"), "expected CRLF: {line:?}");
+            }
+            if line.contains("(db)") {
+                saw_db = true;
+                assert!(
+                    line.ends_with('\n') && !line.ends_with("\r\n"),
+                    "expected LF: {line:?}"
+                );
+            }
+        }
+        assert!(saw_cli && saw_db, "entries missing: {formatted:?}");
+        assert_eq!(format_text(&formatted), formatted);
+    }
+
     // ----- check -----
 
     #[test]
@@ -603,8 +788,7 @@ mod tests {
 
     #[test]
     fn format_real_changelog() {
-        // Real CHANGELOG.md should not gain formatting violations.  Keep this
-        // test resilient to the current checked-in formatting state.
+        // Real CHANGELOG.md must pass its own checker after formatting.
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..")
@@ -615,11 +799,15 @@ mod tests {
         let formatted = format_text(&original);
         let formatted_errs = check(&formatted);
         assert!(
-            formatted_errs.len() <= original_errs.len(),
-            "formatter did not reduce enough:\n  before: {}\n  after:  {}\n  remaining: {}",
+            formatted_errs.is_empty(),
+            "formatter did not eliminate all violations:\n  before: {}\n  after:  {}\n  remaining: {}",
             original_errs.len(),
             formatted_errs.len(),
             formatted_errs.join("\n")
+        );
+        assert!(
+            !formatted.contains("—("),
+            "legacy hash-tail artifact remains after formatting"
         );
     }
 }

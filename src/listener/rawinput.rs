@@ -180,7 +180,7 @@ pub fn start(
 
         unsafe {
             let hwnd = match flowdesk_rawinput::create_message_window(
-                b"InputMonWndClass\0",
+                c"InputMonWndClass",
                 Some(wnd_proc),
             ) {
                 Ok(h) => h,
