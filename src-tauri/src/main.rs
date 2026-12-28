@@ -1362,6 +1362,16 @@ fn main() {
         });
     app.run(move |app, event| {
         if matches!(&event, tauri::RunEvent::Exit) {
+            // Windows shutdown/logoff reaches Exit without ExitRequested, so
+            // the async stop() never ran. Finalize synchronously when no stop
+            // is already in progress (exiting 0); 1/2 mean stop owns the flush.
+            if exiting.load(Ordering::SeqCst) == 0 {
+                if let Some(state) = app.try_state::<DesktopState>() {
+                    if let Err(error) = state.0.finalize_on_exit() {
+                        eprintln!("退出时保存失败: {error}");
+                    }
+                }
+            }
             if let Err(error) = flowdesk::log::flush_logs() {
                 eprintln!("日志刷新失败: {error}");
             }

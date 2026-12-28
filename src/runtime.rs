@@ -358,10 +358,15 @@ impl Runtime {
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r);
+        if let Err(e) = first {
+            // The app keeps running after a failed save (the UI offers a
+            // retry), so leave the save loop and foreground sampler alive and
+            // retrying instead of silently going dead.
+            self.data.write().paused = previous_paused;
+            return Err(e);
+        }
 
-        // Teardown must happen even when the first flush fails: otherwise the
-        // timer keeps running (and keeps writing) while shutdown is reported
-        // as failed.
+        // The live data is persisted; now tear down the background loops.
         let _ = self.shutdown.send(true);
         // Stop the foreground sampler. The sampler thread may be mid-5s-sleep
         // and is detached, so process exit will not wait for its own finish().
@@ -386,7 +391,7 @@ impl Runtime {
             .map_err(|e| e.to_string())
             .and_then(|r| r);
 
-        match first.and(second) {
+        match second {
             Ok(()) => Ok(()),
             Err(e) => {
                 self.data.write().paused = previous_paused;
@@ -394,12 +399,25 @@ impl Runtime {
             }
         }
     }
+    /// Synchronous, idempotent finalization for exits that bypass
+    /// [`Runtime::stop`] (OS shutdown/logoff emits `RunEvent::Exit` without
+    /// `ExitRequested`). Both steps are attempted; a failure in one never
+    /// skips the other.
+    pub fn finalize_on_exit(&self) -> Result<(), String> {
+        let flush_result = self.flush();
+        let foreground_result = self.foreground.finish();
+        match (flush_result, foreground_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
+            (Err(flush), Err(foreground)) => Err(format!("{flush}; {foreground}")),
+        }
+    }
     /// Collector state the UI shows. Only fields something reads are built:
     /// the per-key day counts used to be cloned into every response, on every
     /// stats refresh, for no consumer.
     pub fn status(&self) -> Value {
         let paused = self.data.read().paused;
-        json!({"paused":paused,"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs,
+        json!({"paused":paused,"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"log_path":self.config.log.file,"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs,
             "activity_archive": {"enabled":self.config.activity_archive.enabled,"keep_days":self.config.activity_archive.keep_days,"status":*self.archive_status.lock()}})
     }
     /// Foreground app usage time report, independent of the input journal.
@@ -823,6 +841,7 @@ impl Runtime {
         // Release the data lock before DB queries so capture is not blocked.
         let (days, pending, unflushed) = {
             let db = self.db.lock();
+            db.reset_read_degraded();
             let mut data = self.data.write();
             data.ensure_day_bases(&db)?;
             let snapshot = (
@@ -863,6 +882,9 @@ impl Runtime {
         } else {
             db.apps_by_day_checked(&first, &last)?
         };
+        if db.read_degraded() {
+            return Err("主数据库读取已降级为本地离线缓冲，备份可能不完整，已拒绝生成".into());
+        }
         for day in days {
             peaks_by_day.insert(day.date.clone(), day.peaks);
             apps_by_day.insert(day.date, day.apps);
@@ -1254,8 +1276,23 @@ async fn save_loop(
             _ = stop.changed() => break,
         }
         let save = rt.clone();
-        let _ = tokio::task::spawn_blocking(move || save.flush()).await;
+        let result = tokio::task::spawn_blocking(move || save.flush()).await;
+        handle_save_task_result(rt.as_ref(), result);
         let _ = changes.borrow_and_update();
+    }
+}
+
+/// Report a panicked blocking save task instead of discarding its JoinError.
+/// `flush()` records ordinary Err results itself; only a panic bypasses that.
+fn handle_save_task_result(
+    rt: &Runtime,
+    result: Result<Result<(), String>, tokio::task::JoinError>,
+) {
+    if let Err(join_error) = result {
+        let message = format!("保存任务异常退出：{join_error}");
+        terror!("runtime", "{}", message);
+        *rt.last_save_error.lock() = Some(message);
+        rt.change_tx.send_modify(|_| ());
     }
 }
 
@@ -1308,6 +1345,46 @@ fn validate_config_db_paths(cfg: &Config) -> Result<(), String> {
     if let Some(fallback) = &cfg.database.mongodb.fallback {
         relative_db_path(&fallback.path)?;
     }
+    Ok(())
+}
+
+/// Resolve a configured log file against the portable `logs` directory.
+/// Relative paths accept only normal components and must not escape; a single
+/// legacy leading `logs` component (from the default `logs/monitor.log`) is
+/// stripped because `log_dir` already points at `logs`. Absolute paths are
+/// explicit operator choices and stay untouched.
+fn resolve_log_path(file: &mut String, log_dir: &Path) -> Result<(), String> {
+    if file.trim().is_empty() {
+        return Err("日志路径不能为空".into());
+    }
+    let path = Path::new(file);
+    if path.is_absolute() {
+        return Ok(());
+    }
+    let mut parts: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => parts.push(part),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                return Err(format!("日志相对路径不能逃出 logs 目录: {file}"));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(format!("日志路径无效: {file}"));
+            }
+        }
+    }
+    if parts.first().and_then(|part| part.to_str()) == Some("logs") {
+        parts.remove(0);
+    }
+    if parts.is_empty() {
+        return Err(format!("日志路径无效: {file}"));
+    }
+    let mut relative = PathBuf::new();
+    for part in parts {
+        relative.push(part);
+    }
+    *file = log_dir.join(relative).to_string_lossy().to_string();
     Ok(())
 }
 
@@ -1444,10 +1521,9 @@ fn prepare_runtime_config(
         resolve_db_path(&mut fallback.path, &db_dir)?;
     }
     // A relative log file is placed under the sibling `logs` directory; an
-    // absolute path from config keeps its location.
-    if Path::new(&config.log.file).is_relative() {
-        config.log.file = log_dir.join(&config.log.file).to_string_lossy().to_string();
-    }
+    // absolute path from config keeps its location. Legacy configs storing
+    // the default `logs/monitor.log` must not nest into `logs/logs/...`.
+    resolve_log_path(&mut config.log.file, &log_dir)?;
     if let Some(parent) = Path::new(&config.log.file).parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -1681,6 +1757,84 @@ mod tests {
         timer.await.unwrap();
         rt.flush().unwrap();
         assert!(!rt.data.read().has_pending_changes());
+    }
+    #[tokio::test]
+    async fn failed_stop_keeps_save_loop_and_foreground_sampler_running() {
+        use std::sync::atomic::AtomicBool;
+        let rt = Arc::new(runtime());
+        seed(&rt);
+        rt.activity.lock().block_writes_for_test();
+        let fg_start = crate::foreground_time::now_secs() - 10;
+        rt.foreground
+            .on_focus_change(Arc::from("code.exe"), 0, fg_start)
+            .unwrap();
+        let stop_rx = rt.shutdown.subscribe();
+        let timer = tokio::spawn(save_loop(
+            rt.clone(),
+            std::time::Duration::from_millis(20),
+            stop_rx,
+        ));
+        *rt.timer.lock() = Some(timer);
+        let fg_flag = Arc::new(AtomicBool::new(true));
+        *rt.fg_stop.lock() = Some(fg_flag.clone());
+
+        let err = rt.stop().await.expect_err("first flush must fail");
+        assert!(err.contains("readonly"), "{err}");
+        assert!(!rt.data.read().paused, "previous paused state restored");
+        assert!(rt.timer.lock().is_some(), "save loop must stay alive");
+        assert!(
+            rt.fg_stop.lock().is_some(),
+            "foreground flag must stay alive"
+        );
+        assert!(fg_flag.load(Ordering::Relaxed));
+        assert!(
+            rt.foreground
+                .report("0001-01-01", "9999-12-31")
+                .unwrap()
+                .is_empty(),
+            "failed stop must not seal the foreground session"
+        );
+
+        rt.activity.lock().unblock_writes_for_test();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while rt.last_saved.lock().is_none() || rt.data.read().has_pending_changes() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("save loop must keep retrying after a failed stop");
+        let today = rt.data.read().today.clone();
+        assert_eq!(
+            rt.db.lock().get_stats_for_day(&today).get("a"),
+            Some(&7)
+        );
+
+        rt.stop().await.expect("second stop succeeds");
+        assert!(rt.timer.lock().is_none());
+        assert!(rt.fg_stop.lock().is_none());
+        assert!(!fg_flag.load(Ordering::Relaxed));
+        assert!(
+            !rt.foreground
+                .report("0001-01-01", "9999-12-31")
+                .unwrap()
+                .is_empty(),
+            "successful stop seals the foreground session"
+        );
+    }
+    #[tokio::test]
+    async fn save_loop_reports_panicking_flush_task() {
+        let rt = runtime();
+        let changes = rt.change_receiver();
+        let result = tokio::task::spawn_blocking(|| -> () { panic!("boom") }).await;
+        let join_error = result.expect_err("blocking save task must panic");
+        handle_save_task_result(&rt, Err(join_error));
+        let error = rt
+            .last_save_error
+            .lock()
+            .clone()
+            .expect("save error must be recorded");
+        assert!(error.starts_with("保存任务异常退出："), "{error}");
+        assert!(changes.has_changed().unwrap());
     }
     #[test]
     fn clean_flush_does_not_write_notify_or_invalidate_cache() {
@@ -2193,6 +2347,96 @@ mod tests {
     }
 
     #[test]
+    fn snapshot_backup_rejects_degraded_reads() {
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let primary = crate::database::tests::FakeBackend::new(
+            crate::database::BackendType::MongoDb,
+        );
+        primary.seed_day(
+            &today,
+            HashMap::from([("a".into(), 5)]),
+            Some((1, 1)),
+            HashMap::new(),
+        );
+        let fallback = crate::database::tests::FakeBackend::new(
+            crate::database::BackendType::Sqlite,
+        );
+        fallback.seed_day(
+            &today,
+            HashMap::from([("a".into(), 3)]),
+            Some((1, 1)),
+            HashMap::new(),
+        );
+        let db = crate::database::tests::database_with_fake_backends(
+            primary.clone(),
+            fallback,
+        );
+        let rt = runtime_with_db(db);
+        primary.set_fail_reads(true);
+        rt.export_snapshot()
+            .expect_err("degraded reads must not be frozen into a backup");
+        // Once the primary recovers the same runtime can export a complete backup.
+        primary.set_fail_reads(false);
+        rt.db.lock().clear_remote_backoff_for_test();
+        let backup = rt.export_snapshot().unwrap();
+        let value: Value = serde_json::from_str(&backup).unwrap();
+        assert_eq!(value["schema"], "flowdesk-desktop/v1");
+        assert_eq!(value["legacy"]["records"][today.as_str()]["a"], 5);
+    }
+
+    #[test]
+    fn finalize_on_exit_flushes_pending_counts_and_seals_foreground_once() {
+        let rt = runtime();
+        assert!(
+            rt.finalize_on_exit().is_ok(),
+            "no open session must still succeed"
+        );
+        seed(&rt);
+        let today = rt.data.read().today.clone();
+        let base = crate::foreground_time::now_secs() - 60;
+        rt.foreground
+            .on_focus_change(Arc::from("code.exe"), 0, base)
+            .unwrap();
+        rt.finalize_on_exit().unwrap();
+        assert!(!rt.data.read().has_pending_changes());
+        assert_eq!(rt.db.lock().get_stats_for_day(&today).get("a"), Some(&7));
+        let rows = rt.foreground.report("0001-01-01", "9999-12-31").unwrap();
+        let first: u64 = rows
+            .iter()
+            .filter(|r| r.app == "code.exe")
+            .map(|r| r.seconds)
+            .sum();
+        assert!(first >= 60, "open foreground session must be sealed: {first}");
+
+        // A repeated exit callback must not seal or save again.
+        rt.finalize_on_exit().unwrap();
+        let rows = rt.foreground.report("0001-01-01", "9999-12-31").unwrap();
+        let second: u64 = rows
+            .iter()
+            .filter(|r| r.app == "code.exe")
+            .map(|r| r.seconds)
+            .sum();
+        assert_eq!(second, first);
+        assert_eq!(rt.db.lock().get_stats_for_day(&today).get("a"), Some(&7));
+    }
+
+    #[test]
+    fn finalize_on_exit_still_flushes_when_foreground_seal_fails() {
+        let rt = runtime();
+        seed(&rt);
+        let today = rt.data.read().today.clone();
+        rt.foreground.block_writes_for_test();
+        let base = crate::foreground_time::now_secs() - 10;
+        rt.foreground
+            .on_focus_change(Arc::from("code.exe"), 0, base)
+            .unwrap();
+        let err = rt.finalize_on_exit().expect_err("foreground seal fails");
+        assert!(err.contains("readonly"), "{err}");
+        assert!(!rt.data.read().has_pending_changes());
+        assert_eq!(rt.db.lock().get_stats_for_day(&today).get("a"), Some(&7));
+    }
+
+    #[test]
     fn import_reload_failure_keeps_previous_snapshot_and_pauses() {
         let today = Local::now().format("%Y-%m-%d").to_string();
         let path = std::env::temp_dir().join(format!(
@@ -2293,7 +2537,7 @@ mod tests {
             PathBuf::from(&prepared.database.sqlite.path),
             db_dir.join("monitor.sqlite")
         );
-        assert!(Path::new(&prepared.log.file).starts_with(log_dir));
+        assert_eq!(PathBuf::from(&prepared.log.file), log_dir.join("monitor.log"));
 
         let moved = root.join("moved");
         std::fs::rename(&portable, &moved).unwrap();
@@ -2304,8 +2548,65 @@ mod tests {
             PathBuf::from(&moved_cfg.database.sqlite.path),
             moved_db.join("monitor.sqlite")
         );
+        assert_eq!(
+            PathBuf::from(&moved_cfg.log.file),
+            moved.join("logs").join("monitor.log")
+        );
         assert!(!PathBuf::from(&moved_cfg.database.sqlite.path).starts_with(&portable));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn relative_log_configs_resolve_once_under_logs_directory() {
+        let dir = config_test_dir("log-paths");
+        let write_cfg = |file: &str| {
+            let mut cfg = Config::default();
+            cfg.log.file = file.to_string();
+            std::fs::write(
+                dir.join("config.json"),
+                serde_json::to_string_pretty(&cfg).unwrap(),
+            )
+            .unwrap();
+        };
+
+        // Legacy/default prefixed relative path is not nested under logs twice.
+        write_cfg("logs/monitor.log");
+        let (prepared, _, log_dir) =
+            prepare_runtime_config(&dir, RuntimeMode::DesktopPortable).unwrap();
+        assert_eq!(PathBuf::from(&prepared.log.file), log_dir.join("monitor.log"));
+
+        write_cfg("logs/custom.log");
+        let (prepared, _, log_dir) =
+            prepare_runtime_config(&dir, RuntimeMode::DesktopPortable).unwrap();
+        assert_eq!(PathBuf::from(&prepared.log.file), log_dir.join("custom.log"));
+
+        write_cfg("custom.log");
+        let (prepared, _, log_dir) =
+            prepare_runtime_config(&dir, RuntimeMode::DesktopPortable).unwrap();
+        assert_eq!(PathBuf::from(&prepared.log.file), log_dir.join("custom.log"));
+
+        // Absolute operator paths keep their location.
+        let absolute = dir.join("explicit.log");
+        let absolute_text = absolute.to_string_lossy().to_string();
+        write_cfg(&absolute_text);
+        let (prepared, _, _) =
+            prepare_runtime_config(&dir, RuntimeMode::DesktopPortable).unwrap();
+        assert_eq!(prepared.log.file, absolute_text);
+
+        // Paths escaping the logs directory are rejected.
+        write_cfg("../outside.log");
+        assert!(prepare_runtime_config(&dir, RuntimeMode::DesktopPortable).is_err());
+        write_cfg("logs");
+        assert!(prepare_runtime_config(&dir, RuntimeMode::DesktopPortable).is_err());
+
+        // status() reports the resolved path.
+        write_cfg("logs/custom.log");
+        let (prepared, _, _) =
+            prepare_runtime_config(&dir, RuntimeMode::DesktopPortable).unwrap();
+        let mut rt = runtime();
+        rt.config = prepared;
+        assert_eq!(rt.status()["log_path"], rt.config.log.file.as_str());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2368,7 +2669,7 @@ mod tests {
             PathBuf::from(&cfg.database.sqlite.path),
             db_dir.join("monitor.sqlite")
         );
-        assert!(Path::new(&cfg.log.file).starts_with(&log_dir));
+        assert_eq!(PathBuf::from(&cfg.log.file), log_dir.join("monitor.log"));
         assert_eq!(
             std::fs::read_to_string(dir.join("config.json")).unwrap(),
             existing

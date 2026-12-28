@@ -1021,10 +1021,12 @@ impl Sampler {
         let snapshot = open.clone();
         // A focus switch between windows of the same process is not a session
         // boundary for a per-app metric — just refresh the activity stamp, but
-        // never extend an idle session (that would re-open closed time).
+        // never extend an idle session (that would re-open closed time). The
+        // stamp is the real last-input instant, not this callback's clock.
         if new_app.as_deref() == Some(snapshot.app.as_str()) && !snapshot.app.is_empty() {
             if idle_secs < IDLE_AFTER_SECS {
-                open.last_active = now;
+                open.last_active =
+                    now.saturating_sub(idle_secs.max(0)).max(snapshot.started);
             }
             return Ok(());
         }
@@ -1060,23 +1062,28 @@ impl Sampler {
         match decide(if has_open { Some(&snapshot) } else { None }, app, now, idle_secs) {
             Decision::Continue => {
                 if idle_secs < IDLE_AFTER_SECS {
-                    open.last_active = now;
+                    // Record the real last-input instant so an idle threshold
+                    // later seals at the true boundary instead of this tick.
+                    open.last_active =
+                        now.saturating_sub(idle_secs.max(0)).max(snapshot.started);
                 }
                 Ok(())
             }
             Decision::SealOnly | Decision::StartNew => {
-                // If idle, seal at the last input instant rather than now.
-                let seal_at = if idle_secs >= IDLE_AFTER_SECS {
-                    snapshot.last_active.max(snapshot.started)
-                } else {
-                    now
-                };
+                // Idle time is an uncommitted tail: seal at the real last
+                // input instant and reopen that tail there while the idle
+                // grace has not expired. At/after the threshold the tail is
+                // discarded and no new session is opened.
+                let last_input =
+                    now.saturating_sub(idle_secs.max(0)).max(snapshot.started);
+                let seal_at = if idle_secs > 0 { last_input } else { now };
+                let open_at = if idle_secs > 0 { last_input } else { now };
                 let reopen = if decide(None, app, now, idle_secs) == Decision::StartNew {
                     app
                 } else {
                     None
                 };
-                self.seal_and_reopen(seal_at, now, idle_secs, reopen, &mut open)
+                self.seal_and_reopen(seal_at, open_at, idle_secs, reopen, &mut open)
             }
         }
     }
@@ -1669,6 +1676,100 @@ mod tests {
         let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
         // 100..100 -> 0s (dropped) + 300..320 -> 20s
         assert_eq!(code.seconds, 20, "idle gap must not be counted, only recovery segment");
+    }
+
+    #[test]
+    fn long_idle_between_five_second_ticks_is_not_counted() {
+        let s = test_sampler();
+        s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+        let mut now = 105;
+        while now <= 280 {
+            s.tick(Some("code.exe"), now - 100, now).unwrap();
+            now += 5;
+        }
+        s.finish_at(280).unwrap();
+        let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+        let code: u64 = rows
+            .iter()
+            .filter(|r| r.app == "code.exe")
+            .map(|r| r.seconds)
+            .sum();
+        assert_eq!(code, 0, "3 minutes of pure idle must not count as usage");
+    }
+
+    #[test]
+    fn idle_grace_tail_is_discarded_at_idle_threshold() {
+        let s = test_sampler();
+        s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+        s.tick(Some("code.exe"), 0, 105).unwrap();
+        s.tick(Some("code.exe"), 0, 110).unwrap();
+        let mut now = 115;
+        while now <= 290 {
+            s.tick(Some("code.exe"), now - 110, now).unwrap();
+            now += 5;
+        }
+        s.finish_at(290).unwrap();
+        let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+        let code: u64 = rows
+            .iter()
+            .filter(|r| r.app == "code.exe")
+            .map(|r| r.seconds)
+            .sum();
+        assert_eq!(
+            code, 10,
+            "only active 100..110 counts; idle 110..290 is dropped"
+        );
+    }
+
+    #[test]
+    fn idle_resume_before_threshold_commits_pending_tail() {
+        let s = test_sampler();
+        s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+        s.tick(Some("code.exe"), 0, 105).unwrap();
+        s.tick(Some("code.exe"), 0, 110).unwrap();
+        // Idle 110..280 (170s, still below the 180s threshold).
+        let mut now = 115;
+        while now <= 280 {
+            s.tick(Some("code.exe"), now - 110, now).unwrap();
+            now += 5;
+        }
+        // Input resumes: the uncommitted tail is now real usage.
+        s.tick(Some("code.exe"), 0, 280).unwrap();
+        s.tick(Some("code.exe"), 0, 290).unwrap();
+        s.finish_at(290).unwrap();
+        let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+        let code: u64 = rows
+            .iter()
+            .filter(|r| r.app == "code.exe")
+            .map(|r| r.seconds)
+            .sum();
+        assert_eq!(code, 10 + 170 + 10);
+    }
+
+    #[test]
+    fn same_app_focus_uses_real_last_input_time() {
+        let s = test_sampler();
+        s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+        s.tick(Some("code.exe"), 0, 105).unwrap();
+        s.tick(Some("code.exe"), 0, 110).unwrap();
+        // 10s idle at t=120: the last real input was at 110, not 120.
+        s.on_focus_change(Arc::from("code.exe"), 10, 120).unwrap();
+        let mut now = 125;
+        while now <= 290 {
+            s.tick(Some("code.exe"), now - 110, now).unwrap();
+            now += 5;
+        }
+        s.finish_at(290).unwrap();
+        let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+        let code: u64 = rows
+            .iter()
+            .filter(|r| r.app == "code.exe")
+            .map(|r| r.seconds)
+            .sum();
+        assert_eq!(
+            code, 10,
+            "focus event must not push last_active past the last input"
+        );
     }
 
     #[test]

@@ -617,8 +617,18 @@ impl<T> ReadEmpty for Option<T> {
 
 impl ReadEmpty for String {
     fn read_is_empty(&self) -> bool {
-        let trimmed = self.trim();
-        trimmed.is_empty() || trimmed == "{}" || trimmed == "[]"
+        // Export results are a JSON envelope; only an empty `records`
+        // object/array means there is no data. Malformed or envelope-less
+        // strings are treated as empty so fallback garbage is never served as
+        // a valid export.
+        match serde_json::from_str::<serde_json::Value>(self.trim()) {
+            Ok(value) => match value.get("records") {
+                Some(serde_json::Value::Object(records)) => records.is_empty(),
+                Some(serde_json::Value::Array(records)) => records.is_empty(),
+                _ => true,
+            },
+            Err(_) => true,
+        }
     }
 }
 
@@ -1311,6 +1321,36 @@ impl Database {
         }
     }
 
+    /// Checked read that never falls back to the local offline buffer.
+    /// Exports must be complete: the fallback only holds offline deltas, so a
+    /// primary failure must surface instead of silently exporting a partial
+    /// history. The remote circuit breaker still applies.
+    fn read_primary_checked<T>(
+        &self,
+        query: impl Fn(&dyn DatabaseBackend) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self.inner.backend_type() == BackendType::Sqlite {
+            return query(self.inner.as_ref());
+        }
+        if self.primary_offline || !self.remote_can_attempt() {
+            return Err("primary circuit open after recent failures".to_string());
+        }
+        let result = self
+            .inner
+            .ensure_ready()
+            .and_then(|()| query(self.inner.as_ref()));
+        match result {
+            Ok(value) => {
+                self.mark_remote_success();
+                Ok(value)
+            }
+            Err(error) => {
+                self.mark_remote_failure();
+                Err(error)
+            }
+        }
+    }
+
     /// Load today's persisted counts, peaks and per-app totals or fail.
     /// In MongoDB-primary fallback mode, using the local fallback is allowed
     /// only when it actually holds data for the day; an empty fallback while
@@ -1373,7 +1413,7 @@ impl Database {
         self.read_checked(|b| b.get_dates())
     }
     pub fn export_checked(&self) -> Result<String, String> {
-        self.read_checked(|b| b.export_to_json("nested", None, None, &ExportProgress::new()))
+        self.read_primary_checked(|b| b.export_to_json("nested", None, None, &ExportProgress::new()))
     }
     pub fn export_range_checked(
         &self,
@@ -1382,7 +1422,7 @@ impl Database {
         end: Option<&str>,
         progress: &ExportProgress,
     ) -> Result<String, String> {
-        self.read_checked(|b| b.export_to_json(format, start, end, progress))
+        self.read_primary_checked(|b| b.export_to_json(format, start, end, progress))
     }
     pub fn stats_range_checked(
         &self,
@@ -2657,12 +2697,34 @@ pub(crate) mod tests {
         fn export_to_json(
             &self,
             _f: &str,
-            _s: Option<&str>,
-            _e: Option<&str>,
+            start: Option<&str>,
+            end: Option<&str>,
             _p: &ExportProgress,
         ) -> Result<String, String> {
             self.read_allowed()?;
-            Ok("{}".into())
+            let backend = match self.kind {
+                BackendType::Sqlite => "sqlite",
+                BackendType::MongoDb => "mongodb",
+            };
+            let s = self.state.lock().unwrap();
+            let mut records = serde_json::Map::new();
+            for (date, counts) in &s.days {
+                if start.is_some_and(|start| date.as_str() < start)
+                    || end.is_some_and(|end| date.as_str() > end)
+                {
+                    continue;
+                }
+                records.insert(
+                    date.clone(),
+                    serde_json::to_value(counts).map_err(|e| e.to_string())?,
+                );
+            }
+            Ok(serde_json::json!({
+                "backend": backend,
+                "exported_at": "1970-01-01T00:00:00",
+                "records": records,
+            })
+            .to_string())
         }
         fn import_from_json(&mut self, json_str: &str, mode: ImportMode) -> Result<(), String> {
             if self.state.lock().unwrap().fail_import {
@@ -3121,6 +3183,69 @@ pub(crate) mod tests {
             .export_range_checked("nested", None, None, &ExportProgress::new())
             .is_err());
         assert!(!db.read_degraded());
+    }
+
+    #[test]
+    fn degraded_export_refuses_partial_fallback() {
+        let primary = FakeBackend::new(BackendType::MongoDb);
+        primary.seed_day(
+            "2024-05-01",
+            HashMap::from([("a".into(), 10)]),
+            Some((2, 3)),
+            HashMap::new(),
+        );
+        primary.set_fail_reads(true);
+        let fallback = FakeBackend::new(BackendType::Sqlite);
+        fallback.seed_day(
+            "2024-05-01",
+            HashMap::from([("a".into(), 7)]),
+            Some((1, 2)),
+            HashMap::new(),
+        );
+        let db = Database::with_backends(
+            Box::new(primary.clone()),
+            Some(Box::new(fallback.clone())),
+            None,
+        );
+        let err = db
+            .export_checked()
+            .expect_err("primary failure must not export fallback");
+        assert!(err.contains("simulated read failure"), "{err}");
+        assert!(db
+            .export_range_checked("nested", None, None, &ExportProgress::new())
+            .is_err());
+        assert!(db
+            .export_range_checked("flat", None, None, &ExportProgress::new())
+            .is_err());
+        assert!(!db.read_degraded());
+
+        // Once the primary recovers, export returns the real wrapper envelope.
+        primary.set_fail_reads(false);
+        db.clear_remote_backoff_for_test();
+        let exported = db.export_checked().unwrap();
+        let value: serde_json::Value = serde_json::from_str(&exported).unwrap();
+        assert_eq!(value["backend"], "mongodb");
+        assert_eq!(value["records"]["2024-05-01"]["a"], 10);
+        assert!(!db.read_degraded());
+    }
+
+    #[test]
+    fn export_string_empty_check_uses_records_field() {
+        assert!("{}".to_string().read_is_empty());
+        assert!("".to_string().read_is_empty());
+        assert!("not json".to_string().read_is_empty());
+        assert!(r#"{"backend":"sqlite","records":{}}"#.to_string().read_is_empty());
+        assert!(r#"{"backend":"sqlite","records":[]}"#.to_string().read_is_empty());
+        assert!(
+            !r#"{"backend":"sqlite","records":{"2024-05-01":{"a":1}}}"#
+                .to_string()
+                .read_is_empty()
+        );
+        assert!(
+            !r#"{"backend":"sqlite","records":[{"date":"2024-05-01"}]}"#
+                .to_string()
+                .read_is_empty()
+        );
     }
 
     #[test]
