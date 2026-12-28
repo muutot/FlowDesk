@@ -652,6 +652,9 @@ struct RemoteHealth {
     retry_at: Option<Instant>,
     base_backoff: Duration,
     max_backoff: Duration,
+    /// Monotonic counter bumped whenever the circuit state changes, so report
+    /// caches computed under an older health state are not reused.
+    revision: u64,
 }
 
 impl Default for RemoteHealth {
@@ -661,6 +664,7 @@ impl Default for RemoteHealth {
             retry_at: None,
             base_backoff: Duration::from_secs(5),
             max_backoff: Duration::from_secs(60),
+            revision: 0,
         }
     }
 }
@@ -794,12 +798,23 @@ impl Database {
             .saturating_mul(1u32 << exponent)
             .min(health.max_backoff);
         health.retry_at = Some(Instant::now() + delay);
+        health.revision = health.revision.saturating_add(1);
     }
 
     fn mark_remote_success(&self) {
         let mut health = self.health_guard();
-        health.failures = 0;
-        health.retry_at = None;
+        if health.failures != 0 || health.retry_at.is_some() {
+            health.failures = 0;
+            health.retry_at = None;
+            health.revision = health.revision.saturating_add(1);
+        }
+    }
+
+    /// Monotonic revision of the remote circuit-breaker state. Changes whenever
+    /// a failure is recorded or a successful call clears backoff, letting
+    /// report caches discard results computed under a different health state.
+    pub fn health_revision(&self) -> u64 {
+        self.health_guard().revision
     }
 
     #[cfg(test)]

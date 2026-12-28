@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use futures::TryStreamExt;
@@ -109,16 +111,192 @@ struct SecureStat {
     revision: i64,
 }
 
+/// Local cache file for the per-vault PBKDF2 salt inside the data directory.
+const VAULT_SALT_FILE: &str = ".vault_salt";
+/// `{collection}_meta` document id that shares the vault salt across devices.
+const VAULT_SALT_META_ID: &str = "vault_salt";
+/// One-time marker: legacy v2 blobs were rewritten to v3 (AAD-bound).
+const SECURE_V3_MARKER: &str = "secure_v3_migrated";
+/// One-time marker: legacy blobs were rewritten to v4 vault-key envelopes.
+const SECURE_V4_MARKER: &str = "secure_v4_migrated";
+
+/// Shared per-vault salt + KDF iteration count, stored in
+/// `{collection}_meta` and cached locally in `.vault_salt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct VaultSalt {
+    salt: [u8; 16],
+    iterations: u32,
+}
+
+/// Vault key material: the random per-vault salt, its iteration count and the
+/// derived AES-256 key. Derived ONCE during `init_db` and reused via the v4
+/// envelope for every record.
+#[derive(Debug, Clone, Copy)]
+struct VaultKey {
+    salt: [u8; 16],
+    iterations: u32,
+    key: [u8; 32],
+}
+
 /// Resolved end-to-end encryption + device identity for the secure backup mode.
 struct SyncState {
     passphrase: String,
     device_id: String,
-    /// AES-256 key derived ONCE from `passphrase` (cached). All records reuse
-    /// it via the v2 wire format, avoiding a PBKDF2 call per record.
-    key: [u8; 32],
+    /// Vault salt + key derived ONCE from `passphrase` + the random per-vault
+    /// salt. Filled in `init_db`; all records reuse it via the v4 envelope.
+    vault: OnceLock<VaultKey>,
+    /// Legacy fixed-salt key (v2/v3), derived lazily only for migration or
+    /// reading pre-v4 blobs.
+    legacy_key: OnceLock<[u8; 32]>,
+    /// Local `.vault_salt` cache/fallback path (when a data dir is known).
+    vault_salt_path: Option<PathBuf>,
     /// Set once the v3 AAD migration has completed (marker read or written).
     /// From then on legacy v2 blobs are refused instead of silently accepted.
     v3_only: AtomicBool,
+    /// Set once the v4 vault-key migration has completed (marker read or
+    /// written). From then on legacy v2/v3 blobs are refused.
+    v4_only: AtomicBool,
+}
+
+fn encode_vault_salt(salt: &[u8; 16]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(salt.len() * 2);
+    for &byte in salt {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn decode_vault_salt(text: &str) -> Option<[u8; 16]> {
+    let text = text.trim();
+    if text.len() != 32 {
+        return None;
+    }
+    let mut salt = [0u8; 16];
+    for (index, chunk) in text.as_bytes().chunks_exact(2).enumerate() {
+        let hi = (chunk[0] as char).to_digit(16)?;
+        let lo = (chunk[1] as char).to_digit(16)?;
+        salt[index] = ((hi << 4) | lo) as u8;
+    }
+    Some(salt)
+}
+
+fn parse_local_vault_salt(text: &str) -> Option<VaultSalt> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let salt = decode_vault_salt(lines.next()?)?;
+    let iterations = match lines.next() {
+        Some(line) => line.parse::<u32>().ok()?,
+        None => crypto::DEFAULT_V4_ITERATIONS,
+    };
+    if !crypto::is_valid_v4_iterations(iterations) {
+        return None;
+    }
+    Some(VaultSalt { salt, iterations })
+}
+
+fn parse_meta_vault_salt(doc: &Document) -> Option<VaultSalt> {
+    let salt = decode_vault_salt(doc.get_str("salt").ok()?)?;
+    let iterations = match doc.get("iterations") {
+        Some(value) => {
+            let raw = value.as_i64().or_else(|| value.as_i32().map(i64::from))?;
+            u32::try_from(raw).ok()?
+        }
+        None => crypto::DEFAULT_V4_ITERATIONS,
+    };
+    if !crypto::is_valid_v4_iterations(iterations) {
+        return None;
+    }
+    Some(VaultSalt { salt, iterations })
+}
+
+/// Pick the authoritative vault salt: the shared meta document wins; a local
+/// `.vault_salt` cache is used as fallback and published to meta; if neither
+/// exists, generate a fresh random salt. The bool is `true` when the chosen
+/// salt must be written to `{collection}_meta`.
+fn choose_vault_salt(
+    meta: Option<VaultSalt>,
+    local: Option<VaultSalt>,
+) -> Result<(VaultSalt, bool), String> {
+    match (meta, local) {
+        (Some(meta), _) => Ok((meta, false)),
+        (None, Some(local)) => Ok((local, true)),
+        (None, None) => {
+            let salt = crypto::generate_salt()
+                .map_err(|e| format!("generate E2E vault salt failed: {e}"))?;
+            Ok((
+                VaultSalt {
+                    salt,
+                    iterations: crypto::DEFAULT_V4_ITERATIONS,
+                },
+                true,
+            ))
+        }
+    }
+}
+
+impl SyncState {
+    fn legacy_key(&self) -> Result<[u8; 32], String> {
+        if let Some(key) = self.legacy_key.get() {
+            return Ok(*key);
+        }
+        let key = crypto::derive_key_v2(&self.passphrase)?;
+        let _ = self.legacy_key.set(key);
+        Ok(key)
+    }
+
+    fn vault_key(&self) -> Result<VaultKey, String> {
+        self.vault
+            .get()
+            .copied()
+            .ok_or_else(|| "E2E vault key not initialized".to_string())
+    }
+
+    fn encrypt_for(&self, plaintext: &[u8], aad: &[u8]) -> Result<String, String> {
+        let vault = self.vault_key()?;
+        crypto::encrypt_v4_with_key(plaintext, &vault.key, &vault.salt, vault.iterations, aad)
+    }
+
+    fn read_local_vault_salt(&self) -> Option<VaultSalt> {
+        let path = self.vault_salt_path.as_ref()?;
+        let text = std::fs::read_to_string(path).ok()?;
+        parse_local_vault_salt(&text)
+    }
+
+    /// Derive the v4 vault key once (cached in `OnceLock`) and cache the chosen
+    /// salt locally for offline/fallback resolution.
+    fn install_vault_key(&self, chosen: VaultSalt) -> Result<VaultKey, String> {
+        if let Some(existing) = self.vault.get() {
+            return Ok(*existing);
+        }
+        let key = crypto::derive_key_v4(&self.passphrase, &chosen.salt, chosen.iterations)
+            .map_err(|e| format!("derive E2E vault key failed: {e}"))?;
+        if let Some(path) = self.vault_salt_path.as_ref() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let content = format!(
+                "{}\n{}\n",
+                encode_vault_salt(&chosen.salt),
+                chosen.iterations
+            );
+            if let Err(e) = std::fs::write(path, content) {
+                twarn!(
+                    "mongodb",
+                    "failed to persist vault salt {}: {}",
+                    path.display(),
+                    e
+                );
+            }
+        }
+        let material = VaultKey {
+            salt: chosen.salt,
+            iterations: chosen.iterations,
+            key,
+        };
+        let _ = self.vault.set(material);
+        Ok(material)
+    }
 }
 
 pub struct MongoBackend {
@@ -126,9 +304,10 @@ pub struct MongoBackend {
     client: mongodb::Client,
     db_name: String,
     collection_name: String,
-    /// When `Some`, backups are encrypted (AES-256-GCM) per-device and the
-    /// cloud only stores ciphertext. When `None`, the legacy plaintext flat
-    /// storage is used.
+    /// When `Some`, per-key and per-app backups are encrypted (AES-256-GCM)
+    /// per-device and only their ciphertext is stored remotely; the daily peak
+    /// summary (`{collection}_summary`) stays plaintext by design. When
+    /// `None`, the legacy plaintext flat storage is used.
     sync: Option<SyncState>,
     /// Connection initialization (ping, secure index/migration) runs lazily on
     /// the first backend operation, never while constructing the runtime, so
@@ -337,16 +516,45 @@ fn summary_replace_update(peaks: (u64, u64)) -> Document {
     }
 }
 
-/// Decrypt a legacy v1/v2 blob with the passphrase and re-encrypt it as a v3
-/// envelope bound to `aad`. Extracted so the migration can be tested offline.
+/// Envelope version byte (first decoded byte), or `None` when not base64.
+fn blob_version(blob: &str) -> Option<u8> {
+    crypto::base64_decode_public(blob)
+        .ok()
+        .and_then(|b| b.first().copied())
+}
+
+/// Decrypt a legacy v1/v2/v3 blob with the legacy/derived keys and re-encrypt
+/// it as a v4 envelope sealed with the vault key and bound to `aad`. Extracted
+/// so the migration can be tested offline.
 fn migrate_legacy_blob(
     blob: &str,
     passphrase: &str,
-    key: &[u8; 32],
+    legacy_key: &[u8; 32],
+    vault: &VaultKey,
     aad: &[u8],
 ) -> Result<String, String> {
-    let plaintext = crypto::decrypt(blob, passphrase)?;
-    crypto::encrypt_v3_public(&plaintext, key, aad)
+    let plaintext = match blob_version(blob) {
+        Some(0x03) => match crypto::decrypt_v3_public(blob, legacy_key, aad) {
+            Ok(plaintext) => plaintext,
+            Err(e) => crypto::decrypt(blob, passphrase).map_err(|legacy| {
+                format!("v3 decrypt failed ({e}); legacy decrypt failed ({legacy})")
+            })?,
+        },
+        Some(0x02) => match crypto::decrypt_v2_public(blob, legacy_key) {
+            Ok(plaintext) => plaintext,
+            Err(e) => crypto::decrypt(blob, passphrase).map_err(|legacy| {
+                format!("v2 decrypt failed ({e}); legacy decrypt failed ({legacy})")
+            })?,
+        },
+        _ => crypto::decrypt(blob, passphrase)?,
+    };
+    crypto::encrypt_v4_with_key(
+        &plaintext,
+        &vault.key,
+        &vault.salt,
+        vault.iterations,
+        aad,
+    )
 }
 
 /// A migration may only record its completion marker when every collection
@@ -427,26 +635,42 @@ fn decode_app_entries(entries: &[mongodb::bson::Bson]) -> HashMap<String, (u64, 
     out
 }
 
-/// Decrypt a secure document blob: v3 envelopes verify the AAD context, while
-/// legacy v2 blobs (not yet migrated) carry no AAD and still decrypt. Once the
-/// v3 migration completed (`require_v3`), v2 blobs are refused loudly.
-fn decrypt_secure_blob(
-    blob: &str,
-    key: &[u8; 32],
-    aad: &[u8],
-    require_v3: bool,
-) -> Result<Vec<u8>, String> {
-    let version = crypto::base64_decode_public(blob)
-        .ok()
-        .and_then(|b| b.first().copied());
-    if version == Some(0x03) {
-        crypto::decrypt_v3_public(blob, key, aad)
-    } else if require_v3 {
-        let msg = "refusing legacy v2 secure blob after v3 migration".to_string();
-        twarn!("mongodb", "{}", msg);
-        Err(msg)
-    } else {
-        crypto::decrypt_v2_public(blob, key)
+/// Decrypt a secure document blob: v4 envelopes are sealed with the cached
+/// vault key and bind the AAD context, while legacy v3 (AAD-bound, fixed-salt)
+/// and v2 blobs still decrypt under the legacy key until the migration
+/// completed. Once the v3/v4 markers exist, legacy blobs are refused loudly.
+fn decrypt_secure_blob(blob: &str, sync: &SyncState, aad: &[u8]) -> Result<Vec<u8>, String> {
+    match blob_version(blob) {
+        Some(0x04) => {
+            let vault = sync.vault_key()?;
+            crypto::decrypt_v4_with_key(blob, &vault.key, aad)
+        }
+        Some(0x03) => {
+            if sync.v4_only.load(Ordering::Acquire) {
+                let msg = "refusing legacy v3 secure blob after v4 migration".to_string();
+                twarn!("mongodb", "{}", msg);
+                return Err(msg);
+            }
+            let legacy = sync.legacy_key()?;
+            crypto::decrypt_v3_public(blob, &legacy, aad)
+        }
+        Some(0x02) => {
+            if sync.v3_only.load(Ordering::Acquire) || sync.v4_only.load(Ordering::Acquire) {
+                let msg = "refusing legacy v2 secure blob after migration".to_string();
+                twarn!("mongodb", "{}", msg);
+                return Err(msg);
+            }
+            let legacy = sync.legacy_key()?;
+            crypto::decrypt_v2_public(blob, &legacy)
+        }
+        _ => {
+            if sync.v3_only.load(Ordering::Acquire) || sync.v4_only.load(Ordering::Acquire) {
+                let msg = "refusing legacy secure blob after migration".to_string();
+                twarn!("mongodb", "{}", msg);
+                return Err(msg);
+            }
+            Err("unsupported secure blob envelope".to_string())
+        }
     }
 }
 
@@ -493,29 +717,36 @@ impl MongoBackend {
         let uri = build_uri(cfg);
         tinfo!("mongodb", "URI: {}", redact_credentials(&uri));
 
-        // Resolve E2E sync settings (passphrase + stable device id). Startup
-        // validates configured E2E before opening any backend, so failures here
-        // are unexpected invariants; panicking is still safer than proceeding
-        // with an unencrypted sync state.
+        // Resolve E2E sync settings (passphrase + stable device id). A
+        // whitespace-only passphrase is a configuration error, never a silent
+        // downgrade to plaintext; runtime config loading rejects it earlier.
+        // The vault key itself is derived once in `init_db` after the shared
+        // vault salt is resolved. Failures here are unexpected invariants;
+        // panicking is still safer than proceeding unencrypted.
         let sync = match cfg.sync.as_ref() {
-            Some(s) if s.passphrase.as_ref().is_some_and(|p| !p.trim().is_empty()) => {
-                if !crypto::is_supported() {
-                    panic!("sync.passphrase configured but E2E encryption is unavailable");
+            Some(s) => match s.validate_passphrase() {
+                Ok(Some(passphrase)) => {
+                    if !crypto::is_supported() {
+                        panic!("sync.passphrase configured but E2E encryption is unavailable");
+                    }
+                    let device_id =
+                        crypto::load_or_create_device_id(s.device_id.as_deref(), data_dir)
+                            .unwrap_or_else(|e| panic!("E2E device identity unavailable: {e}"));
+                    tinfo!("mongodb", "E2E sync enabled (device_id={})", device_id);
+                    Some(SyncState {
+                        passphrase: passphrase.to_string(),
+                        device_id,
+                        vault: OnceLock::new(),
+                        legacy_key: OnceLock::new(),
+                        vault_salt_path: data_dir.map(|d| d.join(VAULT_SALT_FILE)),
+                        v3_only: AtomicBool::new(false),
+                        v4_only: AtomicBool::new(false),
+                    })
                 }
-                let passphrase = s.passphrase.as_deref().unwrap();
-                let device_id = crypto::load_or_create_device_id(s.device_id.as_deref(), data_dir)
-                    .unwrap_or_else(|e| panic!("E2E device identity unavailable: {e}"));
-                let key = crypto::derive_key_v2(passphrase)
-                    .unwrap_or_else(|e| panic!("E2E key derivation failed: {e}"));
-                tinfo!("mongodb", "E2E sync enabled (device_id={})", device_id);
-                Some(SyncState {
-                    passphrase: passphrase.to_string(),
-                    device_id,
-                    key,
-                    v3_only: AtomicBool::new(false),
-                })
-            }
-            _ => None,
+                Ok(None) => None,
+                Err(e) => panic!("invalid sync.passphrase: {e}"),
+            },
+            None => None,
         };
 
         let rt = Runtime::new().expect("Failed to create tokio runtime for MongoDB");
@@ -593,10 +824,13 @@ impl MongoBackend {
                 }
                 self.ensure_indexes(self.sync.is_some());
                 if self.sync.is_some() {
-                    // One-time: rewrite legacy v1 (per-record PBKDF2) and v2
-                    // blobs into the cached-key v3 envelope bound to each
-                    // record's context, and seed `revision` for docs that
-                    // predate it.
+                    // Resolve the shared vault salt and derive/cache the v4
+                    // key exactly once before any read/write can use it. A
+                    // failure here fails closed (no plaintext fallback).
+                    self.initialize_secure_vault()?;
+                    // One-time: rewrite legacy v1/v2/v3 blobs into the v4
+                    // vault-key envelope bound to each record's context, and
+                    // seed `revision` for docs that predate it.
                     self.migrate_secure_blobs();
                     tinfo!("mongodb", "E2E secure collection initialized.");
                 } else {
@@ -733,12 +967,62 @@ impl MongoBackend {
         })
     }
 
-    /// One-time migration: rewrite legacy v1 (random-salt, per-record PBKDF2)
-    /// and v2 blobs into v3 envelopes whose AAD binds each ciphertext to its
-    /// collection, record kind, device_id and date; seed `revision` for docs
-    /// that lack it. Runs once at init; idempotent. The completion marker is
-    /// only written when every collection was scanned with zero failures; once
-    /// read or written, legacy v2 blobs are refused at read time.
+    /// Resolve the shared vault salt (from `{collection}_meta`, falling back
+    /// to the local `.vault_salt` cache or a newly generated random salt),
+    /// derive the v4 key exactly once and cache it on `SyncState`. Fails
+    /// closed so a passphrase-protected backup can never continue without its
+    /// key.
+    fn initialize_secure_vault(&self) -> Result<(), String> {
+        let Some(sync) = self.sync.as_ref() else {
+            return Ok(());
+        };
+        if sync.vault.get().is_some() {
+            return Ok(());
+        }
+        let meta = self
+            .client
+            .database(&self.db_name)
+            .collection::<Document>(&format!("{}_meta", self.collection_name));
+        let meta_doc = self.rt.block_on(async {
+            meta.find_one(doc! { "_id": VAULT_SALT_META_ID })
+                .await
+                .map_err(|e| format!("read vault salt metadata: {e}"))
+        })?;
+        let meta_salt = match meta_doc {
+            Some(doc) => Some(parse_meta_vault_salt(&doc).ok_or_else(|| {
+                format!(
+                    "invalid vault_salt document in {}_meta",
+                    self.collection_name
+                )
+            })?),
+            None => None,
+        };
+        let (chosen, publish) = choose_vault_salt(meta_salt, sync.read_local_vault_salt())?;
+        if publish {
+            self.rt.block_on(async {
+                meta.insert_one(doc! {
+                    "_id": VAULT_SALT_META_ID,
+                    "salt": encode_vault_salt(&chosen.salt),
+                    "iterations": i64::from(chosen.iterations),
+                    "created_at": now_secs(),
+                })
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("write vault salt metadata: {e}"))
+            })?;
+        }
+        sync.install_vault_key(chosen)?;
+        Ok(())
+    }
+
+    /// One-time migration: rewrite legacy v1 (random-salt, per-record PBKDF2),
+    /// v2 (fixed-salt cached key) and v3 (fixed-salt + AAD) blobs into v4
+    /// envelopes sealed with the per-vault key, whose header carries the random
+    /// vault salt/iterations and whose GCM tag also authenticates each record's
+    /// collection, kind, device_id and date; seed `revision` for docs that
+    /// lack it. Runs once at init; idempotent. The completion marker is only
+    /// written when every collection was scanned with zero failures; once read
+    /// or written, legacy blobs are refused at read time.
     fn migrate_secure_blobs(&self) {
         let Some(sync) = self.sync.as_ref() else {
             return;
@@ -747,15 +1031,24 @@ impl MongoBackend {
             .client
             .database(&self.db_name)
             .collection::<mongodb::bson::Document>(&format!("{}_meta", self.collection_name));
-        let marker = "secure_v3_migrated";
-        let already_done: bool = self.rt.block_on(async {
-            meta.find_one(doc! { "_id": marker })
+        let (v3_done, v4_done) = self.rt.block_on(async {
+            let v3 = meta
+                .find_one(doc! { "_id": SECURE_V3_MARKER })
                 .await
                 .map(|o| o.is_some())
-                .unwrap_or(false)
+                .unwrap_or(false);
+            let v4 = meta
+                .find_one(doc! { "_id": SECURE_V4_MARKER })
+                .await
+                .map(|o| o.is_some())
+                .unwrap_or(false);
+            (v3, v4)
         });
-        if already_done {
+        if v3_done || v4_done {
             sync.v3_only.store(true, Ordering::Release);
+        }
+        if v4_done {
+            sync.v4_only.store(true, Ordering::Release);
             return;
         }
         let collections = [
@@ -803,68 +1096,91 @@ impl MongoBackend {
                         Err(_) => continue,
                     };
                     let revision = doc.get_i64("revision").unwrap_or(0);
-                    let version = crypto::base64_decode_public(&blob)
-                        .ok()
-                        .and_then(|b| b.first().copied());
-                    if version == Some(0x03) {
-                        if revision == 0 {
-                            let Some(id) = doc.get("_id").cloned() else {
-                                twarn!(
-                                    "mongodb",
-                                    "secure migration skipped v3 {} doc without _id",
-                                    kind
-                                );
-                                completed = false;
-                                failures += 1;
-                                continue;
-                            };
-                            match col
-                                .update_one(
-                                    doc! { "_id": id },
-                                    doc! { "$set": { "revision": 1i64 } },
-                                )
-                                .await
-                            {
-                                Ok(_) => migrated += 1,
-                                Err(e) => {
+                    let device_id = doc.get_str("device_id").unwrap_or("").to_string();
+                    let date = doc.get_str("date").unwrap_or("").to_string();
+                    let aad = secure_blob_aad(&self.collection_name, kind, &device_id, &date);
+                    let version = blob_version(&blob);
+                    let Some(vault) = sync.vault.get().copied() else {
+                        twarn!(
+                            "mongodb",
+                            "secure migration skipped {} {}/{}: vault key not initialized",
+                            kind,
+                            device_id,
+                            date
+                        );
+                        completed = false;
+                        failures += 1;
+                        continue;
+                    };
+                    if version == Some(0x04) {
+                        // Already a v4 envelope: verify it opens with the vault
+                        // key before trusting the version byte (a legacy v1
+                        // random salt can start with 0x04 too).
+                        if crypto::decrypt_v4_with_key(&blob, &vault.key, &aad).is_ok() {
+                            if revision == 0 {
+                                let Some(id) = doc.get("_id").cloned() else {
                                     twarn!(
                                         "mongodb",
-                                        "secure migration revision update failed: {}",
-                                        e
+                                        "secure migration skipped v4 {} doc without _id",
+                                        kind
                                     );
                                     completed = false;
                                     failures += 1;
+                                    continue;
+                                };
+                                match col
+                                    .update_one(
+                                        doc! { "_id": id },
+                                        doc! { "$set": { "revision": 1i64 } },
+                                    )
+                                    .await
+                                {
+                                    Ok(_) => migrated += 1,
+                                    Err(e) => {
+                                        twarn!(
+                                            "mongodb",
+                                            "secure migration revision update failed: {}",
+                                            e
+                                        );
+                                        completed = false;
+                                        failures += 1;
+                                    }
                                 }
                             }
+                            continue;
                         }
-                        continue;
                     }
-                    let device_id = doc.get_str("device_id").unwrap_or("").to_string();
-                    let date = doc.get_str("date").unwrap_or("").to_string();
-                    // Decrypt with the legacy/v2 auto path, then re-encrypt v3.
-                    let aad = secure_blob_aad(
-                        &self.collection_name,
-                        kind,
-                        &device_id,
-                        &date,
-                    );
-                    let new_blob =
-                        match migrate_legacy_blob(&blob, &sync.passphrase, &sync.key, &aad) {
-                            Ok(b) => b,
-                            Err(e) => {
-                                twarn!(
-                                    "mongodb",
-                                    "skip migrate {} {}/{}: {}",
-                                    collection_name,
-                                    device_id,
-                                    date,
-                                    e
-                                );
-                                completed = false;
-                                failures += 1;
-                                continue;
-                            }
-                        };
+                    let legacy_key = match sync.legacy_key() {
+                        Ok(key) => key,
+                        Err(e) => {
+                            twarn!("mongodb", "derive legacy E2E key failed: {}", e);
+                            completed = false;
+                            failures += 1;
+                            continue;
+                        }
+                    };
+                    let new_blob = match migrate_legacy_blob(
+                        &blob,
+                        &sync.passphrase,
+                        &legacy_key,
+                        &vault,
+                        &aad,
+                    ) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            twarn!(
+                                "mongodb",
+                                "skip migrate {} {}/{}: {}",
+                                collection_name,
+                                device_id,
+                                date,
+                                e
+                            );
+                            completed = false;
+                            failures += 1;
+                            continue;
+                        }
+                    };
                     let Some(id) = doc.get("_id").cloned() else {
                         twarn!(
                             "mongodb",
@@ -896,7 +1212,7 @@ impl MongoBackend {
                 if migrated > 0 {
                     tinfo!(
                         "mongodb",
-                        "Migrated {} legacy secure {} records to v3 (AAD-bound).",
+                        "Migrated {} secure {} records to v4 (vault key).",
                         migrated,
                         kind
                     );
@@ -904,24 +1220,38 @@ impl MongoBackend {
             }
             if should_write_migration_marker(completed, failures) {
                 // Record completion so steady-state boots skip the scan and
-                // legacy v2 blobs are refused instead of silently accepted.
+                // legacy blobs are refused instead of silently accepted.
                 match meta
-                    .insert_one(doc! { "_id": marker, "migrated_at": now_secs() })
+                    .insert_one(doc! { "_id": SECURE_V4_MARKER, "migrated_at": now_secs() })
                     .await
                 {
-                    Ok(_) => sync.v3_only.store(true, Ordering::Release),
+                    Ok(_) => {
+                        sync.v3_only.store(true, Ordering::Release);
+                        sync.v4_only.store(true, Ordering::Release);
+                    }
                     Err(e) => {
-                        twarn!(
-                            "mongodb",
-                            "secure migration completion marker failed: {}",
-                            e
-                        );
+                        // A concurrent device may have written the marker.
+                        let exists = meta
+                            .find_one(doc! { "_id": SECURE_V4_MARKER })
+                            .await
+                            .map(|o| o.is_some())
+                            .unwrap_or(false);
+                        if exists {
+                            sync.v3_only.store(true, Ordering::Release);
+                            sync.v4_only.store(true, Ordering::Release);
+                        } else {
+                            twarn!(
+                                "mongodb",
+                                "secure v4 migration completion marker failed: {}",
+                                e
+                            );
+                        }
                     }
                 }
             } else {
                 twarn!(
                     "mongodb",
-                    "secure v3 migration incomplete ({} failures); completion marker not written",
+                    "secure v4 migration incomplete ({} failures); completion marker not written",
                     failures
                 );
             }
@@ -1919,7 +2249,7 @@ impl<'a> SecureOps<'a> {
     ) -> Result<String, String> {
         let json = serde_json::to_string(data).map_err(|e| format!("serialize day: {e}"))?;
         let aad = secure_blob_aad(self.collection_name, "stats", device_id, date);
-        crypto::encrypt_v3_public(json.as_bytes(), &self.sync.key, &aad)
+        self.sync.encrypt_for(json.as_bytes(), &aad)
     }
 
     fn decrypt_blob_for(
@@ -1929,8 +2259,7 @@ impl<'a> SecureOps<'a> {
         date: &str,
     ) -> Result<HashMap<String, u64>, String> {
         let aad = secure_blob_aad(self.collection_name, "stats", device_id, date);
-        let require_v3 = self.sync.v3_only.load(Ordering::Acquire);
-        let bytes = decrypt_secure_blob(blob, &self.sync.key, &aad, require_v3)?;
+        let bytes = decrypt_secure_blob(blob, self.sync, &aad)?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted day: {e}"))
     }
 
@@ -1942,7 +2271,7 @@ impl<'a> SecureOps<'a> {
     ) -> Result<String, String> {
         let json = serde_json::to_string(data).map_err(|e| format!("serialize app day: {e}"))?;
         let aad = secure_blob_aad(self.collection_name, "apps", device_id, date);
-        crypto::encrypt_v3_public(json.as_bytes(), &self.sync.key, &aad)
+        self.sync.encrypt_for(json.as_bytes(), &aad)
     }
 
     fn decrypt_app_blob_for(
@@ -1952,8 +2281,7 @@ impl<'a> SecureOps<'a> {
         date: &str,
     ) -> Result<HashMap<String, (u64, u64)>, String> {
         let aad = secure_blob_aad(self.collection_name, "apps", device_id, date);
-        let require_v3 = self.sync.v3_only.load(Ordering::Acquire);
-        let bytes = decrypt_secure_blob(blob, &self.sync.key, &aad, require_v3)?;
+        let bytes = decrypt_secure_blob(blob, self.sync, &aad)?;
         serde_json::from_slice(&bytes).map_err(|e| format!("parse decrypted app day: {e}"))
     }
 
@@ -2878,12 +3206,75 @@ mod secure_offline_tests {
     //! None of these tests connect to a MongoDB server.
     use super::*;
 
+    /// PBKDF2 derivations are counted process-wide; serialize every secure
+    /// test that derives a key so the counter assertions are deterministic.
+    static DERIVE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn derive_lock() -> std::sync::MutexGuard<'static, ()> {
+        DERIVE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    const TEST_V4_ITERATIONS: u32 = 100_000;
+
     fn test_key() -> Option<[u8; 32]> {
         if !crypto::is_supported() {
             eprintln!("E2E crypto unavailable; skipping secure offline test");
             return None;
         }
         Some(crypto::derive_key_v2("test-passphrase").unwrap())
+    }
+
+    fn test_sync_state() -> Option<SyncState> {
+        let legacy_key = test_key()?;
+        let passphrase = "test-passphrase";
+        let salt = [0x5au8; 16];
+        let key = crypto::derive_key_v4(passphrase, &salt, TEST_V4_ITERATIONS).unwrap();
+        let sync = SyncState {
+            passphrase: passphrase.to_string(),
+            device_id: "dev-a".to_string(),
+            vault: OnceLock::new(),
+            legacy_key: OnceLock::new(),
+            vault_salt_path: None,
+            v3_only: AtomicBool::new(false),
+            v4_only: AtomicBool::new(false),
+        };
+        sync.legacy_key.set(legacy_key).unwrap();
+        sync.vault
+            .set(VaultKey {
+                salt,
+                iterations: TEST_V4_ITERATIONS,
+                key,
+            })
+            .unwrap();
+        Some(sync)
+    }
+
+    fn secure_cfg(passphrase: Option<&str>) -> MongoConfig {
+        MongoConfig {
+            database: "input_offline_secure_test".into(),
+            hosts: Some(vec!["127.0.0.1:1".into()]),
+            server_selection_timeout_ms: 50,
+            sync: passphrase.map(|p| flowdesk_common::config::MongoSyncConfig {
+                passphrase: Some(p.to_string()),
+                device_id: Some("dev-a".into()),
+            }),
+            ..MongoConfig::default()
+        }
+    }
+
+    fn test_temp_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "flowdesk-mongo-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
     #[test]
@@ -2895,57 +3286,240 @@ mod secure_offline_tests {
     }
 
     #[test]
-    fn decrypt_secure_blob_dispatches_v2_v3_and_rejects_wrong_aad() {
-        let Some(key) = test_key() else {
+    fn decrypt_secure_blob_dispatches_v2_v3_v4_and_rejects_wrong_aad() {
+        let _guard = derive_lock();
+        let Some(sync) = test_sync_state() else {
             return;
         };
+        let vault = *sync.vault.get().unwrap();
+        let legacy = *sync.legacy_key.get().unwrap();
         let plaintext = b"{\"a\":1}".to_vec();
         let aad = secure_blob_aad("col", "stats", "dev-a", "2026-01-01");
 
-        // Legacy v2 (no AAD) is accepted only before the migration completed.
-        let v2 = crypto::encrypt_v2_public(&plaintext, &key).unwrap();
-        assert_eq!(
-            decrypt_secure_blob(&v2, &key, &aad, false).unwrap(),
-            plaintext
-        );
-        assert!(decrypt_secure_blob(&v2, &key, &aad, true).is_err());
+        // Legacy v2 (no AAD) is accepted only before any migration completed.
+        let v2 = crypto::encrypt_v2_public(&plaintext, &legacy).unwrap();
+        assert_eq!(decrypt_secure_blob(&v2, &sync, &aad).unwrap(), plaintext);
+        sync.v3_only.store(true, Ordering::Release);
+        assert!(decrypt_secure_blob(&v2, &sync, &aad).is_err());
+        sync.v3_only.store(false, Ordering::Release);
 
-        // v3 is bound to the exact collection/kind/device/date context.
-        let v3 = crypto::encrypt_v3_public(&plaintext, &key, &aad).unwrap();
-        assert_eq!(
-            decrypt_secure_blob(&v3, &key, &aad, true).unwrap(),
-            plaintext
-        );
-        assert_eq!(
-            decrypt_secure_blob(&v3, &key, &aad, false).unwrap(),
-            plaintext
-        );
+        // v3 (legacy fixed-salt, AAD-bound) is accepted until v4 migration and
+        // bound to the exact collection/kind/device/date context.
+        let v3 = crypto::encrypt_v3_public(&plaintext, &legacy, &aad).unwrap();
+        assert_eq!(decrypt_secure_blob(&v3, &sync, &aad).unwrap(), plaintext);
         let wrong_device = secure_blob_aad("col", "stats", "dev-b", "2026-01-01");
-        assert!(decrypt_secure_blob(&v3, &key, &wrong_device, true).is_err());
+        assert!(decrypt_secure_blob(&v3, &sync, &wrong_device).is_err());
         let wrong_date = secure_blob_aad("col", "stats", "dev-a", "2026-01-02");
-        assert!(decrypt_secure_blob(&v3, &key, &wrong_date, true).is_err());
+        assert!(decrypt_secure_blob(&v3, &sync, &wrong_date).is_err());
         let wrong_kind = secure_blob_aad("col", "apps", "dev-a", "2026-01-01");
-        assert!(decrypt_secure_blob(&v3, &key, &wrong_kind, true).is_err());
+        assert!(decrypt_secure_blob(&v3, &sync, &wrong_kind).is_err());
+
+        // v4 (vault key, random salt/iterations in header) is AAD-bound too.
+        let v4 = crypto::encrypt_v4_with_key(
+            &plaintext,
+            &vault.key,
+            &vault.salt,
+            vault.iterations,
+            &aad,
+        )
+        .unwrap();
+        assert_eq!(decrypt_secure_blob(&v4, &sync, &aad).unwrap(), plaintext);
+        assert!(decrypt_secure_blob(&v4, &sync, &wrong_device).is_err());
+
+        // After the v4 migration marker, legacy v2/v3 blobs are refused.
+        sync.v4_only.store(true, Ordering::Release);
+        assert!(decrypt_secure_blob(&v3, &sync, &aad).is_err());
+        assert!(decrypt_secure_blob(&v2, &sync, &aad).is_err());
+        assert_eq!(decrypt_secure_blob(&v4, &sync, &aad).unwrap(), plaintext);
     }
 
     #[test]
-    fn migrate_legacy_blob_output_is_v3_with_aad() {
-        let Some(key) = test_key() else {
+    fn migrate_legacy_blob_output_is_v4_with_aad() {
+        let _guard = derive_lock();
+        let Some(sync) = test_sync_state() else {
             return;
         };
+        let vault = *sync.vault.get().unwrap();
+        let legacy = *sync.legacy_key.get().unwrap();
         let plaintext = b"{\"x\":42}".to_vec();
         let aad = secure_blob_aad("col", "stats", "dev-a", "2026-01-01");
-        let v2 = crypto::encrypt_v2_public(&plaintext, &key).unwrap();
-        let migrated = migrate_legacy_blob(&v2, "test-passphrase", &key, &aad).unwrap();
+        let v2 = crypto::encrypt_v2_public(&plaintext, &legacy).unwrap();
+        let migrated =
+            migrate_legacy_blob(&v2, "test-passphrase", &legacy, &vault, &aad).unwrap();
         let raw = crypto::base64_decode_public(&migrated).unwrap();
-        assert_eq!(raw.first().copied(), Some(0x03));
+        assert_eq!(raw.first().copied(), Some(0x04));
         assert_eq!(
-            crypto::decrypt_v3_public(&migrated, &key, &aad).unwrap(),
+            crypto::decrypt_v4_with_key(&migrated, &vault.key, &aad).unwrap(),
             plaintext
         );
         let other_aad = secure_blob_aad("col", "apps", "dev-a", "2026-01-01");
-        assert!(crypto::decrypt_v3_public(&migrated, &key, &other_aad).is_err());
-        assert!(migrate_legacy_blob("not-a-blob", "test-passphrase", &key, &aad).is_err());
+        assert!(crypto::decrypt_v4_with_key(&migrated, &vault.key, &other_aad).is_err());
+
+        // v3 (legacy fixed-salt + AAD) blobs are re-encrypted to v4 as well.
+        let v3 = crypto::encrypt_v3_public(&plaintext, &legacy, &aad).unwrap();
+        let migrated_v3 =
+            migrate_legacy_blob(&v3, "test-passphrase", &legacy, &vault, &aad).unwrap();
+        assert_eq!(
+            crypto::base64_decode_public(&migrated_v3)
+                .unwrap()
+                .first()
+                .copied(),
+            Some(0x04)
+        );
+        assert_eq!(
+            crypto::decrypt_v4_with_key(&migrated_v3, &vault.key, &aad).unwrap(),
+            plaintext
+        );
+        assert!(
+            migrate_legacy_blob("not-a-blob", "test-passphrase", &legacy, &vault, &aad).is_err()
+        );
+    }
+
+    #[test]
+    fn vault_salt_encoding_precedence_and_local_fallback() {
+        let salt = [
+            0xab, 0x01, 0x23, 0x45, 0x67, 0x89, 0xcd, 0xef, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba,
+            0xdc, 0xfe,
+        ];
+        let encoded = encode_vault_salt(&salt);
+        assert_eq!(decode_vault_salt(&encoded), Some(salt));
+        assert_eq!(decode_vault_salt(&encoded.to_uppercase()), Some(salt));
+        assert_eq!(decode_vault_salt("abcd"), None);
+
+        let local_salt = VaultSalt {
+            salt,
+            iterations: 123_456,
+        };
+        let local_text = format!("{}\n{}\n", encode_vault_salt(&salt), 123_456);
+        assert_eq!(parse_local_vault_salt(&local_text), Some(local_salt));
+        assert_eq!(
+            parse_local_vault_salt(&encode_vault_salt(&salt)),
+            Some(VaultSalt {
+                salt,
+                iterations: crypto::DEFAULT_V4_ITERATIONS
+            })
+        );
+
+        let meta = VaultSalt {
+            salt: [0x11; 16],
+            iterations: crypto::DEFAULT_V4_ITERATIONS,
+        };
+        // The shared meta document wins over the local cache.
+        assert_eq!(
+            choose_vault_salt(Some(meta), Some(local_salt)).unwrap(),
+            (meta, false)
+        );
+        // A local fallback is used and published to meta when meta is absent.
+        assert_eq!(
+            choose_vault_salt(None, Some(local_salt)).unwrap(),
+            (local_salt, true)
+        );
+        if crypto::is_supported() {
+            let (generated, publish) = choose_vault_salt(None, None).unwrap();
+            assert!(publish);
+            assert_eq!(generated.iterations, crypto::DEFAULT_V4_ITERATIONS);
+            let (again, _) = choose_vault_salt(None, None).unwrap();
+            assert_ne!(generated.salt, again.salt, "fresh salts must be random");
+        }
+
+        let meta_doc = doc! {
+            "_id": VAULT_SALT_META_ID,
+            "salt": encode_vault_salt(&salt),
+            "iterations": 600_000i64,
+        };
+        assert_eq!(
+            parse_meta_vault_salt(&meta_doc),
+            Some(VaultSalt {
+                salt,
+                iterations: 600_000
+            })
+        );
+        let bad_doc = doc! { "_id": VAULT_SALT_META_ID, "salt": "zz" };
+        assert_eq!(parse_meta_vault_salt(&bad_doc), None);
+    }
+
+    #[test]
+    fn offline_secure_init_derives_user_key_once() {
+        let _guard = derive_lock();
+        if !crypto::is_supported() {
+            return;
+        }
+        let dir = test_temp_dir("offline-init");
+        let cfg = secure_cfg(Some("test-passphrase"));
+        let before = crypto::key_derivation_count();
+        let backend = MongoBackend::new(&cfg, Some(&dir));
+        assert_eq!(
+            crypto::key_derivation_count(),
+            before,
+            "constructing MongoBackend must not derive the user key yet"
+        );
+        let sync = backend.sync.as_ref().expect("secure sync state");
+        assert!(sync.vault.get().is_none());
+
+        let (chosen, publish) = choose_vault_salt(None, sync.read_local_vault_salt()).unwrap();
+        assert!(publish);
+        let vault = sync.install_vault_key(chosen).unwrap();
+        assert_eq!(
+            crypto::key_derivation_count() - before,
+            1,
+            "secure initialization must derive the user key exactly once"
+        );
+        assert_eq!(vault.salt, chosen.salt);
+        assert_eq!(vault.iterations, chosen.iterations);
+        assert_eq!(
+            vault.key,
+            crypto::derive_key_v4("test-passphrase", &chosen.salt, chosen.iterations).unwrap()
+        );
+        let after_verify = crypto::key_derivation_count() - before;
+        // Cached: a repeated install never re-derives.
+        let again = sync.install_vault_key(chosen).unwrap();
+        assert_eq!(again.key, vault.key);
+        assert_eq!(crypto::key_derivation_count() - before, after_verify);
+        // The local fallback round-trips the chosen salt for the next startup.
+        assert_eq!(
+            parse_local_vault_salt(&std::fs::read_to_string(dir.join(VAULT_SALT_FILE)).unwrap()),
+            Some(chosen)
+        );
+        let (restarted, publish) = choose_vault_salt(None, sync.read_local_vault_salt()).unwrap();
+        assert_eq!(restarted, chosen);
+        assert!(publish);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[should_panic(expected = "sync.passphrase")]
+    fn backend_new_rejects_whitespace_only_passphrase() {
+        let cfg = MongoConfig {
+            database: "input_offline_secure_test".into(),
+            sync: Some(flowdesk_common::config::MongoSyncConfig {
+                passphrase: Some("   ".into()),
+                device_id: None,
+            }),
+            ..MongoConfig::default()
+        };
+        let _ = MongoBackend::new(&cfg, None);
+    }
+
+    #[test]
+    fn backend_new_treats_empty_passphrase_as_explicit_plaintext() {
+        let empty = secure_cfg(Some(""));
+        let backend = MongoBackend::new(&empty, None);
+        assert!(backend.sync.is_none());
+
+        let whitespace = sync_cfg_for_passphrase("   ");
+        let err = whitespace.validate_passphrase().unwrap_err();
+        assert!(err.contains("空白"), "{err}");
+        let normal = sync_cfg_for_passphrase("secret");
+        assert_eq!(normal.validate_passphrase().unwrap(), Some("secret"));
+    }
+
+    fn sync_cfg_for_passphrase(
+        passphrase: &str,
+    ) -> flowdesk_common::config::MongoSyncConfig {
+        flowdesk_common::config::MongoSyncConfig {
+            passphrase: Some(passphrase.to_string()),
+            device_id: None,
+        }
     }
 
     #[test]
@@ -3381,9 +3955,13 @@ mod integration_tests {
             );
             return;
         }
+        // The first device publishes the shared vault salt to `_meta`; the
+        // second device adopts it during its own initialization.
+        backend_a.ensure_ready().unwrap();
         // A second device writes to the SAME collection: secure mode stores
         // one document per (device, date).
         let backend_b = MongoBackend::new(&cfg(&db_name, Some("dev-b"), Some("test-passphrase")), None);
+        backend_b.ensure_ready().unwrap();
 
         backend_a
             .upsert_day_stats("2026-12-03", &HashMap::from([("a".to_string(), 7)]))
@@ -3456,6 +4034,7 @@ mod integration_tests {
         assert_eq!(reread.get("c"), Some(&2));
         let backend_b_restarted =
             MongoBackend::new(&cfg(&db_name, Some("dev-b"), Some("test-passphrase")), None);
+        backend_b_restarted.ensure_ready().unwrap();
         assert_eq!(
             DatabaseBackend::get_local_stats_for_day(&backend_b_restarted, "2026-12-03")
                 .unwrap()
@@ -3493,6 +4072,7 @@ mod integration_tests {
         // aggregate stays 12 / 2 (not 7+5+12 = 24), and retrying is idempotent.
         let mut backend_c =
             MongoBackend::new(&cfg(&db_name, Some("dev-c"), Some("test-passphrase")), None);
+        backend_c.ensure_ready().unwrap();
         backend_c
             .import_from_json(&nested, ImportMode::Overwrite)
             .unwrap();
@@ -3521,6 +4101,7 @@ mod integration_tests {
         let fresh_db = format!("{db_name}_fresh");
         let mut fresh =
             MongoBackend::new(&cfg(&fresh_db, Some("dev-fresh"), Some("test-passphrase")), None);
+        fresh.ensure_ready().unwrap();
         fresh
             .import_from_json(&nested, ImportMode::Overwrite)
             .unwrap();
@@ -3531,6 +4112,7 @@ mod integration_tests {
         let flat_db = format!("{db_name}_flat");
         let mut flat_backend =
             MongoBackend::new(&cfg(&flat_db, Some("dev-flat"), Some("test-passphrase")), None);
+        flat_backend.ensure_ready().unwrap();
         flat_backend
             .import_from_json(&flat, ImportMode::Overwrite)
             .unwrap();

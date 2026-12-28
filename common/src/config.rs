@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct SqliteConfig {
     pub path: String,
     #[serde(default = "default_sqlite_table")]
@@ -91,6 +92,7 @@ impl Default for FallbackConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct MongoConfig {
     #[serde(default = "default_mongo_protocol")]
     pub protocol: String,
@@ -118,8 +120,10 @@ pub struct MongoConfig {
     #[serde(default)]
     pub fallback: Option<FallbackConfig>,
     /// End-to-end encryption + multi-device sync settings for the remote
-    /// backup. When `sync.passphrase` is set, data pushed to MongoDB is
-    /// encrypted (AES-256-GCM) so the server only ever stores ciphertext.
+    /// backup. When `sync.passphrase` is set, per-key and per-app data pushed
+    /// to MongoDB is encrypted (AES-256-GCM) so those collections only store
+    /// ciphertext. The daily peak summary (`{collection}_summary`:
+    /// `peak_kps`/`peak_cps`) is still stored in plaintext.
     #[serde(default)]
     pub sync: Option<MongoSyncConfig>,
 }
@@ -127,8 +131,10 @@ pub struct MongoConfig {
 /// Per-device end-to-end encryption settings for the MongoDB backup.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MongoSyncConfig {
-    /// Passphrase used to derive the encryption key (PBKDF2). Leave empty to
-    /// disable E2E encryption and store plaintext on the server.
+    /// Passphrase used to derive the encryption key (PBKDF2). `null` or an
+    /// empty string explicitly disables E2E encryption and stores plaintext on
+    /// the server; a whitespace-only string is rejected as a configuration
+    /// error instead of silently falling back to plaintext.
     #[serde(default)]
     pub passphrase: Option<String>,
     /// Stable per-device identifier used to isolate each machine's data inside
@@ -136,6 +142,24 @@ pub struct MongoSyncConfig {
     /// omitted, so the same physical machine keeps the same id across runs.
     #[serde(default)]
     pub device_id: Option<String>,
+}
+
+impl MongoSyncConfig {
+    /// Validate `passphrase` and return the effective passphrase.
+    ///
+    /// `None` and `""` keep the explicit plaintext semantics; a non-empty
+    /// string containing only whitespace is an error rather than a silent
+    /// downgrade to plaintext; any other string enables E2E encryption.
+    pub fn validate_passphrase(&self) -> Result<Option<&str>, String> {
+        match self.passphrase.as_deref() {
+            None => Ok(None),
+            Some("") => Ok(None),
+            Some(passphrase) if passphrase.trim().is_empty() => Err(
+                "sync.passphrase 不能只包含空白字符；留空(空字符串或 null)才表示明文存储".into(),
+            ),
+            Some(passphrase) => Ok(Some(passphrase)),
+        }
+    }
 }
 
 fn default_mongo_collection() -> String {
@@ -184,6 +208,7 @@ impl Default for MongoConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DatabaseConfig {
     pub backend: String,
     pub sqlite: SqliteConfig,
@@ -197,5 +222,41 @@ impl Default for DatabaseConfig {
             sqlite: SqliteConfig::default(),
             mongodb: MongoConfig::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sync_cfg(passphrase: Option<&str>) -> MongoSyncConfig {
+        MongoSyncConfig {
+            passphrase: passphrase.map(str::to_string),
+            device_id: None,
+        }
+    }
+
+    #[test]
+    fn whitespace_only_passphrase_is_rejected_but_empty_stays_plaintext() {
+        let err = sync_cfg(Some("   ")).validate_passphrase().unwrap_err();
+        assert!(err.contains("空白"), "{err}");
+        let err = sync_cfg(Some("\t\n ")).validate_passphrase().unwrap_err();
+        assert!(err.contains("空白"), "{err}");
+
+        assert_eq!(sync_cfg(None).validate_passphrase().unwrap(), None);
+        assert_eq!(sync_cfg(Some("")).validate_passphrase().unwrap(), None);
+        // Surrounding whitespace around real characters is kept verbatim.
+        assert_eq!(
+            sync_cfg(Some("secret"))
+                .validate_passphrase()
+                .unwrap(),
+            Some("secret")
+        );
+        assert_eq!(
+            sync_cfg(Some(" secret "))
+                .validate_passphrase()
+                .unwrap(),
+            Some(" secret ")
+        );
     }
 }

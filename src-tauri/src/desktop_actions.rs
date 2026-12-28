@@ -42,7 +42,10 @@ impl DesktopActions {
             while let Ok((action, reply)) = rx.recv() {
                 let result = execute(&app, action);
                 if let Err(error) = &result {
-                    eprintln!("Desktop action {action:?} failed: {error}");
+                    flowdesk::log::log_error(
+                        "desktop",
+                        &format!("Desktop action {action:?} failed: {error}"),
+                    );
                     let has_windows = !app.webview_windows().is_empty();
                     // Verification runs must never block on a modal dialog;
                     // keep the failure on stderr so the smoke harness can read
@@ -83,7 +86,7 @@ impl DesktopActions {
 pub(crate) fn dispatch(app: &tauri::AppHandle, action: DesktopAction) {
     if let Some(queue) = app.try_state::<DesktopActions>() {
         if let Err(error) = queue.0.send((action, None)) {
-            eprintln!("Cannot queue desktop action: {error}");
+            flowdesk::log::log_error("desktop", &format!("Cannot queue desktop action: {error}"));
         }
     }
 }

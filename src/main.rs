@@ -18,7 +18,12 @@ async fn main() {
             windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS,
         );
     }
-    let rt = Runtime::start(std::env::current_dir().expect("working directory unavailable"))
+    let data_dir = std::env::current_dir().expect("working directory unavailable");
+    flowdesk::log::install_panic_logger(
+        &data_dir.join("db").join("crash.log"),
+        flowdesk::log::CRASH_LOG_MAX_BYTES,
+    );
+    let rt = Runtime::start(data_dir)
         .await
         .expect("collector startup failed");
     let state = AppState {
@@ -30,6 +35,13 @@ async fn main() {
         export_sessions: Arc::new(RwLock::new(HashMap::new())),
     };
     let addr = format!("{}:{}", rt.config.host, rt.config.port);
+    if !api::is_loopback_host(&rt.config.host) {
+        flowdesk::twarn!(
+            "api",
+            "API 服务监听非回环地址 {}，键鼠统计与导入导出接口将暴露给网络内其他主机；请配置 api_token 或仅绑定 127.0.0.1",
+            rt.config.host
+        );
+    }
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
         .expect("API port unavailable");

@@ -9,7 +9,8 @@ use desktop_actions::{dispatch, DesktopAction, DesktopActions};
 use flowdesk::meeting::{MeetingInput, MeetingItem, MeetingStore};
 use flowdesk::runtime::{Runtime, RuntimeMode};
 use flowdesk::todo::{
-    TodoDoneResult, TodoImportPreview, TodoInput, TodoItem, TodoPatch, TodoStore, TodoSummary,
+    StoreHealth, TodoDoneResult, TodoImportPreview, TodoInput, TodoItem, TodoPatch, TodoStore,
+    TodoSummary,
 };
 use flowdesk::todo_reminder;
 use serde_json::Value;
@@ -63,34 +64,17 @@ fn webview_data_dir() -> std::path::PathBuf {
     resolve_webview_data_dir(&exe_dir, configured)
 }
 
-/// Release builds hide the console, so a panic would otherwise be invisible.
-/// Mirror the panic message next to the app's other data for diagnosis.
-/// Isolated verification roots keep crash.log inside their temp directory.
-fn install_panic_logger(isolated_root: Option<&std::path::Path>) {
-    let db_dir = match isolated_root {
-        Some(root) => root.join("db"),
+/// Crash records live beside the portable databases. Isolated verification
+/// roots keep crash.log inside their temp directory.
+fn crash_log_path(isolated_root: Option<&std::path::Path>) -> std::path::PathBuf {
+    let root = match isolated_root {
+        Some(root) => root.to_path_buf(),
         None => std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|p| p.to_path_buf()))
-            .unwrap_or_else(std::env::temp_dir)
-            .join("db"),
+            .unwrap_or_else(std::env::temp_dir),
     };
-    let path = db_dir.join("crash.log");
-    let default_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        use std::io::Write;
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            let _ = writeln!(file, "{}", info);
-        }
-        default_hook(info);
-    }));
+    root.join("db").join("crash.log")
 }
 use tauri::{
     menu::{Menu, MenuItem},
@@ -100,6 +84,80 @@ use tauri::{
 
 // Runtime, automatic smoke-test flag, native input capture enabled.
 struct DesktopState(Arc<Runtime>, bool, bool, AtomicBool);
+
+/// Result of registering the toast AppUserModelID plus the most recent toast
+/// delivery/registration error, surfaced through `get_status`.
+#[derive(Default)]
+struct ToastStatus(std::sync::Mutex<ToastStatusData>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ToastStatusData {
+    registered: bool,
+    last_error: Option<String>,
+}
+
+impl ToastStatus {
+    fn set_registration(&self, result: &Result<(), String>) {
+        let mut status = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match result {
+            Ok(()) => {
+                status.registered = true;
+                status.last_error = None;
+            }
+            Err(error) => {
+                status.registered = false;
+                status.last_error = Some(error.clone());
+            }
+        }
+    }
+
+    fn record_error(&self, error: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_error = Some(error);
+    }
+
+    fn snapshot(&self) -> ToastStatusData {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl ToastStatusData {
+    fn to_value(&self) -> Value {
+        serde_json::json!({
+            "registered": self.registered,
+            "last_error": self.last_error.clone(),
+        })
+    }
+}
+
+/// Exit-save failure that may have been emitted before the main window (and
+/// its frontend listener) existed. Drained by `take_pending_save_error`.
+#[derive(Default)]
+struct PendingSaveError(std::sync::Mutex<Option<String>>);
+
+impl PendingSaveError {
+    fn store(&self, error: String) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+    }
+
+    fn take(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+}
 
 /// Physical-pixel rectangle shared by monitor bounds and window placement.
 /// Tauri reports monitor, position and size values in physical pixels, so
@@ -443,10 +501,12 @@ async fn list_unclassified_apps(state: tauri::State<'_, DesktopState>) -> Result
         .map_err(|e| e.to_string())?
 }
 // ---- To-do list ------------------------------------------------------------
-// Whole-list mutations and import/export parse or serialize every item and
-// rewrite the JSON file, so they run on the blocking pool instead of stalling
-// the UI/event-loop thread. Read-only views that only snapshot memory stay
-// inline.
+// Commands that clone, sort, parse, serialize or rewrite the list run on the
+// blocking pool instead of stalling the UI/event-loop thread. The read-only
+// commands await the same snapshots as the old inline `state.list_active()`,
+// `state.list_completed()`, `state.list_archived()`, `state.summary()` and
+// `state.subtrees_by_ids(&ids)` calls, through spawn_blocking instead of
+// cloning on the command thread.
 /// Upper bound on a todo import payload before it reaches the JSON parser.
 /// Imports are parsed, validated and cloned entirely in memory, so absurd
 /// payloads are rejected up front.
@@ -465,16 +525,31 @@ fn check_todo_import_size(text: &str) -> Result<(), String> {
 /// Normal views only ever receive open rows; completed and archived rows are
 /// loaded on demand through `list_completed_todos` / `list_archived_todos`.
 #[tauri::command]
-fn list_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
-    state.list_active()
+async fn list_todos(
+    state: tauri::State<'_, Arc<TodoStore>>,
+) -> Result<Vec<TodoItem>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.list_active())
+        .await
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn list_completed_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
-    state.list_completed()
+async fn list_completed_todos(
+    state: tauri::State<'_, Arc<TodoStore>>,
+) -> Result<Vec<TodoItem>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.list_completed())
+        .await
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn list_archived_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Vec<TodoItem> {
-    state.list_archived()
+async fn list_archived_todos(
+    state: tauri::State<'_, Arc<TodoStore>>,
+) -> Result<Vec<TodoItem>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.list_archived())
+        .await
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
 async fn archive_completed_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, String> {
@@ -495,15 +570,23 @@ async fn set_todo_archived(
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn get_todo_summary(state: tauri::State<'_, Arc<TodoStore>>) -> TodoSummary {
-    state.summary()
+async fn get_todo_summary(
+    state: tauri::State<'_, Arc<TodoStore>>,
+) -> Result<TodoSummary, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.summary())
+        .await
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
-fn get_todo_subtrees(
+async fn get_todo_subtrees(
     state: tauri::State<'_, Arc<TodoStore>>,
     ids: Vec<String>,
-) -> Vec<TodoItem> {
-    state.subtrees_by_ids(&ids)
+) -> Result<Vec<TodoItem>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.subtrees_by_ids(&ids))
+        .await
+        .map_err(|e| e.to_string())
 }
 #[tauri::command]
 async fn create_todo(
@@ -692,9 +775,12 @@ fn load_reminder_settings(file: &std::path::Path) -> todo_reminder::ReminderSett
         Ok(text) => match serde_json::from_str::<todo_reminder::ReminderSettings>(&text) {
             Ok(settings) => settings.clamped(),
             Err(error) => {
-                eprintln!(
-                    "读取提醒设置失败（{}），已按关闭提醒处理：{error}",
-                    file.display()
+                flowdesk::log::log_warn(
+                    "reminders",
+                    &format!(
+                        "读取提醒设置失败（{}），已按关闭提醒处理：{error}",
+                        file.display()
+                    ),
                 );
                 fallback_disabled()
             }
@@ -703,9 +789,12 @@ fn load_reminder_settings(file: &std::path::Path) -> todo_reminder::ReminderSett
             todo_reminder::ReminderSettings::default().clamped()
         }
         Err(error) => {
-            eprintln!(
-                "读取提醒设置失败（{}），已按关闭提醒处理：{error}",
-                file.display()
+            flowdesk::log::log_warn(
+                "reminders",
+                &format!(
+                    "读取提醒设置失败（{}），已按关闭提醒处理：{error}",
+                    file.display()
+                ),
             );
             fallback_disabled()
         }
@@ -832,18 +921,37 @@ async fn delete_todo_progress(
 }
 
 #[tauri::command]
-async fn get_status(state: tauri::State<'_, DesktopState>) -> Result<Value, String> {
+async fn get_status(
+    state: tauri::State<'_, DesktopState>,
+    toast: tauri::State<'_, ToastStatus>,
+) -> Result<Value, String> {
     let rt = state.0.clone();
     let capture_enabled = state.2;
+    let toast_status = toast.snapshot();
     tauri::async_runtime::spawn_blocking(move || {
         let mut status = rt.status();
         status["capture_enabled"] = Value::Bool(capture_enabled);
         status["integrity"] = serde_json::to_value(flowdesk::security::current_integrity().ok())
             .unwrap_or(Value::Null);
+        status["toast_registration"] = toast_status.to_value();
         status
     })
     .await
     .map_err(|e| e.to_string())
+}
+/// Load-time health of the todo and meeting JSON stores. Only reads atomics and
+/// cached diagnostics under short locks, so it stays off the blocking pool.
+#[tauri::command]
+fn get_store_health(
+    todo: tauri::State<'_, Arc<TodoStore>>,
+    meetings: tauri::State<'_, Arc<MeetingStore>>,
+) -> Vec<StoreHealth> {
+    vec![todo.health(), meetings.health()]
+}
+/// Drain an exit-save failure stored while the main window did not exist.
+#[tauri::command]
+fn take_pending_save_error(state: tauri::State<'_, PendingSaveError>) -> Option<String> {
+    state.take()
 }
 #[tauri::command]
 async fn set_paused(state: tauri::State<'_, DesktopState>, paused: bool) -> Result<Value, String> {
@@ -1034,7 +1142,8 @@ async fn smoke_desktop_actions(
     actions.request(DesktopAction::CloseOverview).await?;
     let rt = state.0.clone();
     let network_report = tauri::async_runtime::spawn_blocking(move || {
-        rt.network_report("2000-01-01", "2100-01-01")
+        // Stay inside the 366-day report range accepted by validate_range.
+        rt.network_report("2000-01-01", "2000-12-31")
             .map(|report| report["days"].is_array() && report["selection"]["mode"] == "auto")
     })
     .await
@@ -1118,7 +1227,10 @@ fn destroy_ui(app: &tauri::AppHandle, label: &str) -> Result<(), String> {
                 }
             });
             if let Err(error) = result {
-                eprintln!("Failed to persist overview panel placement: {error}");
+                flowdesk::log::log_error(
+                    "desktop",
+                    &format!("Failed to persist overview panel placement: {error}"),
+                );
             }
         }
     }
@@ -1534,18 +1646,20 @@ fn init_desktop(
     handle.manage(meeting_store);
     handle.manage(ui_events::UiEvents::default());
     handle.manage(DesktopActions::start(handle.clone()));
+    handle.manage(ToastStatus::default());
+    handle.manage(PendingSaveError::default());
 
     // Desktop reminders. The loop is deadline-driven (it sleeps until the next
     // due moment or a list change), so an idle list costs no wake-ups and
     // tray-only mode still gets its reminders. A toast is dropped silently
     // when the app id is unregistered, so this has to happen before any
     // reminder can fire.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Err(error) =
-            toast_identity::register(&handle.config().identifier, "FlowDesk", &exe)
-        {
-            eprintln!("注册通知标识失败：{error}");
-        }
+    let registration = std::env::current_exe()
+        .map_err(|error| error.to_string())
+        .and_then(|exe| toast_identity::register(&handle.config().identifier, "FlowDesk", &exe));
+    handle.state::<ToastStatus>().set_registration(&registration);
+    if let Err(error) = registration {
+        flowdesk::log::log_error("toast", &format!("注册通知标识失败：{error}"));
     }
     let reminder_file = data_dir_for_reminders.join("reminders.json");
     let reminder_settings = load_reminder_settings(&reminder_file);
@@ -1567,7 +1681,9 @@ fn init_desktop(
                 builder = builder.extra("todo_id", id.clone());
             }
             if let Err(error) = builder.show() {
-                eprintln!("发送桌面提醒失败：{error}");
+                let message = format!("发送桌面提醒失败：{error}");
+                flowdesk::log::log_error("toast", &message);
+                app_handle.state::<ToastStatus>().record_error(message);
             }
         },
     ));
@@ -1629,6 +1745,21 @@ fn init_desktop(
 }
 
 fn main() {
+    // Resolve verification roots and install the crash logger before any early
+    // exit or runtime construction, so panics in every path are recorded.
+    // Manual interaction verification gets an isolated DB and no global input hooks.
+    let interactive = std::env::args().any(|a| a == "--interaction-test");
+    let resource_test = std::env::args().any(|a| a == "--resource-test");
+    let tray_only = resource_test || std::env::args().any(|a| a == "--tray");
+    let smoke = interactive || std::env::args().any(|a| a == "--smoke-test");
+    // Smoke/resource verification always runs under an isolated temp root and
+    // ignores user config, cwd databases and WebView profile env overrides.
+    let isolated_root = (smoke || resource_test)
+        .then(|| std::env::temp_dir().join(format!("flowdesk-smoke-{}", std::process::id())));
+    flowdesk::log::install_panic_logger(
+        &crash_log_path(isolated_root.as_deref()),
+        flowdesk::log::CRASH_LOG_MAX_BYTES,
+    );
     // Diagnostics reads only process permissions; no windows, input listeners,
     // single-instance IPC, or database writes are started.
     if std::env::args().any(|a| a == "--diagnose") {
@@ -1655,12 +1786,15 @@ fn main() {
             match &result {
                 Ok(()) => println!("notify_ok=true dry_run=true"),
                 Err(error) => {
+                    flowdesk::log::log_error("toast", &format!("注册通知标识失败：{error}"));
                     eprintln!("注册通知标识失败：{error}");
                     println!("notify_ok=false dry_run=true error={error}");
                 }
             }
             std::process::exit(notify_exit_code(result.is_ok()));
         }
+        let registration_error = Arc::new(std::sync::Mutex::new(None::<String>));
+        let setup_registration_error = registration_error.clone();
         let app = tauri::Builder::default()
             .plugin(tauri_plugin_notification::init())
             .setup(move |app| {
@@ -1670,9 +1804,14 @@ fn main() {
                         toast_identity::register(&app.config().identifier, "FlowDesk", &exe)
                     })
                 {
+                    flowdesk::log::log_error("toast", &format!("注册通知标识失败：{error}"));
                     eprintln!("注册通知标识失败：{error}");
+                    *setup_registration_error
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
                 }
                 let handle = app.handle().clone();
+                let delivery_registration_error = registration_error.clone();
                 tauri::async_runtime::spawn(async move {
                     // Give Windows a moment to settle the app id before the toast.
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
@@ -1681,12 +1820,23 @@ fn main() {
                         "FlowDesk 提醒测试",
                         "如果你看到这条通知，桌面提醒可以正常工作。",
                     );
-                    match &result {
-                        Ok(()) => println!("notify_ok=true"),
-                        Err(error) => println!("notify_ok=false error={error}"),
+                    let registration_error = delivery_registration_error
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clone();
+                    if let Err(error) = &result {
+                        println!("notify_ok=false error={error}");
+                    }
+                    if let Some(error) = &registration_error {
+                        println!("notify_ok=false registration_error={error}");
+                    }
+                    if result.is_ok() && registration_error.is_none() {
+                        println!("notify_ok=true");
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
-                    handle.exit(notify_exit_code(result.is_ok()));
+                    handle.exit(notify_exit_code(
+                        result.is_ok() && registration_error.is_none(),
+                    ));
                 });
                 Ok(())
             })
@@ -1712,16 +1862,6 @@ fn main() {
         .build()
         .expect("Cannot start async runtime");
     tauri::async_runtime::set(async_runtime.handle().clone());
-    // Manual interaction verification gets an isolated DB and no global input hooks.
-    let interactive = std::env::args().any(|a| a == "--interaction-test");
-    let resource_test = std::env::args().any(|a| a == "--resource-test");
-    let tray_only = resource_test || std::env::args().any(|a| a == "--tray");
-    let smoke = interactive || std::env::args().any(|a| a == "--smoke-test");
-    // Smoke/resource verification always runs under an isolated temp root and
-    // ignores user config, cwd databases and WebView profile env overrides.
-    let isolated_root = (smoke || resource_test)
-        .then(|| std::env::temp_dir().join(format!("flowdesk-smoke-{}", std::process::id())));
-    install_panic_logger(isolated_root.as_deref());
     let runtime_mode = if isolated_root.is_some() {
         RuntimeMode::TestIsolated
     } else {
@@ -1812,6 +1952,8 @@ fn main() {
             get_reminder_settings,
             set_reminder_settings,
             get_status,
+            get_store_health,
+            take_pending_save_error,
             set_paused,
             flush_data,
             export_data,
@@ -1890,7 +2032,10 @@ fn main() {
             if exiting.load(Ordering::SeqCst) == 0 {
                 if let Some(state) = app.try_state::<DesktopState>() {
                     if let Err(error) = state.0.finalize_on_exit() {
-                        eprintln!("退出时保存失败: {error}");
+                        flowdesk::log::log_error(
+                            "desktop",
+                            &format!("退出时保存失败: {error}"),
+                        );
                     }
                 }
             }
@@ -1925,6 +2070,16 @@ fn main() {
                     }
                     Err(error) => {
                         exiting.store(0, Ordering::SeqCst);
+                        flowdesk::log::log_error(
+                            "desktop",
+                            &format!("退出时保存失败: {error}"),
+                        );
+                        // The recreated main window loads asynchronously, so
+                        // persist the error for the frontend to drain after it
+                        // registers its listener.
+                        if let Some(pending) = handle.try_state::<PendingSaveError>() {
+                            pending.store(error.clone());
+                        }
                         dispatch(&handle, DesktopAction::ShowMain);
                         let _ = handle.emit("save-error", error);
                     }
@@ -2423,6 +2578,63 @@ mod startup_helpers_tests {
     }
 
     #[test]
+    fn pending_save_error_take_returns_once_and_latest_write_wins() {
+        let pending = PendingSaveError::default();
+        assert_eq!(pending.take(), None);
+        pending.store("first failure".to_string());
+        pending.store("second failure".to_string());
+        assert_eq!(pending.take().as_deref(), Some("second failure"));
+        assert_eq!(pending.take(), None);
+    }
+
+    #[test]
+    fn toast_status_records_registration_and_delivery_errors() {
+        let status = ToastStatus::default();
+        status.set_registration(&Err("register failed".to_string()));
+        let snapshot = status.snapshot();
+        assert!(!snapshot.registered);
+        assert_eq!(snapshot.last_error.as_deref(), Some("register failed"));
+        assert_eq!(
+            snapshot.to_value(),
+            serde_json::json!({"registered": false, "last_error": "register failed"})
+        );
+
+        status.set_registration(&Ok(()));
+        assert_eq!(
+            status.snapshot(),
+            ToastStatusData {
+                registered: true,
+                last_error: None,
+            }
+        );
+        status.record_error("toast failed".to_string());
+        let snapshot = status.snapshot();
+        assert!(snapshot.registered);
+        assert_eq!(snapshot.last_error.as_deref(), Some("toast failed"));
+    }
+
+    #[test]
+    fn crash_log_path_uses_isolated_root_or_executable_db_dir() {
+        let isolated = std::path::Path::new("C:\\temp\\flowdesk-smoke-1");
+        assert_eq!(
+            crash_log_path(Some(isolated)),
+            isolated.join("db").join("crash.log")
+        );
+        let default = crash_log_path(None);
+        assert_eq!(
+            default.file_name().and_then(|name| name.to_str()),
+            Some("crash.log")
+        );
+        assert_eq!(
+            default
+                .parent()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str()),
+            Some("db")
+        );
+    }
+
+    #[test]
     fn todo_import_size_guard_accepts_limit_and_rejects_oversize() {
         assert!(check_todo_import_size("[]").is_ok());
         let at_limit = "a".repeat(MAX_TODO_IMPORT_BYTES);
@@ -2437,6 +2649,11 @@ mod startup_helpers_tests {
     fn heavy_todo_and_meeting_commands_use_blocking_pool() {
         let source = include_str!("main.rs");
         for name in [
+            "list_todos",
+            "list_completed_todos",
+            "list_archived_todos",
+            "get_todo_summary",
+            "get_todo_subtrees",
             "archive_completed_todos",
             "set_todo_archived",
             "create_todo",

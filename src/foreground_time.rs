@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use chrono::{Local, TimeZone, Timelike};
 use parking_lot::Mutex;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 pub const POLL_SECS: u64 = 5;
@@ -422,18 +422,32 @@ impl UsageStore {
         drop(stmt);
         for (date, app, seconds) in rows {
             let already = hourly.get(&(date.clone(), app.clone())).copied().unwrap_or(0);
-            let delta = seconds - already;
+            let delta = seconds.checked_sub(already).ok_or("前台时长累加溢出")?;
             if delta <= 0 {
                 continue;
             }
-            tx.execute(
-                "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
-                 VALUES(?1, 0, ?2, ?3)
-                 ON CONFLICT(local_date, local_hour, process_name) DO UPDATE SET
-                   seconds = seconds + excluded.seconds",
-                params![date, app, delta],
-            )
-            .map_err(|e| e.to_string())?;
+            let existing: Option<i64> = tx
+                .query_row(
+                    "SELECT seconds FROM hourly_usage WHERE local_date=?1 AND local_hour=0 AND process_name=?2",
+                    params![date, app],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(existing) = existing {
+                let total = existing.checked_add(delta).ok_or("前台时长累加溢出")?;
+                tx.execute(
+                    "UPDATE hourly_usage SET seconds=?1 WHERE local_date=?2 AND local_hour=0 AND process_name=?3",
+                    params![total, date, app],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                tx.execute(
+                    "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds) VALUES(?1, 0, ?2, ?3)",
+                    params![date, app, delta],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
         Ok(())
     }
@@ -488,23 +502,51 @@ impl UsageStore {
             .single()
             .map(|t| t.hour() as i64)
             .unwrap_or(0);
-        tx.execute(
-            "INSERT INTO daily_usage(local_date, process_name, seconds, category)
-             VALUES(?1,?2,?3,?4)
-             ON CONFLICT(local_date, process_name) DO UPDATE SET
-               seconds = seconds + excluded.seconds",
-            params![date, app, secs, category],
-        )
-        .map_err(|e| e.to_string())?;
-        tx.execute(
-            "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
-             VALUES(?1,?2,?3,?4)
-             ON CONFLICT(local_date, local_hour, process_name) DO UPDATE SET
-               seconds = seconds + excluded.seconds",
-            params![date, hour, app, secs],
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        let existing_daily: Option<i64> = tx
+            .query_row(
+                "SELECT seconds FROM daily_usage WHERE local_date=?1 AND process_name=?2",
+                params![date, app],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(existing) = existing_daily {
+            let total = existing.checked_add(secs).ok_or("前台时长累加溢出")?;
+            tx.execute(
+                "UPDATE daily_usage SET seconds=?1 WHERE local_date=?2 AND process_name=?3",
+                params![total, date, app],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            tx.execute(
+                "INSERT INTO daily_usage(local_date, process_name, seconds, category) VALUES(?1,?2,?3,?4)",
+                params![date, app, secs, category],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        let existing_hourly: Option<i64> = tx
+            .query_row(
+                "SELECT seconds FROM hourly_usage WHERE local_date=?1 AND local_hour=?2 AND process_name=?3",
+                params![date, hour, app],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(existing) = existing_hourly {
+            let total = existing.checked_add(secs).ok_or("前台时长累加溢出")?;
+            tx.execute(
+                "UPDATE hourly_usage SET seconds=?1 WHERE local_date=?2 AND local_hour=?3 AND process_name=?4",
+                params![total, date, hour, app],
+            )
+            .map_err(|e| e.to_string())?;
+        } else {
+            tx.execute(
+                "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds) VALUES(?1,?2,?3,?4)",
+                params![date, hour, app, secs],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Add seconds at a specific epoch. Production sessions use
@@ -819,14 +861,29 @@ impl UsageStore {
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         for row in rows {
-            tx.execute(
-                "INSERT INTO daily_usage(local_date, process_name, seconds, category)
-                 VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(local_date, process_name) DO UPDATE SET
-                   seconds = seconds + excluded.seconds",
-                params![row.date, row.app, row.seconds as i64, categorize(&row.app).as_str()],
-            )
-            .map_err(|e| e.to_string())?;
+            let secs = row.seconds as i64;
+            let existing: Option<i64> = tx
+                .query_row(
+                    "SELECT seconds FROM daily_usage WHERE local_date=?1 AND process_name=?2",
+                    params![row.date, row.app],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(existing) = existing {
+                let total = existing.checked_add(secs).ok_or("前台时长累加溢出")?;
+                tx.execute(
+                    "UPDATE daily_usage SET seconds=?1 WHERE local_date=?2 AND process_name=?3",
+                    params![total, row.date, row.app],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                tx.execute(
+                    "INSERT INTO daily_usage(local_date, process_name, seconds, category) VALUES(?1,?2,?3,?4)",
+                    params![row.date, row.app, secs, categorize(&row.app).as_str()],
+                )
+                .map_err(|e| e.to_string())?;
+            }
         }
         // Preserve accurate live hours; add only the imported delta at hour 0.
         Self::reconcile_hourly_in_tx(&tx)?;
@@ -929,12 +986,23 @@ fn split_session_segments(started: i64, sealed: i64) -> Vec<(i64, i64)> {
     segments
 }
 
+/// A session sealed out of the in-memory state, ready to be committed to the
+/// store after the state locks are released.
+struct PendingSeal {
+    app: String,
+    segments: Vec<(i64, i64)>,
+}
+
 /// Runtime sampler: owns the open session, the store, and the stop flag.
 pub struct Sampler {
     store: UsageStore,
     open: Mutex<OpenSession>,
     /// Wall clock of the previous tick, for sleep-gap detection.
     prev_tick: Mutex<Option<i64>>,
+    /// Serializes state transitions and store writes so focus/tick/finish and
+    /// imports cannot reorder or interleave while the state locks are released
+    /// for database I/O.
+    write_lock: Mutex<()>,
     /// Last sampler write failure, surfaced in runtime status so background
     /// focus/tick/exit errors are not silently lost.
     last_error: Mutex<Option<String>>,
@@ -956,6 +1024,7 @@ impl Sampler {
             store: UsageStore::open(path)?,
             open: Mutex::new(OpenSession::default()),
             prev_tick: Mutex::new(None),
+            write_lock: Mutex::new(()),
             last_error: Mutex::new(None),
             running: Arc::new(AtomicBool::new(false)),
             app_monitor,
@@ -1014,36 +1083,44 @@ impl Sampler {
         }
     }
 
-    /// Seal the current in-memory session (adding its seconds to the aggregate
-    /// store) and optionally open a new one. The `open` lock must already be
-    /// held by the caller.
-    fn seal_and_reopen(
-        &self,
-        seal_at: i64,
-        open_at: i64,
-        idle_secs: i64,
-        new_app: Option<&str>,
-        open: &mut OpenSession,
-    ) -> Result<(), String> {
-        let snapshot = open.clone();
-        if !snapshot.app.is_empty() {
-            // A wall-clock rollback can make `seal_at < started`; keep the
-            // already accumulated time instead of dropping the whole session.
-            let effective_seal = seal_at.max(snapshot.started);
-            let segments = split_session_segments(snapshot.started, effective_seal);
-            self.store.add_segments_at(&snapshot.app, &segments)?;
+    /// Snapshot the segments that sealing `snapshot` at `seal_at` would add.
+    /// Pure state computation; the caller releases the state locks before
+    /// committing the returned segments to SQLite.
+    fn pending_seal(snapshot: &OpenSession, seal_at: i64) -> Option<PendingSeal> {
+        if snapshot.app.is_empty() {
+            return None;
         }
-        *open = OpenSession::default();
-        if let Some(name) = new_app.filter(|a| !a.is_empty()) {
-            if idle_secs < IDLE_AFTER_SECS {
-                *open = OpenSession {
-                    app: name.to_string(),
-                    started: open_at,
-                    last_active: open_at,
-                };
-            }
+        // A wall-clock rollback can make `seal_at < started`; keep the
+        // already accumulated time instead of dropping the whole session.
+        let effective_seal = seal_at.max(snapshot.started);
+        Some(PendingSeal {
+            app: snapshot.app.clone(),
+            segments: split_session_segments(snapshot.started, effective_seal),
+        })
+    }
+
+    fn write_pending_seal(&self, pending: &PendingSeal) -> Result<(), String> {
+        self.store.add_segments_at(&pending.app, &pending.segments)
+    }
+
+    /// Restore the pre-transition state after a failed store write so the next
+    /// event/tick retries sealing the same session instead of losing its time.
+    fn restore_after_failed_seal(&self, open: OpenSession, prev_tick: Option<i64>) {
+        let mut open_guard = self.open.lock();
+        let mut prev_guard = self.prev_tick.lock();
+        *open_guard = open;
+        *prev_guard = prev_tick;
+    }
+
+    fn reopened_session(new_app: Option<&str>, open_at: i64, idle_secs: i64) -> OpenSession {
+        match new_app {
+            Some(name) if idle_secs < IDLE_AFTER_SECS => OpenSession {
+                app: name.to_string(),
+                started: open_at,
+                last_active: open_at,
+            },
+            _ => OpenSession::default(),
         }
-        Ok(())
     }
 
     /// Called from the foreground WinEvent subscription: the focused app just
@@ -1061,39 +1138,56 @@ impl Sampler {
         now: i64,
     ) -> Result<(), String> {
         let new_app = Self::usable(&app).map(|s| s.to_string());
-        let mut open = self.open.lock();
-        let mut prev_tick = self.prev_tick.lock();
-        // Sleep/suspend detection MUST run before the same-app shortcut. A
-        // focus event right after wake commonly targets the same app the user
-        // was in before sleeping; if it took the shortcut, the open session
-        // would never be sealed at the pre-sleep tick and the whole gap would
-        // be counted (see probe_same_app_focus_after_sleep...).
-        let slept = prev_tick
-            .map(|p| now.saturating_sub(p) > SLEEP_GAP_SECS)
-            .unwrap_or(false);
-        if slept {
-            let seal_at = prev_tick.unwrap_or(now);
-            // Reopen the now-focused app immediately: waiting for the next
-            // 5s tick would silently drop up to POLL_SECS of its usage.
-            self.seal_and_reopen(seal_at, now, idle_secs, new_app.as_deref(), &mut open)?;
-            *prev_tick = Some(now);
-            return Ok(());
-        }
-        *prev_tick = Some(now);
-
-        let snapshot = open.clone();
-        // A focus switch between windows of the same process is not a session
-        // boundary for a per-app metric — just refresh the activity stamp, but
-        // never extend an idle session (that would re-open closed time). The
-        // stamp is the real last-input instant, not this callback's clock.
-        if new_app.as_deref() == Some(snapshot.app.as_str()) && !snapshot.app.is_empty() {
-            if idle_secs < IDLE_AFTER_SECS {
-                open.last_active =
-                    now.saturating_sub(idle_secs.max(0)).max(snapshot.started);
+        let _write = self.write_lock.lock();
+        let (previous_open, previous_prev_tick, pending) = {
+            let mut open = self.open.lock();
+            let mut prev_tick = self.prev_tick.lock();
+            let previous_open = open.clone();
+            let previous_prev_tick = *prev_tick;
+            // Sleep/suspend detection MUST run before the same-app shortcut. A
+            // focus event right after wake commonly targets the same app the user
+            // was in before sleeping; if it took the shortcut, the open session
+            // would never be sealed at the pre-sleep tick and the whole gap would
+            // be counted (see probe_same_app_focus_after_sleep...).
+            let slept = prev_tick
+                .map(|p| now.saturating_sub(p) > SLEEP_GAP_SECS)
+                .unwrap_or(false);
+            if slept {
+                let seal_at = prev_tick.unwrap_or(now);
+                let pending = Self::pending_seal(&previous_open, seal_at);
+                // Reopen the now-focused app immediately: waiting for the next
+                // 5s tick would silently drop up to POLL_SECS of its usage.
+                *open = Self::reopened_session(new_app.as_deref(), now, idle_secs);
+                *prev_tick = Some(now);
+                (previous_open, previous_prev_tick, pending)
+            } else {
+                let snapshot = previous_open.clone();
+                // A focus switch between windows of the same process is not a session
+                // boundary for a per-app metric — just refresh the activity stamp, but
+                // never extend an idle session (that would re-open closed time). The
+                // stamp is the real last-input instant, not this callback's clock.
+                if new_app.as_deref() == Some(snapshot.app.as_str()) && !snapshot.app.is_empty() {
+                    if idle_secs < IDLE_AFTER_SECS {
+                        open.last_active = now
+                            .saturating_sub(idle_secs.max(0))
+                            .max(snapshot.started);
+                    }
+                    *prev_tick = Some(now);
+                    return Ok(());
+                }
+                let pending = Self::pending_seal(&snapshot, now);
+                *open = Self::reopened_session(new_app.as_deref(), now, idle_secs);
+                *prev_tick = Some(now);
+                (previous_open, previous_prev_tick, pending)
             }
-            return Ok(());
+        };
+        if let Some(pending) = pending {
+            if let Err(error) = self.write_pending_seal(&pending) {
+                self.restore_after_failed_seal(previous_open, previous_prev_tick);
+                return Err(error);
+            }
         }
-        self.seal_and_reopen(now, now, idle_secs, new_app.as_deref(), &mut open)
+        Ok(())
     }
 
     /// Periodic tick for time-based boundaries only: sleep gap, idle close and
@@ -1106,54 +1200,74 @@ impl Sampler {
     }
 
     fn tick_inner(&self, app: Option<&str>, idle_secs: i64, now: i64) -> Result<(), String> {
-        let mut open = self.open.lock();
-        let mut prev_tick = self.prev_tick.lock();
-
-        let snapshot = open.clone();
-        let has_open = !snapshot.app.is_empty();
         // Filter placeholders once, up front, so the sleep path below can
         // reopen the now-focused app immediately too.
         let app = app.and_then(Self::usable);
+        let _write = self.write_lock.lock();
+        let (previous_open, previous_prev_tick, pending) = {
+            let mut open = self.open.lock();
+            let mut prev_tick = self.prev_tick.lock();
+            let previous_open = open.clone();
+            let previous_prev_tick = *prev_tick;
+            let has_open = !previous_open.app.is_empty();
 
-        // Sleep/suspend: seal at the PREVIOUS tick, not the post-wake clock.
-        let slept = prev_tick
-            .map(|p| now.saturating_sub(p) > SLEEP_GAP_SECS)
-            .unwrap_or(false);
-        if slept {
-            let seal_at = prev_tick.unwrap_or(snapshot.started);
-            self.seal_and_reopen(seal_at, now, idle_secs, app, &mut open)?;
-            *prev_tick = Some(now);
-            return Ok(());
-        }
-        *prev_tick = Some(now);
-
-        match decide(if has_open { Some(&snapshot) } else { None }, app, now, idle_secs) {
-            Decision::Continue => {
-                if idle_secs < IDLE_AFTER_SECS {
-                    // Record the real last-input instant so an idle threshold
-                    // later seals at the true boundary instead of this tick.
-                    open.last_active =
-                        now.saturating_sub(idle_secs.max(0)).max(snapshot.started);
+            // Sleep/suspend: seal at the PREVIOUS tick, not the post-wake clock.
+            let slept = prev_tick
+                .map(|p| now.saturating_sub(p) > SLEEP_GAP_SECS)
+                .unwrap_or(false);
+            if slept {
+                let seal_at = prev_tick.unwrap_or(previous_open.started);
+                let pending = Self::pending_seal(&previous_open, seal_at);
+                *open = Self::reopened_session(app, now, idle_secs);
+                *prev_tick = Some(now);
+                (previous_open, previous_prev_tick, pending)
+            } else {
+                *prev_tick = Some(now);
+                match decide(
+                    if has_open { Some(&previous_open) } else { None },
+                    app,
+                    now,
+                    idle_secs,
+                ) {
+                    Decision::Continue => {
+                        if idle_secs < IDLE_AFTER_SECS {
+                            // Record the real last-input instant so an idle threshold
+                            // later seals at the true boundary instead of this tick.
+                            open.last_active = now
+                                .saturating_sub(idle_secs.max(0))
+                                .max(previous_open.started);
+                        }
+                        return Ok(());
+                    }
+                    Decision::SealOnly | Decision::StartNew => {
+                        // Idle time is an uncommitted tail: seal at the real last
+                        // input instant and reopen that tail there while the idle
+                        // grace has not expired. At/after the threshold the tail is
+                        // discarded and no new session is opened.
+                        let last_input = now
+                            .saturating_sub(idle_secs.max(0))
+                            .max(previous_open.started);
+                        let seal_at = if idle_secs > 0 { last_input } else { now };
+                        let open_at = if idle_secs > 0 { last_input } else { now };
+                        let reopen = if decide(None, app, now, idle_secs) == Decision::StartNew {
+                            app
+                        } else {
+                            None
+                        };
+                        let pending = Self::pending_seal(&previous_open, seal_at);
+                        *open = Self::reopened_session(reopen, open_at, idle_secs);
+                        (previous_open, previous_prev_tick, pending)
+                    }
                 }
-                Ok(())
             }
-            Decision::SealOnly | Decision::StartNew => {
-                // Idle time is an uncommitted tail: seal at the real last
-                // input instant and reopen that tail there while the idle
-                // grace has not expired. At/after the threshold the tail is
-                // discarded and no new session is opened.
-                let last_input =
-                    now.saturating_sub(idle_secs.max(0)).max(snapshot.started);
-                let seal_at = if idle_secs > 0 { last_input } else { now };
-                let open_at = if idle_secs > 0 { last_input } else { now };
-                let reopen = if decide(None, app, now, idle_secs) == Decision::StartNew {
-                    app
-                } else {
-                    None
-                };
-                self.seal_and_reopen(seal_at, open_at, idle_secs, reopen, &mut open)
+        };
+        if let Some(pending) = pending {
+            if let Err(error) = self.write_pending_seal(&pending) {
+                self.restore_after_failed_seal(previous_open, previous_prev_tick);
+                return Err(error);
             }
         }
+        Ok(())
     }
 
     /// Seal the still-open row on shutdown so the last segment is not lost.
@@ -1168,14 +1282,22 @@ impl Sampler {
     }
 
     fn finish_at_inner(&self, now: i64) -> Result<(), String> {
-        let mut open = self.open.lock();
-        let snapshot = open.clone();
-        if !snapshot.app.is_empty() {
-            let effective_seal = now.max(snapshot.started);
-            let segments = split_session_segments(snapshot.started, effective_seal);
-            self.store.add_segments_at(&snapshot.app, &segments)?;
+        let _write = self.write_lock.lock();
+        let (previous_open, previous_prev_tick, pending) = {
+            let mut open = self.open.lock();
+            let prev_tick = self.prev_tick.lock();
+            let previous_open = open.clone();
+            let previous_prev_tick = *prev_tick;
+            let pending = Self::pending_seal(&previous_open, now);
+            *open = OpenSession::default();
+            (previous_open, previous_prev_tick, pending)
+        };
+        if let Some(pending) = pending {
+            if let Err(error) = self.write_pending_seal(&pending) {
+                self.restore_after_failed_seal(previous_open, previous_prev_tick);
+                return Err(error);
+            }
         }
-        *open = OpenSession::default();
         Ok(())
     }
 
@@ -1184,17 +1306,18 @@ impl Sampler {
     pub fn spawn(self: &Arc<Self>) -> Arc<AtomicBool> {
         let flag = self.running.clone();
         flag.store(true, Ordering::Relaxed);
-        // Focus changes arrive immediately via the existing WinEvent hook.
-        // The callback must stay short: it takes the sampler locks briefly and
-        // writes one/two SQLite rows, same as a tick would.
+        // Focus changes arrive immediately via the existing WinEvent hook's
+        // serial worker. The callback seals/open sessions using the event's own
+        // timestamp; database writes happen under the write serialization lock
+        // without holding the open/prev_tick state locks.
         let focus_sampler = self.clone();
         let focus_running = flag.clone();
-        self.app_monitor.subscribe(Arc::new(move |app: Arc<str>| {
+        self.app_monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
             if !focus_running.load(Ordering::Relaxed) {
                 return;
             }
             let idle = idle_seconds();
-            if let Err(_error) = focus_sampler.on_focus_change(app, idle, now_secs()) {
+            if let Err(_error) = focus_sampler.on_focus_change(app, idle, at) {
                 // Recorded in `last_error` and logged by `track_result`; keep
                 // the focus callback alive for future changes.
             }
@@ -1243,9 +1366,10 @@ impl Sampler {
     /// Restore foreground usage with an import fence: seal the currently open
     /// session at the import boundary (so its pre-import seconds are kept for
     /// Merge and replaced by Overwrite when the date is in the backup), then
-    /// reset the sampler state before writing backup rows. Holding the sampler
-    /// locks across the store transaction stops focus/tick callbacks from
-    /// sealing the old session into freshly restored data.
+    /// reset the sampler state before writing backup rows. The dedicated write
+    /// lock serializes the whole operation against focus/tick/finish callbacks
+    /// so none of them can seal the old session into freshly restored data;
+    /// the open/prev_tick state locks are released before store I/O.
     pub fn import_at(
         &self,
         rows: &[UsageBackupRow],
@@ -1255,16 +1379,23 @@ impl Sampler {
         // Validate the backup before touching the open session: a rejected
         // import must leave the current session open and unsealed.
         UsageStore::validate_backup_rows(rows, mode)?;
-        let mut open = self.open.lock();
-        let mut prev_tick = self.prev_tick.lock();
-        let snapshot = open.clone();
-        if !snapshot.app.is_empty() {
-            let effective_seal = now.max(snapshot.started);
-            let segments = split_session_segments(snapshot.started, effective_seal);
-            self.store.add_segments_at(&snapshot.app, &segments)?;
+        let _write = self.write_lock.lock();
+        let (previous_open, previous_prev_tick, pending) = {
+            let mut open = self.open.lock();
+            let mut prev_tick = self.prev_tick.lock();
+            let previous_open = open.clone();
+            let previous_prev_tick = *prev_tick;
+            let pending = Self::pending_seal(&previous_open, now);
+            *open = OpenSession::default();
+            *prev_tick = None;
+            (previous_open, previous_prev_tick, pending)
+        };
+        if let Some(pending) = pending {
+            if let Err(error) = self.write_pending_seal(&pending) {
+                self.restore_after_failed_seal(previous_open, previous_prev_tick);
+                return Err(error);
+            }
         }
-        *open = OpenSession::default();
-        *prev_tick = None;
         match mode {
             crate::database::ImportMode::Merge => self.store.merge_import(rows),
             crate::database::ImportMode::Overwrite => self.store.replace_import(rows),
@@ -1312,6 +1443,31 @@ pub fn idle_seconds() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Process-unique temporary directory removed on drop (even on panic).
+    struct TempDir(std::path::PathBuf);
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "flowdesk-{}-{}-{}",
+                name,
+                std::process::id(),
+                unique
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            TempDir(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn session(app: &str, started: i64) -> OpenSession {
         OpenSession {
@@ -1442,10 +1598,86 @@ mod tests {
     }
 
     #[test]
+    fn additive_seconds_overflow_is_rejected_and_keeps_existing_rows() {
+        let store = test_store();
+        let epoch = Local
+            .with_ymd_and_hms(2026, 1, 15, 10, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        let date = date_of(epoch);
+        let hour = Local
+            .timestamp_opt(epoch, 0)
+            .single()
+            .unwrap()
+            .hour() as i64;
+        store.add("code.exe", &date, 30).unwrap();
+        {
+            let conn = store.conn.lock();
+            conn.execute(
+                "UPDATE daily_usage SET seconds=?1 WHERE local_date=?2 AND process_name=?3",
+                params![i64::MAX - 1, date, "code.exe"],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds) VALUES(?1,?2,?3,?4)",
+                params![date, hour, "code.exe", i64::MAX - 1],
+            )
+            .unwrap();
+        }
+        assert!(store.add_at("code.exe", epoch, 2).is_err());
+        let backup = vec![UsageBackupRow {
+            date: date.clone(),
+            app: "code.exe".into(),
+            seconds: 2,
+        }];
+        assert!(store.merge_import(&backup).is_err());
+        {
+            let conn = store.conn.lock();
+            let daily: i64 = conn
+                .query_row(
+                    "SELECT seconds FROM daily_usage WHERE local_date=?1 AND process_name=?2",
+                    params![date, "code.exe"],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let hourly: i64 = conn
+                .query_row(
+                    "SELECT seconds FROM hourly_usage WHERE local_date=?1 AND local_hour=?2 AND process_name=?3",
+                    params![date, hour, "code.exe"],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(daily, i64::MAX - 1);
+            assert_eq!(hourly, i64::MAX - 1);
+        }
+        // Below the limit the row stays an INTEGER and accumulates normally.
+        store.add_at("code.exe", epoch, 1).unwrap();
+        let conn = store.conn.lock();
+        let (kind, daily): (String, i64) = conn
+            .query_row(
+                "SELECT typeof(seconds), seconds FROM daily_usage WHERE local_date=?1 AND process_name=?2",
+                params![date, "code.exe"],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "integer");
+        assert_eq!(daily, i64::MAX);
+        let hourly: i64 = conn
+            .query_row(
+                "SELECT seconds FROM hourly_usage WHERE local_date=?1 AND local_hour=?2 AND process_name=?3",
+                params![date, hour, "code.exe"],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(hourly, i64::MAX);
+    }
+
+    #[test]
     fn legacy_app_sessions_are_migrated_without_loss() {
         // Build a throwaway file DB with the OLD per-session schema + history.
-        let dir = std::env::temp_dir().join(format!("flowdesk-migrate-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let temp = TempDir::new("migrate");
+        let dir = temp.path();
         let path = dir.join("foreground.sqlite");
         {
             let c = Connection::open(&path).unwrap();
@@ -1484,7 +1716,6 @@ mod tests {
         assert_eq!(code2.seconds, 50);
         drop(store);
         drop(store2);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1650,8 +1881,8 @@ mod tests {
 
     #[test]
     fn reopening_store_preserves_accurate_hourly_samples() {
-        let dir = std::env::temp_dir().join(format!("flowdesk-hourly-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let temp = TempDir::new("hourly");
+        let dir = temp.path();
         let path = dir.join("f.sqlite");
         let epoch = 1_770_000_000;
         let date = date_of(epoch);
@@ -1670,7 +1901,6 @@ mod tests {
             assert_eq!(hour_total, 30, "reopen must not replace accurate hours with hour-0 placeholders");
             assert!(hours[hour].categories.iter().any(|c| c.seconds == 30), "data must stay at its real hour");
         }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1925,8 +2155,8 @@ mod tests {
 
     #[test]
     fn probe_migration_marker_blocks_re_aggregation() {
-        let dir = std::env::temp_dir().join(format!("flowdesk-mig-probe-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let temp = TempDir::new("mig-probe");
+        let dir = temp.path();
         let path = dir.join("f.sqlite");
         {
             let c = Connection::open(&path).unwrap();
@@ -1946,7 +2176,6 @@ mod tests {
         // Marker must prevent re-migration; stale old row is ignored.
         assert_eq!(total, 30, "marker must block re-aggregation, got {}", total);
         drop(s2);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2085,28 +2314,109 @@ mod tests {
 
     #[test]
     fn app_monitor_subscription_seals_on_focus_event() {
-        // Simulate the OS hook by calling set_current directly; a subscribed
-        // sampler must seal/open sessions immediately, with no polling tick.
+        // Simulate the OS hook by calling set_current_at directly; a subscribed
+        // sampler must seal/open sessions immediately, using the event time.
         let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
         let sampler = Sampler::new(Path::new(":memory:"), monitor.clone()).unwrap();
-        let running = sampler.running.clone();
-        running.store(true, Ordering::Relaxed);
         // Wire the same subscription spawn() uses, but without the timer thread.
         let s = sampler.clone();
-        let clock = Arc::new(std::sync::atomic::AtomicI64::new(100));
-        let c = clock.clone();
-        monitor.subscribe(Arc::new(move |app: Arc<str>| {
-            let now = c.fetch_add(10, Ordering::Relaxed);
-            let _ = s.on_focus_change(app, 0, now);
+        monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
+            let _ = s.on_focus_change(app, 0, at);
         }));
-        monitor.set_current(Arc::from("code.exe"));
-        monitor.set_current(Arc::from("chrome.exe"));
-        let end = clock.load(Ordering::Relaxed);
-        sampler.finish_at(end).unwrap();
+        monitor.set_current_at(Arc::from("code.exe"), 100);
+        monitor.set_current_at(Arc::from("chrome.exe"), 110);
+        sampler.finish_at(120).unwrap();
         let rows = sampler.report("0001-01-01", "9999-12-31").unwrap();
         // code.exe: 100..110 -> 10s; chrome.exe: 110..120 -> 10s.
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.seconds == 10));
+    }
+
+    #[test]
+    fn blocked_import_does_not_hold_state_locks_or_block_focus_enqueue() {
+        let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
+        let sampler = Sampler::new(Path::new(":memory:"), monitor.clone()).unwrap();
+        let base = Local
+            .with_ymd_and_hms(2026, 1, 15, 10, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        let date = date_of(base);
+        sampler
+            .on_focus_change(Arc::from("code.exe"), 0, base)
+            .unwrap();
+        let focus_sampler = sampler.clone();
+        monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
+            let _ = focus_sampler.on_focus_change(app, 0, at);
+        }));
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
+            let _ = seen_tx.send((app.to_string(), at));
+        }));
+        // Hold the store connection so import_at stalls inside its first write.
+        let conn_guard = sampler.store.conn.lock();
+        let import_sampler = sampler.clone();
+        let import_date = date.clone();
+        let import_thread = std::thread::spawn(move || {
+            let backup = vec![UsageBackupRow {
+                date: import_date,
+                app: "chrome.exe".into(),
+                seconds: 30,
+            }];
+            import_sampler.import_at(&backup, crate::database::ImportMode::Merge, base + 30)
+        });
+        // Wait until import_at has transitioned the in-memory state and is
+        // blocked on the store write.
+        let mut spins = 0;
+        while sampler.open_session_for_test().is_some() {
+            std::thread::yield_now();
+            spins += 1;
+            assert!(spins < 100_000_000, "import never reached the store write");
+        }
+        // The state locks are not held across database I/O: reading the open
+        // session must work while the import is blocked.
+        assert!(sampler.open_session_for_test().is_none());
+        let (resolved_tx, resolved_rx) = std::sync::mpsc::channel();
+        monitor.install_event_queue_for_test(Arc::new(move |hwnd| {
+            let _ = resolved_tx.send(hwnd);
+            format!("app{hwnd}.exe")
+        }));
+        // Hook-thread enqueue must return immediately even though the import
+        // holds the write lock and the worker is about to block on it.
+        let enqueue_start = std::time::Instant::now();
+        for hwnd in 1..=8usize {
+            monitor.submit_focus_event(hwnd, base + 40 + hwnd as i64);
+        }
+        assert!(enqueue_start.elapsed() < std::time::Duration::from_secs(1));
+        resolved_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker did not pick up the first queued event");
+        drop(conn_guard);
+        import_thread.join().unwrap().unwrap();
+        let mut events = Vec::new();
+        for _ in 0..8 {
+            events.push(
+                seen_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("worker dropped queued focus events"),
+            );
+        }
+        let expected: Vec<(String, i64)> = (1..=8usize)
+            .map(|hwnd| (format!("app{hwnd}.exe"), base + 40 + hwnd as i64))
+            .collect();
+        assert_eq!(events, expected);
+        sampler.finish_at(base + 60).unwrap();
+        let rows = sampler.report(&date, &date).unwrap();
+        let seconds = |app: &str| {
+            rows.iter()
+                .find(|row| row.app == app)
+                .map(|row| row.seconds)
+                .unwrap_or(0)
+        };
+        assert_eq!(seconds("code.exe"), 30);
+        assert_eq!(seconds("chrome.exe"), 30);
+        assert_eq!(seconds("app1.exe"), 1);
+        assert_eq!(seconds("app8.exe"), 12);
     }
 
     /// Hardware-cost benchmark on a throwaway temp DB (never the user's data).
@@ -2115,8 +2425,8 @@ mod tests {
     #[ignore]
     fn hw_cost() {
         use std::time::Instant;
-        let dir = std::env::temp_dir().join(format!("flowdesk-hw-audit-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
+        let temp = TempDir::new("hw-audit");
+        let dir = temp.path().to_path_buf();
         let path = dir.join("foreground.sqlite");
         let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
         let sampler = Sampler::new(&path, monitor).unwrap();
@@ -2152,7 +2462,6 @@ mod tests {
             "HW_COST focus_switch={:.1}us/op tick_continue={:.3}us/op report={:.2}ms rows={} db={}B wal={}B",
             focus_us, tick_us, report_ms, n, size(&main), size(&wal)
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Compare storage layouts on identical synthetic data (throwaway DBs).
@@ -2161,8 +2470,8 @@ mod tests {
     #[ignore]
     fn storage_compare() {
         use std::time::Instant;
-        let root = std::env::temp_dir().join(format!("flowdesk-store-compare-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&root);
+        let temp = TempDir::new("store-compare");
+        let root = temp.path().to_path_buf();
         let apps = ["code.exe", "chrome.exe", "explorer.exe", "msedge.exe", "winword.exe"];
         let days = 90u32;
         let rows_per_day = 200u32; // ~5 sessions/hour across waking hours
@@ -2239,8 +2548,6 @@ mod tests {
             let rows = days * apps.len() as u32;
             println!("STORE C daily_agg_int: {} rows, insert {:.0}ms, query {:.2}ms, {:.0}B/row, {:.2}MB", rows, insert_ms, query_ms, size as f64/rows as f64, size as f64/1e6);
         }
-
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

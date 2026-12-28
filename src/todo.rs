@@ -272,6 +272,22 @@ pub struct TodoSummary {
     pub children: BTreeMap<String, TodoChildStat>,
 }
 
+/// Load-time health of one local JSON store, shared by the todo and meeting
+/// stores so the UI can warn about read-only, unreadable or quarantined files.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StoreHealth {
+    /// Absolute path of the store file.
+    pub path: String,
+    /// Whether mutations are refused because the file could not be safely read.
+    pub read_only: bool,
+    /// Human-readable load failure, cleared after a successful explicit import
+    /// or snapshot restore.
+    pub load_error: Option<String>,
+    /// Where corrupt content was moved (`.bad` / `.bad.N`), cleared together
+    /// with `load_error`.
+    pub quarantined_to: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct TodoFileIn {
     version: u32,
@@ -303,6 +319,11 @@ pub struct TodoStore {
     /// cleared by edits — only by an explicit successful import or snapshot
     /// restore.
     read_only: AtomicBool,
+    /// Why load left the list empty, cleared together with `read_only`.
+    load_error: Mutex<Option<String>>,
+    /// Where a corrupt file was moved during load, cleared together with
+    /// `load_error`.
+    quarantined_to: Mutex<Option<String>>,
 }
 
 impl TodoStore {
@@ -312,29 +333,78 @@ impl TodoStore {
     /// read/quarantined, leaves the store read-only: an older build must never
     /// destroy data it cannot read, even on the next unrelated edit.
     pub fn load(file: PathBuf) -> Self {
-        let (items, read_only) = match fs::read_to_string(&file) {
-            Ok(text) => match serde_json::from_str::<TodoFileIn>(&text) {
-                Ok(mut parsed) if version_supported(parsed.version) => {
-                    repair_loaded_items(&mut parsed.items);
-                    (parsed.items, false)
+        let (items, read_only, load_error, quarantined_to) =
+            match fs::read_to_string(&file) {
+                Ok(text) => match serde_json::from_str::<TodoFileIn>(&text) {
+                    Ok(mut parsed) if version_supported(parsed.version) => {
+                        repair_loaded_items(&mut parsed.items);
+                        (parsed.items, false, None, None)
+                    }
+                    Ok(parsed) => {
+                        let message = format!(
+                            "todos.json 版本 {} 不受支持（本程序支持 1–{}）",
+                            parsed.version,
+                            TODO_SCHEMA_VERSION
+                        );
+                        crate::twarn!(
+                            "todo",
+                            "{}（原路径 {}），已跳过读取且暂停写入",
+                            message,
+                            file.display()
+                        );
+                        (Vec::new(), true, Some(message), None)
+                    }
+                    Err(error) => match quarantine(&file) {
+                        Some(bad) => {
+                            let message = format!(
+                                "待办文件内容无法解析（{}），损坏内容已改名保留",
+                                error
+                            );
+                            crate::twarn!(
+                                "todo",
+                                "todos.json 解析失败（{}），原路径 {} 已隔离到 {}",
+                                error,
+                                file.display(),
+                                bad.display()
+                            );
+                            (
+                                Vec::new(),
+                                false,
+                                Some(message),
+                                Some(bad.display().to_string()),
+                            )
+                        }
+                        None => {
+                            let message =
+                                "待办文件内容无法解析，且原文件无法改名保留，已暂停写入"
+                                    .to_string();
+                            crate::twarn!(
+                                "todo",
+                                "todos.json 解析失败（{}），原路径 {} 无法改名保留，已暂停写入",
+                                error,
+                                file.display()
+                            );
+                            (Vec::new(), true, Some(message), None)
+                        }
+                    },
                 },
-                Ok(parsed) => {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    (Vec::new(), false, None, None)
+                }
+                Err(error) => {
+                    let message = format!(
+                        "待办文件无法读取（{}），已暂停写入以保护原文件",
+                        error
+                    );
                     crate::twarn!(
                         "todo",
-                        "todos.json 版本 {} 不受支持（本程序支持 1–{}），已跳过读取且暂停写入",
-                        parsed.version,
-                        TODO_SCHEMA_VERSION
+                        "todos.json 无法读取（{}），原路径 {}，已跳过读取且暂停写入",
+                        error,
+                        file.display()
                     );
-                    (Vec::new(), true)
+                    (Vec::new(), true, Some(message), None)
                 }
-                Err(_) => {
-                    let quarantined = quarantine(&file);
-                    (Vec::new(), !quarantined)
-                }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), false),
-            Err(_) => (Vec::new(), true),
-        };
+            };
         let (changed, _) = watch::channel(0u64);
         Self {
             file,
@@ -342,7 +412,28 @@ impl TodoStore {
             seq: AtomicU64::new(0),
             changed,
             read_only: AtomicBool::new(read_only),
+            load_error: Mutex::new(load_error),
+            quarantined_to: Mutex::new(quarantined_to),
         }
+    }
+
+    /// Store health for the UI: read-only lock and load/quarantine diagnostics.
+    pub fn health(&self) -> StoreHealth {
+        StoreHealth {
+            path: self.file.display().to_string(),
+            read_only: self.read_only.load(std::sync::atomic::Ordering::Relaxed),
+            load_error: self.load_error.lock().clone(),
+            quarantined_to: self.quarantined_to.lock().clone(),
+        }
+    }
+
+    /// A successful explicit import or snapshot restore replaces the file this
+    /// build could not read, so the lock and its diagnostics clear together.
+    fn clear_load_failure(&self) {
+        self.read_only
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        *self.load_error.lock() = None;
+        *self.quarantined_to.lock() = None;
     }
 
     /// Guard every mutating entry point before it touches the list or `seq`.
@@ -418,8 +509,7 @@ impl TodoStore {
         let mut current = self.items.lock();
         self.write_snapshot_locked(&current)?;
         self.commit(&mut current, items)?;
-        self.read_only
-            .store(false, std::sync::atomic::Ordering::Relaxed);
+        self.clear_load_failure();
         Ok(count)
     }
 
@@ -446,11 +536,11 @@ impl TodoStore {
                 }
                 return Err(error);
             }
-            self.read_only
-                .store(false, std::sync::atomic::Ordering::Relaxed);
+            self.clear_load_failure();
             Ok(count)
         } else {
             self.commit(&mut current, items)?;
+            self.clear_load_failure();
             Ok(count)
         }
     }
@@ -1246,7 +1336,7 @@ impl TodoStore {
         if let Some(parent) = self.file.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        let text = TodoFileOut { version: TODO_SCHEMA_VERSION, items }.to_json()?;
+        let text = TodoFileOut { version: TODO_SCHEMA_VERSION, items }.to_compact_json()?;
         let tmp = sibling(&self.file, ".tmp");
         fs::write(&tmp, text).map_err(|e| e.to_string())?;
         fs::rename(&tmp, &self.file).map_err(|e| e.to_string())?;
@@ -1280,6 +1370,11 @@ impl TodoStore {
 impl TodoFileOut<'_> {
     fn to_json(&self) -> Result<String, String> {
         serde_json::to_string_pretty(self).map_err(|e| e.to_string())
+    }
+
+    /// Compact on-disk form: the same fields without pretty indentation.
+    fn to_compact_json(&self) -> Result<String, String> {
+        serde_json::to_string(self).map_err(|e| e.to_string())
     }
 }
 
@@ -1962,13 +2057,18 @@ fn backup_unreadable_file(file: &Path) -> Result<Option<PathBuf>, String> {
     }
 }
 
-/// Move a corrupt file aside, returning whether the bad bytes are preserved.
+/// Move a corrupt file aside, returning where the bad bytes were preserved.
 /// A failed rename means the original still sits at `file`; load must stay
 /// read-only so a later save cannot replace it.
-fn quarantine(file: &Path) -> bool {
+fn quarantine(file: &Path) -> Option<PathBuf> {
     // A rename can fail (locked file, read-only volume); the caller keeps going
     // with an empty list either way, but refuses to write if it failed.
-    fs::rename(file, sibling(file, ".bad")).is_ok()
+    let bad = sibling(file, ".bad");
+    if fs::rename(file, &bad).is_ok() {
+        Some(bad)
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -3944,7 +4044,7 @@ mod tests {
         s.create(input("新待办")).unwrap();
         assert!(fs::read_to_string(dir.file())
             .unwrap()
-            .contains(&format!("\"version\": {TODO_SCHEMA_VERSION}")));
+            .contains(&format!("\"version\":{TODO_SCHEMA_VERSION}")));
     }
 
     #[test]
@@ -4166,6 +4266,102 @@ mod tests {
     }
 
     #[test]
+    fn load_health_exposes_read_only_and_quarantine() {
+        // A newer schema stays read-only with a diagnostic and is untouched.
+        let future = TempDir::new("health-future");
+        let original = r#"{"version":10,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+        fs::write(future.file(), original).unwrap();
+        let s = store(&future);
+        let health = s.health();
+        assert_eq!(health.path, future.file().display().to_string());
+        assert!(health.read_only);
+        assert!(health
+            .load_error
+            .as_deref()
+            .is_some_and(|error| error.contains("版本 10") && error.contains("不受支持")));
+        assert_eq!(health.quarantined_to, None);
+        assert_eq!(fs::read_to_string(future.file()).unwrap(), original);
+        // An explicit import with its recovery snapshot clears the lock and
+        // every diagnostic field.
+        assert_eq!(
+            s.import_json_with_snapshot(&format!(
+                r#"{{"version":{},"items":[]}}"#,
+                TODO_SCHEMA_VERSION
+            ))
+            .unwrap(),
+            0
+        );
+        let healed = s.health();
+        assert!(!healed.read_only);
+        assert_eq!(healed.load_error, None);
+        assert_eq!(healed.quarantined_to, None);
+
+        // A snapshot restore clears the same fields.
+        let restore = TempDir::new("health-restore");
+        fs::write(
+            restore.0.join("todos.json.import-snapshot"),
+            r#"{"version":9,"items":[]}"#,
+        )
+        .unwrap();
+        fs::write(restore.file(), original).unwrap();
+        let s = store(&restore);
+        assert!(s.health().read_only);
+        assert_eq!(s.restore_todos_snapshot().unwrap(), 0);
+        let healed = s.health();
+        assert!(!healed.read_only);
+        assert_eq!(healed.load_error, None);
+        assert_eq!(healed.quarantined_to, None);
+
+        // Corrupt JSON is moved to `.bad`; health points at the preserved bytes.
+        let corrupt = TempDir::new("health-corrupt");
+        let bad_bytes = "{not json";
+        fs::write(corrupt.file(), bad_bytes).unwrap();
+        let s = store(&corrupt);
+        let health = s.health();
+        assert!(!health.read_only);
+        assert!(health
+            .load_error
+            .as_deref()
+            .is_some_and(|error| error.contains("无法解析")));
+        let bad = corrupt.0.join("todos.json.bad");
+        let expected = bad.display().to_string();
+        assert_eq!(health.quarantined_to.as_deref(), Some(expected.as_str()));
+        assert_eq!(fs::read_to_string(&bad).unwrap(), bad_bytes);
+        assert!(!corrupt.file().exists());
+        // Once the corrupt file is gone, a fresh load is healthy.
+        let healthy = store(&corrupt).health();
+        assert!(!healthy.read_only);
+        assert_eq!(healthy.load_error, None);
+        assert_eq!(healthy.quarantined_to, None);
+
+        // A rename that fails (existing `.bad` directory) leaves the original
+        // bytes in place and the store read-only without claiming quarantine.
+        let locked = TempDir::new("health-locked-rename");
+        fs::write(locked.file(), bad_bytes).unwrap();
+        fs::create_dir(locked.0.join("todos.json.bad")).unwrap();
+        let s = store(&locked);
+        let health = s.health();
+        assert!(health.read_only);
+        assert!(health
+            .load_error
+            .as_deref()
+            .is_some_and(|error| error.contains("无法改名保留")));
+        assert_eq!(health.quarantined_to, None);
+        assert_eq!(fs::read_to_string(locked.file()).unwrap(), bad_bytes);
+
+        // An unreadable path is read-only with no quarantine target.
+        let unreadable = TempDir::new("health-unreadable");
+        fs::create_dir(unreadable.file()).unwrap();
+        let health = store(&unreadable).health();
+        assert!(health.read_only);
+        assert!(health
+            .load_error
+            .as_deref()
+            .is_some_and(|error| error.contains("无法读取")));
+        assert_eq!(health.quarantined_to, None);
+    }
+
+    #[test]
     fn next_occurrence_keeps_monthly_anchor_and_short_month_end() {
         assert_eq!(
             next_occurrence("2026-01-31", "monthly", Some(31)),
@@ -4306,6 +4502,40 @@ mod tests {
         fs::write(dir.file(), legacy).unwrap();
         let loaded = store(&dir).list();
         assert_eq!(loaded[0].recurrence_anchor_day, Some(31));
+    }
+
+    #[test]
+    fn persist_writes_compact_json_that_reloads_identically() {
+        let dir = TempDir::new("persist-compact-json");
+        let s = store(&dir);
+        let created = s
+            .create(TodoInput {
+                title: "紧凑保存".to_string(),
+                due_date: Some("2026-01-31".to_string()),
+                repeat_rule: Some("monthly".to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        let on_disk = fs::read_to_string(dir.file()).unwrap();
+        assert!(!on_disk.contains('\n'), "todos.json must stay compact");
+        assert!(
+            !on_disk.contains("  "),
+            "todos.json must not be pretty-printed"
+        );
+        assert!(on_disk.starts_with('{'));
+
+        let exported = s.export_json().unwrap();
+        assert!(
+            exported.contains("\n  \"items\": ["),
+            "export_json must stay pretty"
+        );
+        assert!(exported.contains("\"recurrence_anchor_day\": 31"));
+
+        let reloaded = TodoStore::load(dir.file()).list();
+        assert_eq!(reloaded, s.list());
+        assert_eq!(reloaded.len(), 1);
+        assert_eq!(reloaded[0].id, created.id);
+        assert_eq!(reloaded[0].recurrence_anchor_day, Some(31));
     }
 
     #[test]
@@ -4689,8 +4919,8 @@ mod tests {
         // The next save stamps v9 and keeps the row completed.
         s.create(input("新待办")).unwrap();
         let text = fs::read_to_string(dir.file()).unwrap();
-        assert!(text.contains(&format!("\"version\": {TODO_SCHEMA_VERSION}")));
-        assert!(text.contains("\"archived\": false"));
+        assert!(text.contains(&format!("\"version\":{TODO_SCHEMA_VERSION}")));
+        assert!(text.contains("\"archived\":false"));
     }
 
     #[test]

@@ -675,6 +675,131 @@ pub fn init_logger(config: &LogConfig) {
     }
 }
 
+/// Default size cap for `db/crash.log`; the oldest records are trimmed first.
+pub const CRASH_LOG_MAX_BYTES: u64 = 256 * 1024;
+
+static PANIC_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        text
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.as_str()
+    } else {
+        "<non-string panic payload>"
+    }
+}
+
+fn format_panic_record_at(
+    timestamp: &str,
+    thread: &str,
+    location: Option<&str>,
+    payload: &str,
+    backtrace: Option<&str>,
+) -> String {
+    let mut record = format!(
+        "[{timestamp}] thread '{thread}' panicked at {}:\n{payload}\n",
+        location.unwrap_or("<unknown>")
+    );
+    if let Some(backtrace) = backtrace.map(str::trim_end).filter(|text| !text.is_empty()) {
+        record.push_str("Backtrace:\n");
+        record.push_str(backtrace);
+        record.push('\n');
+    }
+    record.push('\n');
+    record
+}
+
+/// Format one panic record with a local wall-clock timestamp and the optional
+/// backtrace captured by the hook. Kept pure so the layout is unit-testable.
+pub fn format_panic_record(
+    thread: &str,
+    location: Option<&str>,
+    payload: &str,
+    backtrace: Option<&str>,
+) -> String {
+    let timestamp = Local::now().format("%Y-%m-%d %H:%M:%S%.3f").to_string();
+    format_panic_record_at(&timestamp, thread, location, payload, backtrace)
+}
+
+/// Append one crash record, trimming the oldest bytes so the file never grows
+/// past `max_bytes`. Trimming starts at the next record boundary when one is
+/// available so the newest complete entries survive.
+fn append_crash_record(path: &Path, record: &str, max_bytes: u64) -> io::Result<()> {
+    let max_bytes = max_bytes.max(1) as usize;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    {
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
+        file.write_all(record.as_bytes())?;
+    }
+    let length = fs::metadata(path)?.len() as usize;
+    if length <= max_bytes {
+        return Ok(());
+    }
+    let bytes = fs::read(path)?;
+    let mut start = bytes.len().saturating_sub(max_bytes);
+    if start > 0 {
+        let at_boundary = start >= 2 && &bytes[start - 2..start] == &b"\n\n"[..];
+        if !at_boundary {
+            if let Some(offset) = bytes[start..]
+                .windows(2)
+                .position(|window| window == &b"\n\n"[..])
+            {
+                start += offset + 2;
+            }
+        }
+        if start >= bytes.len() {
+            start = bytes.len().saturating_sub(max_bytes);
+        }
+    }
+    fs::write(path, &bytes[start..])
+}
+
+/// Install a panic hook that appends timestamped records to `path` and then
+/// chains to the previous hook. The file is capped at `max_bytes`.
+pub fn install_panic_logger(path: &Path, max_bytes: u64) {
+    let path = path.to_path_buf();
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("<unnamed>");
+        let location = info.location().map(|location| location.to_string());
+        let payload = panic_payload_text(info.payload());
+        let backtrace = std::backtrace::Backtrace::capture();
+        let backtrace = (backtrace.status() == std::backtrace::BacktraceStatus::Captured)
+            .then(|| backtrace.to_string());
+        let record = format_panic_record(
+            thread_name,
+            location.as_deref(),
+            payload,
+            backtrace.as_deref(),
+        );
+        {
+            let _guard = PANIC_LOG_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ = append_crash_record(&path, &record, max_bytes);
+        }
+        default_hook(info);
+    }));
+}
+
+/// Record a runtime error through the library tracing pipeline. Exposed so the
+/// desktop binary can log without depending on `tracing` directly.
+pub fn log_error(module: &str, message: &str) {
+    crate::terror!(module, "{}", message);
+}
+
+/// Record a runtime warning through the library tracing pipeline.
+pub fn log_warn(module: &str, message: &str) {
+    crate::twarn!(module, "{}", message);
+}
+
 #[macro_export]
 macro_rules! tinfo {
     ($module:expr, $($arg:tt)*) => {
@@ -1214,5 +1339,101 @@ mod tests {
         writer.write_record(event.as_bytes(), Some("a")).unwrap();
         assert_eq!(contents(&writer), event.repeat(2));
         assert!(writer.inner.lock().unwrap().recent_errors.is_empty());
+    }
+
+    #[test]
+    fn log_error_and_log_warn_emit_tracing_events() {
+        #[derive(Clone, Default)]
+        struct CaptureWriter(std::sync::Arc<Mutex<Vec<u8>>>);
+
+        impl Write for CaptureWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl<'a> tracing_subscriber::fmt::writer::MakeWriter<'a> for CaptureWriter {
+            type Writer = CaptureWriter;
+
+            fn make_writer(&'a self) -> Self::Writer {
+                self.clone()
+            }
+        }
+
+        let capture = CaptureWriter::default();
+        let subscriber = Registry::default().with(
+            fmt::layer()
+                .with_timer(LocalTimer)
+                .with_ansi(false)
+                .with_target(true)
+                .with_writer(capture.clone()),
+        );
+        tracing::subscriber::with_default(subscriber, || {
+            log_error("desktop", "toast registration failed");
+            log_warn("desktop", "toast delivery degraded");
+        });
+        let text = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("ERROR"), "{text}");
+        assert!(text.contains("WARN"), "{text}");
+        assert!(text.contains("[desktop] toast registration failed"), "{text}");
+        assert!(text.contains("[desktop] toast delivery degraded"), "{text}");
+    }
+
+    #[test]
+    fn panic_record_contains_timestamp_thread_location_payload_and_backtrace() {
+        let record = format_panic_record_at(
+            "2026-12-28 09:08:07.123",
+            "worker-1",
+            Some("src/demo.rs:42:9"),
+            "boom",
+            Some("frame one\nframe two\n"),
+        );
+        assert!(record.contains("[2026-12-28 09:08:07.123]"));
+        assert!(record.contains("thread 'worker-1'"));
+        assert!(record.contains("panicked at src/demo.rs:42:9:"));
+        assert!(record.contains("\nboom\n"));
+        assert!(record.contains("Backtrace:\nframe one\nframe two\n"));
+
+        let live = format_panic_record("main", Some("src/lib.rs:1:1"), "live", None);
+        let stamp = &live[1..24];
+        assert_eq!(stamp.len(), 23);
+        assert!(stamp.as_bytes()[4] == b'-' && stamp.as_bytes()[7] == b'-');
+        assert!(stamp.as_bytes()[10] == b' ' && stamp.as_bytes()[13] == b':');
+        assert!(stamp.as_bytes()[16] == b':' && stamp.as_bytes()[19] == b'.');
+        assert!(live.contains("thread 'main'"));
+        assert!(live.contains("panicked at src/lib.rs:1:1:"));
+        assert!(live.contains("\nlive\n"));
+        assert!(!live.contains("Backtrace:"));
+    }
+
+    #[test]
+    fn crash_log_append_creates_parent_and_keeps_latest_records_within_cap() {
+        let directory = TestDirectory::new();
+        let path = directory.0.join("db").join("crash.log");
+        let max_bytes = 256;
+        let mut latest = String::new();
+        for index in 0..20 {
+            let record = format_panic_record_at(
+                "2026-12-28 09:08:07.123",
+                &format!("thread-{index}"),
+                Some("src/demo.rs:42:9"),
+                &format!("boom-{index}"),
+                None,
+            );
+            append_crash_record(&path, &record, max_bytes).unwrap();
+            latest = record;
+        }
+        let bytes = fs::read(&path).unwrap();
+        assert!(bytes.len() as u64 <= max_bytes);
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("boom-19"));
+        assert!(text.ends_with(&latest));
+        assert!(!text.contains("boom-0\n"));
+        assert!(!text.contains("thread-0"));
     }
 }

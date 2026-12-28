@@ -19,6 +19,9 @@ tokio = { version = "1", features = ["time", "sync"] }
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
+
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 devtools = ["tauri/devtools"]

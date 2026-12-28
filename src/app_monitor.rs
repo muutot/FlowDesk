@@ -1,7 +1,8 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
 
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 
 #[cfg(windows)]
 use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
@@ -10,7 +11,21 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetMessageA, EVENT_SYSTEM_FOREGROUND, MSG, WINEVENT_OUTOFCONTEXT,
 };
 
-use crate::terror;
+use crate::{terror, twarn};
+
+/// Raw foreground event passed from the WinEvent hook thread to the serial
+/// resolver worker: the event's own window handle plus the local unix second
+/// it was observed at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FocusEvent {
+    pub hwnd: usize,
+    pub at: i64,
+}
+
+const FOCUS_QUEUE_CAPACITY: usize = 64;
+
+/// Subscriber notified with the new app label and the focus event's timestamp.
+pub type FocusSubscriber = Arc<dyn Fn(Arc<str>, i64) + Send + Sync>;
 
 /// Tracks the currently focused application (its executable name) so that
 /// every key/click can be attributed to the app it happened in.  This mirrors
@@ -42,10 +57,14 @@ pub struct AppMonitor {
     /// focus switch, so every input event can take an `Arc` clone (one atomic
     /// increment) instead of copying the string.
     current: RwLock<Arc<str>>,
-    /// Subscribers notified (with the new app label) on each focus switch.
-    /// Used by the foreground usage-time sampler so it can seal/open sessions
-    /// immediately instead of polling `GetForegroundWindow` a second time.
-    subscribers: RwLock<Vec<Arc<dyn Fn(Arc<str>) + Send + Sync>>>,
+    /// Subscribers notified (with the new app label and event time) on each
+    /// focus switch. Used by the foreground usage-time sampler so it can
+    /// seal/open sessions immediately instead of polling `GetForegroundWindow`
+    /// a second time.
+    subscribers: RwLock<Vec<FocusSubscriber>>,
+    /// Bounded queue from the WinEvent hook thread to the serial resolver
+    /// worker. Installed by `start` (or the test helper).
+    events: Mutex<Option<SyncSender<FocusEvent>>>,
 }
 
 impl AppMonitor {
@@ -53,25 +72,80 @@ impl AppMonitor {
         AppMonitor {
             current: RwLock::new(Arc::from(Self::unknown())),
             subscribers: RwLock::new(Vec::new()),
+            events: Mutex::new(None),
         }
     }
 
     /// Register a callback invoked on every foreground app change. The current
-    /// value is passed so subscribers can act without reading back the cache.
-    /// Callbacks run on the hook thread — keep them short and non-blocking.
-    pub fn subscribe(&self, callback: Arc<dyn Fn(Arc<str>) + Send + Sync>) {
+    /// value and event timestamp are passed so subscribers can act without
+    /// reading back the cache. Callbacks run on the serial resolver worker —
+    /// keep them short.
+    pub fn subscribe(&self, callback: FocusSubscriber) {
         self.subscribers.write().push(callback);
     }
 
-    /// Update the cached label and notify subscribers. Called by the OS hook
-    /// and by the initial seed; keeps cache updates and notifications atomic
-    /// with respect to each other.
-    pub(crate) fn set_current(&self, app: Arc<str>) {
+    /// Update the cached label and notify subscribers with the event time.
+    /// Subscribers are cloned out of the lock before invocation so a slow or
+    /// blocking subscriber cannot prevent new subscriptions or cache reads.
+    pub(crate) fn set_current_at(&self, app: Arc<str>, at: i64) {
         *self.current.write() = Arc::clone(&app);
-        let subscribers = self.subscribers.read();
-        for callback in subscribers.iter() {
-            callback(Arc::clone(&app));
+        let subscribers = self.subscribers.read().clone();
+        for callback in subscribers {
+            callback(Arc::clone(&app), at);
         }
+    }
+
+
+    /// Enqueue a foreground event without waiting for process resolution or
+    /// subscriber work. Called on the WinEvent hook thread, so it must never
+    /// block; a full queue drops the event (the next focus event corrects the
+    /// label and the periodic foreground tick still seals sessions).
+    pub(crate) fn submit_focus_event(&self, hwnd: usize, at: i64) {
+        let sender = self.events.lock().clone();
+        if let Some(sender) = sender {
+            match sender.try_send(FocusEvent { hwnd, at }) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+                Err(TrySendError::Full(_)) => {
+                    twarn!("app_monitor", "前台事件队列已满，丢弃一次焦点事件");
+                }
+            }
+        }
+    }
+
+    /// Install the bounded event queue and spawn the serial resolver worker.
+    /// `resolve` maps an event's own window handle to an app label (Win32 in
+    /// production, a deterministic fake in tests).
+    fn install_event_queue(self: &Arc<Self>, resolve: Arc<dyn Fn(usize) -> String + Send + Sync>) {
+        let (tx, rx) = sync_channel(FOCUS_QUEUE_CAPACITY);
+        *self.events.lock() = Some(tx);
+        self.spawn_worker(resolve, rx);
+    }
+
+    /// Serial worker: resolves each queued event's own hwnd and updates the
+    /// cache/subscribers in arrival order, entirely off the hook thread.
+    fn spawn_worker(
+        self: &Arc<Self>,
+        resolve: Arc<dyn Fn(usize) -> String + Send + Sync>,
+        receiver: Receiver<FocusEvent>,
+    ) {
+        let weak: Weak<AppMonitor> = Arc::downgrade(self);
+        thread::spawn(move || {
+            while let Ok(event) = receiver.recv() {
+                let Some(monitor) = weak.upgrade() else {
+                    break;
+                };
+                let app = resolve(event.hwnd);
+                monitor.set_current_at(Arc::from(app), event.at);
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_event_queue_for_test(
+        self: &Arc<Self>,
+        resolve: Arc<dyn Fn(usize) -> String + Send + Sync>,
+    ) {
+        self.install_event_queue(resolve);
     }
 
     /// Cheap snapshot of the exe name of the foreground window right now.
@@ -90,6 +164,10 @@ impl AppMonitor {
         // Expose this instance to the (static) WinEvent callback so it can
         // update the shared foreground cache.
         let _ = INSTANCE.set(Arc::clone(self));
+        // Start the serial resolver worker before installing the hook so every
+        // callback has a consumer; the hook thread only enqueues events.
+        #[cfg(windows)]
+        self.install_event_queue(Arc::new(|hwnd| Self::resolve_hwnd_app(hwnd)));
         let this = Arc::clone(self);
         thread::spawn(move || {
             #[cfg(windows)]
@@ -152,16 +230,33 @@ impl AppMonitor {
 
     #[cfg(windows)]
     fn query_foreground_app() -> String {
-        use windows_sys::Win32::Foundation::{CloseHandle, HWND};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+        let hwnd = unsafe { GetForegroundWindow() };
+        Self::resolve_window_app(hwnd)
+    }
+
+    /// Resolve an event's own window handle (rather than re-querying the
+    /// current foreground window, which may already have moved on while an
+    /// earlier event was queued).
+    #[cfg(windows)]
+    fn resolve_hwnd_app(hwnd: usize) -> String {
+        Self::resolve_window_app(hwnd as windows_sys::Win32::Foundation::HWND)
+    }
+
+    #[cfg(not(windows))]
+    fn resolve_hwnd_app(_hwnd: usize) -> String {
+        Self::unknown().to_string()
+    }
+
+    #[cfg(windows)]
+    fn resolve_window_app(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
+        use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::Threading::{
             OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
         };
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId,
-        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
         unsafe {
-            let hwnd: HWND = GetForegroundWindow();
             if hwnd.is_null() {
                 return Self::unknown().to_string();
             }
@@ -299,26 +394,145 @@ impl AppMonitor {
 #[cfg(windows)]
 static INSTANCE: OnceLock<Arc<AppMonitor>> = OnceLock::new();
 
-/// WinEvent callback for `EVENT_SYSTEM_FOREGROUND`: the focused window just
-/// changed, so re-resolve and cache its owning app.  Runs on the hook thread
-/// (the one pumping messages in `start_polling`).
+/// WinEvent callback for `EVENT_SYSTEM_FOREGROUND`: enqueue the event's own
+/// window handle and arrival time for the serial resolver worker. Runs on the
+/// hook thread and must return immediately — no process query, no SQLite work.
 #[cfg(windows)]
 unsafe extern "system" fn foreground_callback(
     _hhook: HWINEVENTHOOK,
     _event: u32,
-    _hwnd: windows_sys::Win32::Foundation::HWND,
+    hwnd: windows_sys::Win32::Foundation::HWND,
     _id_object: i32,
     _id_child: i32,
     _id_event_thread: u32,
     _dwms_event_time: u32,
 ) {
     if let Some(inst) = INSTANCE.get() {
-        inst.set_current(Arc::from(AppMonitor::query_foreground_app()));
+        inst.submit_focus_event(hwnd as usize, chrono::Local::now().timestamp());
     }
 }
 
 impl Default for AppMonitor {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn blocking_subscriber_does_not_block_subscribe() {
+        let monitor = Arc::new(AppMonitor::new());
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        monitor.subscribe(Arc::new(move |_app: Arc<str>, _at: i64| {
+            let _ = entered_tx.send(());
+            let _ = release_rx.lock().unwrap().recv();
+        }));
+        let notifier = Arc::clone(&monitor);
+        let sender = thread::spawn(move || notifier.set_current_at(Arc::from("slow.exe"), 10));
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("slow subscriber was not entered");
+        // While the slow subscriber runs, subscribe must not wait on it.
+        let registered = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&registered);
+        let subscriber_monitor = Arc::clone(&monitor);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            subscriber_monitor.subscribe(Arc::new(move |_app: Arc<str>, _at: i64| {
+                flag.store(true, Ordering::SeqCst);
+            }));
+            let _ = done_tx.send(());
+        });
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("subscribe blocked behind a running subscriber");
+        release_tx.send(()).unwrap();
+        sender.join().unwrap();
+        // Let the slow subscriber's second invocation return immediately.
+        drop(release_tx);
+        // The late subscriber receives the next event.
+        monitor.set_current_at(Arc::from("next.exe"), 20);
+        assert!(registered.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn serial_worker_resolves_each_event_hwnd_in_order() {
+        let monitor = Arc::new(AppMonitor::new());
+        let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+        monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
+            let _ = seen_tx.send((app.to_string(), at));
+        }));
+        monitor.install_event_queue_for_test(Arc::new(|hwnd| match hwnd {
+            0xA => "a.exe".to_string(),
+            0xB => "b.exe".to_string(),
+            0xC => "c.exe".to_string(),
+            _ => "unknown".to_string(),
+        }));
+        monitor.submit_focus_event(0xA, 100);
+        monitor.submit_focus_event(0xB, 130);
+        monitor.submit_focus_event(0xC, 190);
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            events.push(
+                seen_rx
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("worker dropped an event"),
+            );
+        }
+        assert_eq!(
+            events,
+            vec![
+                ("a.exe".to_string(), 100),
+                ("b.exe".to_string(), 130),
+                ("c.exe".to_string(), 190),
+            ]
+        );
+        assert_eq!(monitor.current_app().as_ref(), "c.exe");
+    }
+
+    #[test]
+    fn hook_enqueue_is_non_blocking_while_worker_is_busy() {
+        let monitor = Arc::new(AppMonitor::new());
+        let (updated_tx, updated_rx) = std::sync::mpsc::channel();
+        monitor.subscribe(Arc::new(move |app: Arc<str>, _at: i64| {
+            let _ = updated_tx.send(app.to_string());
+        }));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        monitor.install_event_queue_for_test(Arc::new(move |hwnd| {
+            if hwnd == 1 {
+                let _ = entered_tx.send(());
+                let _ = release_rx.lock().recv();
+            }
+            format!("app{hwnd}.exe")
+        }));
+        monitor.submit_focus_event(1, 10);
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker never entered the resolver");
+        let start = std::time::Instant::now();
+        for hwnd in 100..300usize {
+            monitor.submit_focus_event(hwnd, 20 + hwnd as i64);
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "hook enqueue must not wait for a busy worker"
+        );
+        release_tx.send(()).unwrap();
+        let first = updated_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("released worker did not process the first event");
+        assert_eq!(first, "app1.exe");
+        let second = updated_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("worker did not drain queued events");
+        assert_eq!(second, "app100.exe");
     }
 }

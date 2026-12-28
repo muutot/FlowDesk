@@ -12,7 +12,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::Write,
     path::{Component, Path, PathBuf},
     sync::{
@@ -21,6 +21,9 @@ use std::{
     },
 };
 use tokio::sync::watch;
+
+/// Maximum accepted backup JSON size for desktop and HTTP imports.
+pub const MAX_IMPORT_BYTES: usize = 100 * 1024 * 1024;
 
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Totals {
@@ -143,12 +146,14 @@ pub struct Runtime {
     archive_status: Mutex<ArchiveStatus>,
     shutdown: watch::Sender<bool>,
     timer: Mutex<Option<tokio::task::JoinHandle<()>>>,
-    /// Last computed report. Keyed by (start, end, data revision), so the
-    /// two expensive `period()` query batches are skipped when nothing
-    /// relevant changed between refreshes (e.g. focus/visibility events).
+    /// Last computed report. Keyed by (start, end, data revision, remote
+    /// health revision, needs-sync), so the two expensive `period()` query
+    /// batches are skipped when nothing relevant changed between refreshes
+    /// (e.g. focus/visibility events), and results computed under an older
+    /// connection health state are not reused after recovery/failure.
     /// The value is an `Arc`: a cache hit during UI refresh (every ~1.2s
     /// while input is active) must not deep-clone the whole report tree.
-    report_cache: Mutex<Option<((String, String, u64), Arc<Value>)>>,
+    report_cache: Mutex<Option<((String, String, u64, u64, bool), Arc<Value>)>>,
     /// The "previous period" is historical data that does not change while
     /// the user types. Cache it separately, keyed only on the persist
     /// revision, so an active-typing report miss only recomputes the current
@@ -195,23 +200,31 @@ impl Runtime {
                 }
                 crate::log::init_logger(&config.log);
                 // Fail closed before any backend can silently degrade a
-                // passphrase-protected backup to plaintext. This also catches
-                // derived-key and device-identity failures without a panic.
+                // passphrase-protected backup to plaintext. This validates the
+                // passphrase, catches FFI wiring failures and device-identity
+                // failures without a panic; the user's vault key itself is
+                // derived once inside MongoBackend init_db.
                 if let Some(sync) = config.database.mongodb.sync.as_ref() {
                     if sync
-                        .passphrase
-                        .as_deref()
-                        .is_some_and(|p| !p.trim().is_empty())
+                        .validate_passphrase()
+                        .map_err(|e| format!("config.json 无效: {e}"))?
+                        .is_some()
                     {
                         flowdesk_common::crypto::self_test()
                             .map_err(|e| format!("端到端加密自检失败，拒绝以明文写入备份：{e}"))?;
-                        flowdesk_common::crypto::derive_key_v2(sync.passphrase.as_deref().unwrap())
-                            .map_err(|e| format!("端到端加密密钥派生失败：{e}"))?;
                         flowdesk_common::crypto::load_or_create_device_id(
                             sync.device_id.as_deref(),
                             Some(&dir),
                         )
                         .map_err(|e| format!("端到端设备标识不可用：{e}"))?;
+                    }
+                }
+                if mode == RuntimeMode::DesktopPortable {
+                    // E2E device identity can be created after config
+                    // preparation; keep it private like config.json.
+                    let device_id_path = dir.join(".device_id");
+                    if device_id_path.exists() {
+                        harden_private_path(&device_id_path);
                     }
                 }
                 let db = Database::connect(&config.database, Some(&dir))
@@ -366,6 +379,17 @@ impl Runtime {
                 return Ok(());
             }
         }
+    }
+    /// Load deferred persisted day bases (for example after a local day
+    /// rollback) without holding the data write lock across database reads.
+    /// The compat API calls this before emitting absolute counts so it never
+    /// serves counts that are missing their persisted base.
+    pub fn ensure_day_bases(&self) -> Result<(), String> {
+        if !self.data.read().needs_base() {
+            return Ok(());
+        }
+        let db = self.db.lock();
+        self.ensure_day_bases_for_db(&db, false)
     }
     pub fn flush(&self) -> Result<(), String> {
         let _operation = self.operation.lock();
@@ -773,9 +797,14 @@ impl Runtime {
         // recovery and fallback data are never served stale. Aggregated
         // history is dropped as well; the previous-period cache only ever
         // holds healthy results and remains valid historical data.
-        let was_degraded = {
+        let (was_degraded, needs_sync_at_start, health_revision_at_start) = {
             let db = self.db.lock();
-            db.read_degraded() || db.needs_sync()
+            let needs_sync = db.needs_sync();
+            (
+                db.read_degraded() || needs_sync,
+                needs_sync,
+                db.health_revision(),
+            )
         };
         if was_degraded {
             *self.report_cache.lock() = None;
@@ -783,13 +812,17 @@ impl Runtime {
         } else {
             let cached = self.report_cache.lock();
             if let Some(cached) = cached.as_ref() {
-                let (cs, ce, cr) = &cached.0;
-                if *cr == revision && cs == start && ce == end {
+                let (cs, ce, cr, ch, csync) = &cached.0;
+                if *cr == revision
+                    && *ch == health_revision_at_start
+                    && *csync == needs_sync_at_start
+                    && cs == start
+                    && ce == end
+                {
                     return Ok(cached.1.clone());
                 }
             }
         }
-        let key = (start.to_string(), end.to_string(), revision);
         self.db.lock().reset_read_degraded();
         let (a, b) = analytics::validate_range(start, end)?;
         let days = (b - a).num_days() + 1;
@@ -822,10 +855,22 @@ impl Runtime {
                 )
             }
         };
-        let degraded = {
+        let (degraded, needs_sync, health_revision) = {
             let db = self.db.lock();
-            db.read_degraded() || db.needs_sync()
+            let needs_sync = db.needs_sync();
+            (
+                db.read_degraded() || needs_sync,
+                needs_sync,
+                db.health_revision(),
+            )
         };
+        let key = (
+            start.to_string(),
+            end.to_string(),
+            revision,
+            health_revision,
+            needs_sync,
+        );
         if !degraded {
             if let Some(entry) = new_previous_entry {
                 *self.previous_cache.lock() = Some(entry);
@@ -1353,7 +1398,7 @@ impl Runtime {
     /// save loop: a flush batch captured before the import replayed a stale
     /// full-day replace over the imported day and silently dropped it.
     pub fn import(&self, text: &str, mode: ImportMode) -> Result<(), String> {
-        if text.len() > 100 * 1024 * 1024 {
+        if text.len() > MAX_IMPORT_BYTES {
             return Err("导入文件超过 100MB 限制".into());
         }
         let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -1429,6 +1474,29 @@ impl Runtime {
             } else {
                 None
             };
+        // Dates covered by this backup. Overwrite import replaces all minute
+        // activity on these dates (matching the date-level overwrite of daily
+        // stats, metadata and foreground time), so dates present only in
+        // legacy/metadata/foreground rows must be included too. Metadata is
+        // moved in the stage loop below, so capture its dates here.
+        let import_dates: Vec<String> = legacy
+            .get("records")
+            .and_then(|r| match r {
+                Value::Object(obj) => Some(obj.keys().cloned().collect()),
+                Value::Array(arr) => Some(
+                    arr.iter()
+                        .filter_map(|it| it.get("date").and_then(|d| d.as_str().map(String::from)))
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .unwrap_or_default();
+        let mut affected_dates: BTreeSet<String> = import_dates.iter().cloned().collect();
+        affected_dates.extend(metadata.iter().map(|meta| meta.date.clone()));
+        affected_dates.extend(rows.iter().map(|row| row.date.clone()));
+        if let Some(fg) = &foreground_rows {
+            affected_dates.extend(fg.iter().map(|row| row.date.clone()));
+        }
         let mut journal =
             self.prepare_import_journal(&Self::import_signature(text, mode), mode)?;
         let paused = {
@@ -1443,20 +1511,6 @@ impl Runtime {
         }
         let _operation = self.operation.lock();
         let mut db = self.db.lock();
-        // `legacy` was already parsed above; derive affected dates from it so
-        // the database layer does not parse the whole JSON a second time.
-        let import_dates: Vec<String> = legacy
-            .get("records")
-            .and_then(|r| match r {
-                Value::Object(obj) => Some(obj.keys().cloned().collect()),
-                Value::Array(arr) => Some(
-                    arr.iter()
-                        .filter_map(|it| it.get("date").and_then(|d| d.as_str().map(String::from)))
-                        .collect(),
-                ),
-                _ => None,
-            })
-            .unwrap_or_default();
         let result = (|| {
             self.run_import_stage(&mut journal, "day_stats", mode, || {
                 db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates)
@@ -1472,7 +1526,9 @@ impl Runtime {
                 let mut activity = self.activity.lock();
                 match mode {
                     ImportMode::Merge => activity.merge_import(&rows),
-                    ImportMode::Overwrite => activity.replace_import(&rows),
+                    ImportMode::Overwrite => {
+                        activity.replace_import_dates(&rows, &affected_dates)
+                    }
                 }
             })?;
             if let Some(fg) = &foreground_rows {
@@ -1742,10 +1798,38 @@ fn load_config(dir: &Path, mode: RuntimeMode) -> Result<Config, String> {
                 .ok()
                 .and_then(|p| p.parent().map(Path::to_path_buf));
             let cwd = std::env::current_dir().ok();
-            load_config_with(dir, exe_dir.as_deref(), cwd.as_deref())
+            let config = load_config_with(dir, exe_dir.as_deref(), cwd.as_deref())?;
+            // Best-effort: the portable config holds Mongo credentials and the
+            // E2E passphrase; restrict it to the current user and SYSTEM
+            // instead of inheriting the executable directory's ACL.
+            harden_private_path(&dir.join("config.json"));
+            Ok(config)
         }
         RuntimeMode::CompatService => load_config_with(dir, None, Some(dir)),
     }
+}
+
+/// Best-effort DACL hardening for files/directories holding portable secrets
+/// or statistics. Failures only warn; startup must not be blocked.
+fn harden_private_path(path: &Path) {
+    if let Err(error) = crate::security::restrict_to_current_user(path) {
+        twarn!(
+            "runtime",
+            "收紧 {} 权限失败（便携目录需保持用户私有）：{}",
+            path.display(),
+            error
+        );
+    }
+}
+
+/// Reject a whitespace-only `sync.passphrase` (which used to silently disable
+/// E2E encryption); `null` and `""` remain explicit plaintext choices.
+fn validate_sync_passphrase(cfg: &Config) -> Result<(), String> {
+    if let Some(sync) = cfg.database.mongodb.sync.as_ref() {
+        sync.validate_passphrase()
+            .map_err(|e| format!("config.json 无效: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Load (or create) `dir/config.json`. Relative database paths are persisted
@@ -1784,6 +1868,7 @@ fn load_config_with(
                 }
             }
         }
+        validate_sync_passphrase(&cfg)?;
         validate_config_db_paths(&cfg)?;
         std::fs::write(
             &target,
@@ -1805,6 +1890,7 @@ fn load_config_with(
             return Err("config.json 无效: sync_mode 只支持 immediate 或 tick".into());
         }
     }
+    validate_sync_passphrase(&cfg)?;
     validate_config_db_paths(&cfg)?;
     Ok(cfg)
 }
@@ -1820,6 +1906,13 @@ fn prepare_runtime_config(
     let log_dir = dir.join("logs");
     std::fs::create_dir_all(&db_dir).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+    if mode == RuntimeMode::DesktopPortable {
+        // Portable databases and logs (and files created inside later) must be
+        // private to the current user; config.json is hardened in load_config
+        // right after it is created/read.
+        harden_private_path(&db_dir);
+        harden_private_path(&log_dir);
+    }
     let mut config = load_config(dir, mode)?;
     resolve_db_path(&mut config.database.sqlite.path, &db_dir)?;
     if let Some(fallback) = &mut config.database.mongodb.fallback {
@@ -1835,9 +1928,9 @@ fn prepare_runtime_config(
     Ok((config, db_dir, log_dir))
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn runtime_with_db(db: Database) -> Runtime {
+    pub(crate) fn runtime_with_db(db: Database) -> Runtime {
         let data = MonitorData::new(&db).unwrap();
         let (changes, _) = watch::channel(());
         let (shutdown, _) = watch::channel(false);
@@ -1878,6 +1971,12 @@ mod tests {
             day_base_load_hook: Mutex::new(None),
             journal_completion_failure: Mutex::new(None),
         }
+    }
+    #[cfg(test)]
+    pub(crate) fn runtime_with_config(config: Config, db: Database) -> Runtime {
+        let mut runtime = runtime_with_db(db);
+        runtime.config = config;
+        runtime
     }
     fn runtime() -> Runtime {
         runtime_with_db(Database::new(":memory:"))
@@ -3029,6 +3128,55 @@ mod tests {
     }
 
     #[test]
+    fn config_rejects_whitespace_only_sync_passphrase_and_keeps_empty_plaintext() {
+        let dir = config_test_dir("sync-passphrase-config");
+        let write_cfg = |target: &Path, passphrase: Option<&str>| {
+            let mut cfg = Config::default();
+            cfg.database.mongodb.sync = Some(flowdesk_common::config::MongoSyncConfig {
+                passphrase: passphrase.map(str::to_string),
+                device_id: None,
+            });
+            std::fs::write(
+                target.join("config.json"),
+                serde_json::to_string_pretty(&cfg).unwrap(),
+            )
+            .unwrap();
+        };
+
+        write_cfg(&dir, Some("   "));
+        let err = load_config_with(&dir, None, None).unwrap_err();
+        assert!(err.contains("空白"), "{err}");
+        let err = prepare_runtime_config(&dir, RuntimeMode::CompatService).unwrap_err();
+        assert!(err.contains("空白"), "{err}");
+
+        // An inherited config with a whitespace-only passphrase must fail
+        // before it is copied into the new data directory.
+        let exe = dir.join("exe");
+        let data = dir.join("data");
+        std::fs::create_dir_all(&exe).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        write_cfg(&exe, Some(" \t "));
+        let err = load_config_with(&data, Some(&exe), None).unwrap_err();
+        assert!(err.contains("空白"), "{err}");
+        assert!(!data.join("config.json").exists());
+
+        // `""` remains an explicit plaintext choice; a real passphrase loads.
+        write_cfg(&dir, Some(""));
+        let cfg = load_config_with(&dir, None, None).unwrap();
+        let sync = cfg.database.mongodb.sync.as_ref().unwrap();
+        assert_eq!(sync.validate_passphrase().unwrap(), None);
+
+        write_cfg(&dir, Some("real-passphrase"));
+        let cfg = load_config_with(&dir, None, None).unwrap();
+        let sync = cfg.database.mongodb.sync.as_ref().unwrap();
+        assert_eq!(
+            sync.validate_passphrase().unwrap(),
+            Some("real-passphrase")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn isolated_mode_ignores_existing_user_config_and_uses_temp_roots() {
         let dir = config_test_dir("isolated-config");
         let sentinel = dir.join("sentinel.sqlite");
@@ -3824,5 +3972,157 @@ mod tests {
         Runtime::persist_import_journal_at(Some(&path), None).unwrap();
         assert!(!path.exists());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn overwrite_import_replaces_activity_for_every_covered_date() {
+        use chrono::TimeZone;
+        let minute = Local
+            .with_ymd_and_hms(2000, 1, 10, 12, 0, 0)
+            .single()
+            .unwrap()
+            .timestamp()
+            .div_euclid(60)
+            * 60;
+        let day = Local
+            .timestamp_opt(minute, 0)
+            .single()
+            .unwrap()
+            .format("%Y-%m-%d")
+            .to_string();
+        let meta_only_day = "2000-01-11";
+        let fg_day = "2000-01-12";
+        let rt = runtime();
+        {
+            let mut activity = rt.activity.lock();
+            activity
+                .replace_import(&[
+                    analytics::Bucket {
+                        minute,
+                        date: day.clone(),
+                        app: "a.exe".into(),
+                        keys: 5,
+                        clicks: 0,
+                        scrolls: 0,
+                        active_mask: 1,
+                    },
+                    analytics::Bucket {
+                        minute: minute + 60,
+                        date: day.clone(),
+                        app: "b.exe".into(),
+                        keys: 20,
+                        clicks: 0,
+                        scrolls: 0,
+                        active_mask: 1,
+                    },
+                    analytics::Bucket {
+                        minute: minute + 86_400,
+                        date: meta_only_day.into(),
+                        app: "stale-meta.exe".into(),
+                        keys: 1,
+                        clicks: 0,
+                        scrolls: 0,
+                        active_mask: 1,
+                    },
+                    analytics::Bucket {
+                        minute: minute + 172_800,
+                        date: fg_day.into(),
+                        app: "stale-fg.exe".into(),
+                        keys: 1,
+                        clicks: 0,
+                        scrolls: 0,
+                        active_mask: 1,
+                    },
+                ])
+                .unwrap();
+        }
+        let backup = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": { &day: { "a": 5u64 } } },
+            "metadata": [
+                {
+                    "date": &day,
+                    "peak_kps": 1u64,
+                    "peak_cps": 0u64,
+                    "apps": { "a.exe": [5u64, 0u64] }
+                },
+                {
+                    "date": meta_only_day,
+                    "peak_kps": 0u64,
+                    "peak_cps": 0u64,
+                    "apps": {}
+                }
+            ],
+            "activity": [{
+                "minute": minute,
+                "date": &day,
+                "app": "a.exe",
+                "keys": 5,
+                "clicks": 0,
+                "scrolls": 0,
+                "active_mask": 1
+            }],
+            "foreground": [{ "date": fg_day, "app": "fg.exe", "seconds": 10u64 }]
+        })
+        .to_string();
+        rt.import(&backup, ImportMode::Overwrite).unwrap();
+        let rows = rt.activity.lock().range(&day, &day).unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].app, "a.exe");
+        assert_eq!(rows[0].keys, 5);
+        assert!(rt
+            .activity
+            .lock()
+            .range(meta_only_day, meta_only_day)
+            .unwrap()
+            .is_empty());
+        assert!(rt
+            .activity
+            .lock()
+            .range(fg_day, fg_day)
+            .unwrap()
+            .is_empty());
+        let report = rt.report(&day, &day).unwrap();
+        assert_eq!(report["current"]["counts"]["a"], 5);
+        let apps = report["current"]["activity"]["apps"].as_array().unwrap();
+        assert_eq!(apps.len(), 1, "{apps:?}");
+        assert_eq!(apps[0]["app"], "a.exe");
+        assert_eq!(apps[0]["keys"], 5);
+        // Repeating the identical overwrite is idempotent.
+        rt.import(&backup, ImportMode::Overwrite).unwrap();
+        let rows = rt.activity.lock().range(&day, &day).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].keys, 5);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn portable_prepare_restricts_config_db_and_log_directories() {
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "flowdesk-portable-acl-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let _cleanup = Cleanup(dir.clone());
+        let (_config, db_dir, log_dir) =
+            prepare_runtime_config(&dir, RuntimeMode::DesktopPortable).unwrap();
+        assert_eq!(db_dir, dir.join("db"));
+        assert_eq!(log_dir, dir.join("logs"));
+        assert!(
+            crate::security::has_private_dacl(&dir.join("config.json")),
+            "newly created config.json must have a private DACL"
+        );
+        assert!(crate::security::has_private_dacl(&db_dir));
+        assert!(crate::security::has_private_dacl(&log_dir));
     }
 }

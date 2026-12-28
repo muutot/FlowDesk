@@ -1,7 +1,7 @@
 //! Local minute-level activity journal. Never stores typed text or window titles.
 use crate::data::EventKind;
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{ser::SerializeSeq, Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
@@ -87,6 +87,56 @@ impl Serialize for ActivitySnapshot<'_> {
         sequence.end()
     }
 }
+/// Add a bucket to an existing row (or insert it) inside the caller's
+/// transaction. Counters are checked against `i64::MAX` before writing so
+/// SQLite never promotes an overflowing integer expression to REAL.
+fn add_bucket_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    b: &Bucket,
+    replace_date: bool,
+) -> Result<(), String> {
+    let add_keys = i64::try_from(b.keys).map_err(|_| "按键计数过大")?;
+    let add_clicks = i64::try_from(b.clicks).map_err(|_| "点击计数过大")?;
+    let add_scrolls = i64::try_from(b.scrolls).map_err(|_| "滚动计数过大")?;
+    let mask = i64::try_from(b.active_mask).map_err(|_| "活动秒位图无效")?;
+    let existing: Option<(i64, i64, i64)> = tx
+        .query_row(
+            "SELECT keys, clicks, scrolls FROM minute_activity WHERE minute=?1 AND app=?2",
+            params![b.minute, b.app],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match existing {
+        Some((keys, clicks, scrolls)) => {
+            let keys = keys.checked_add(add_keys).ok_or("按键计数溢出")?;
+            let clicks = clicks.checked_add(add_clicks).ok_or("点击计数溢出")?;
+            let scrolls = scrolls.checked_add(add_scrolls).ok_or("滚动计数溢出")?;
+            if replace_date {
+                tx.execute(
+                    "UPDATE minute_activity SET date=?1, keys=?2, clicks=?3, scrolls=?4, active_mask=active_mask | ?5 WHERE minute=?6 AND app=?7",
+                    params![b.date, keys, clicks, scrolls, mask, b.minute, b.app],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                tx.execute(
+                    "UPDATE minute_activity SET keys=?1, clicks=?2, scrolls=?3, active_mask=active_mask | ?4 WHERE minute=?5 AND app=?6",
+                    params![keys, clicks, scrolls, mask, b.minute, b.app],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO minute_activity VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![b.minute, b.date, b.app, add_keys, add_clicks, add_scrolls, mask],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 impl ActivityStore {
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
@@ -120,22 +170,7 @@ impl ActivityStore {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         crate::activity_archive::rehydrate_days(&tx, days.iter().copied())?;
         for b in rows.values() {
-            tx.execute(
-                "INSERT INTO minute_activity VALUES(?1,?2,?3,?4,?5,?6,?7)
-                ON CONFLICT(minute,app) DO UPDATE SET keys=keys+excluded.keys,
-                clicks=clicks+excluded.clicks,scrolls=scrolls+excluded.scrolls,
-                active_mask=active_mask | excluded.active_mask",
-                params![
-                    b.minute,
-                    b.date,
-                    b.app,
-                    i64::try_from(b.keys).map_err(|_| "按键计数过大")?,
-                    i64::try_from(b.clicks).map_err(|_| "点击计数过大")?,
-                    i64::try_from(b.scrolls).map_err(|_| "滚动计数过大")?,
-                    i64::try_from(b.active_mask).map_err(|_| "活动秒位图无效")?
-                ],
-            )
-            .map_err(|e| e.to_string())?;
+            add_bucket_in_tx(&tx, b, false)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         self.invalidate_archive_days(days);
@@ -477,20 +512,71 @@ impl ActivityStore {
         self.persisted_base_calls
             .load(std::sync::atomic::Ordering::Relaxed)
     }
-    /// Upsert imported rows, not add: restoring the same backup twice is safe.
-    pub fn replace_import(&mut self, rows: &[Bucket]) -> Result<(), String> {
-        let days: BTreeSet<i64> = rows
+    /// Overwrite import: replace every minute row belonging to the affected
+    /// local dates with the backup rows. Existing rows on those dates are
+    /// deleted first (rehydrating any intersecting archived UTC days) so a
+    /// date-level restore does not leave stale apps behind; dates outside the
+    /// set are untouched and repeating the import is idempotent.
+    pub fn replace_import_dates(
+        &mut self,
+        rows: &[Bucket],
+        affected_dates: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        for b in rows {
+            i64::try_from(b.keys).map_err(|_| "按键计数过大")?;
+            i64::try_from(b.clicks).map_err(|_| "点击计数过大")?;
+            i64::try_from(b.scrolls).map_err(|_| "滚动计数过大")?;
+            i64::try_from(b.active_mask).map_err(|_| "活动秒位图无效")?;
+        }
+        let mut days: BTreeSet<i64> = rows
             .iter()
             .map(|row| crate::activity_archive::utc_day(row.minute))
             .collect();
+        if crate::activity_archive::table_exists(&self.conn)? {
+            let (_, headers) = crate::activity_archive::validate_archive_headers(&self.conn)?;
+            for header in headers {
+                if affected_dates.iter().any(|date| {
+                    date.as_str() >= header.min_date.as_str()
+                        && date.as_str() <= header.max_date.as_str()
+                }) {
+                    days.insert(header.utc_day);
+                }
+            }
+        }
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         crate::activity_archive::rehydrate_days(&tx, days.iter().copied())?;
+        for date in affected_dates {
+            tx.execute("DELETE FROM minute_activity WHERE date=?1", params![date])
+                .map_err(|e| e.to_string())?;
+        }
         for b in rows {
-            tx.execute("INSERT INTO minute_activity VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(minute,app) DO UPDATE SET date=excluded.date,keys=excluded.keys,clicks=excluded.clicks,scrolls=excluded.scrolls,active_mask=excluded.active_mask",params![b.minute,b.date,b.app,i64::try_from(b.keys).map_err(|_|"按键计数过大")?,i64::try_from(b.clicks).map_err(|_|"点击计数过大")?,i64::try_from(b.scrolls).map_err(|_|"滚动计数过大")?,i64::try_from(b.active_mask).map_err(|_|"活动秒位图无效")?]).map_err(|e|e.to_string())?;
+            tx.execute(
+                "INSERT INTO minute_activity VALUES(?1,?2,?3,?4,?5,?6,?7)
+                 ON CONFLICT(minute,app) DO UPDATE SET date=excluded.date,
+                 keys=excluded.keys, clicks=excluded.clicks,
+                 scrolls=excluded.scrolls, active_mask=excluded.active_mask",
+                params![
+                    b.minute,
+                    b.date,
+                    b.app,
+                    i64::try_from(b.keys).map_err(|_| "按键计数过大")?,
+                    i64::try_from(b.clicks).map_err(|_| "点击计数过大")?,
+                    i64::try_from(b.scrolls).map_err(|_| "滚动计数过大")?,
+                    i64::try_from(b.active_mask).map_err(|_| "活动秒位图无效")?
+                ],
+            )
+            .map_err(|e| e.to_string())?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         self.invalidate_archive_days(days);
         Ok(())
+    }
+
+    /// Date-level restore using the backup rows' own dates (kept for callers
+    /// that do not have a separate affected-date set).
+    pub fn replace_import(&mut self, rows: &[Bucket]) -> Result<(), String> {
+        let dates: BTreeSet<String> = rows.iter().map(|row| row.date.clone()).collect();
+        self.replace_import_dates(rows, &dates)
     }
 
     /// Add imported rows to existing minute buckets (merge mode). Counters are
@@ -510,23 +596,7 @@ impl ActivityStore {
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         crate::activity_archive::rehydrate_days(&tx, days.iter().copied())?;
         for b in rows {
-            tx.execute(
-                "INSERT INTO minute_activity VALUES(?1,?2,?3,?4,?5,?6,?7)
-                 ON CONFLICT(minute,app) DO UPDATE SET date=excluded.date,
-                 keys=keys+excluded.keys, clicks=clicks+excluded.clicks,
-                 scrolls=scrolls+excluded.scrolls,
-                 active_mask=active_mask | excluded.active_mask",
-                params![
-                    b.minute,
-                    b.date,
-                    b.app,
-                    i64::try_from(b.keys).map_err(|_| "按键计数过大")?,
-                    i64::try_from(b.clicks).map_err(|_| "点击计数过大")?,
-                    i64::try_from(b.scrolls).map_err(|_| "滚动计数过大")?,
-                    i64::try_from(b.active_mask).map_err(|_| "活动秒位图无效")?
-                ],
-            )
-            .map_err(|e| e.to_string())?;
+            add_bucket_in_tx(&tx, b, true)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         self.invalidate_archive_days(days);
@@ -1091,9 +1161,9 @@ mod tests {
         store.replace_import(&[replacement.clone()]).unwrap();
         store.replace_import(&[replacement]).unwrap();
         let got = store.range("2026-11-28", "2026-11-28").unwrap();
+        assert_eq!(got.len(), 1, "overwrite is date-level: stale b.exe row must go");
+        assert_eq!(got[0].app, "a.exe");
         assert_eq!((got[0].keys, got[0].active_mask), (1, 1));
-        assert_eq!(got[1].app, "b.exe");
-        assert_eq!(got[1].keys, 2);
         store.archive_one_day(1).unwrap();
         assert_eq!(store.range("2026-11-28", "2026-11-28").unwrap()[0].keys, 1);
     }
@@ -1339,5 +1409,75 @@ mod tests {
             serde_json::to_value(report).unwrap(),
             serde_json::to_value(expected).unwrap()
         );
+    }
+
+    #[test]
+    fn replace_import_dates_overwrites_whole_dates_and_is_idempotent() {
+        let mut store = ActivityStore::open(std::path::Path::new(":memory:")).unwrap();
+        let mut a = row(0, "a.exe", 1);
+        a.keys = 5;
+        let mut b = row(60, "b.exe", 2);
+        b.keys = 20;
+        let mut other_day = row(86_400, "keep.exe", 1);
+        other_day.date = "2026-11-29".into();
+        store
+            .replace_import(&[a.clone(), b.clone(), other_day.clone()])
+            .unwrap();
+        let affected = BTreeSet::from(["2026-11-28".to_string()]);
+        store
+            .replace_import_dates(std::slice::from_ref(&a), &affected)
+            .unwrap();
+        let got = store.range("2026-11-28", "2026-11-29").unwrap();
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert_eq!(got[0].app, "a.exe");
+        assert_eq!(got[0].keys, 5);
+        assert_eq!(got[1].app, "keep.exe");
+        assert_eq!(got[1].date, "2026-11-29");
+        let summary = store
+            .report("2026-11-28", "2026-11-28", &BTreeMap::new())
+            .unwrap();
+        let apps: Vec<&str> = summary
+            .apps
+            .iter()
+            .map(|app| app.app.as_str())
+            .collect();
+        assert_eq!(apps, vec!["a.exe"]);
+        assert_eq!(summary.apps[0].keys, 5);
+        // Repeating the same overwrite is idempotent.
+        store
+            .replace_import_dates(std::slice::from_ref(&a), &affected)
+            .unwrap();
+        let again = store.range("2026-11-28", "2026-11-29").unwrap();
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[0].keys, 5);
+    }
+
+    #[test]
+    fn additive_writes_overflowing_i64_are_rejected_without_partial_changes() {
+        let mut store = ActivityStore::open(std::path::Path::new(":memory:")).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO minute_activity VALUES(0,'2026-11-28','a.exe',?1,0,0,1)",
+                params![i64::MAX - 1],
+            )
+            .unwrap();
+        let too_much = row(0, "a.exe", 2);
+        assert!(store.merge_import(&[too_much.clone()]).is_err());
+        let pending = BTreeMap::from([((0, Arc::from("a.exe")), too_much)]);
+        assert!(store.flush(&pending).is_err());
+        let got = store.range("2026-11-28", "2026-11-28").unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(
+            got[0].keys,
+            (i64::MAX - 1) as u64,
+            "overflow must not turn the integer column into REAL"
+        );
+        let mut one = row(0, "a.exe", 2);
+        one.keys = 1;
+        store.merge_import(&[one]).unwrap();
+        let got = store.range("2026-11-28", "2026-11-28").unwrap();
+        assert_eq!(got[0].keys, i64::MAX as u64);
+        assert_eq!(got[0].active_mask, 3);
     }
 }

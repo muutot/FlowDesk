@@ -4,17 +4,25 @@ pub use flowdesk_common::config::{
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Config {
     pub database: DatabaseConfig,
     /// Bind address. Defaults to loopback: the API exposes sensitive
-    /// keystroke statistics and has no authentication, so it must not be
-    /// reachable from other machines unless explicitly opted in.
+    /// keystroke statistics, so it must not be reachable from other machines
+    /// unless explicitly opted in (set `api_token` when binding a non-loopback
+    /// address).
     #[serde(default = "default_host")]
     pub host: String,
     pub port: u16,
     pub listener: String,
     #[serde(default = "default_save_interval")]
     pub save_interval_secs: u64,
+    /// Optional shared secret required on sensitive API routes (import,
+    /// export, progress, key counts, history, daily statistics, network and
+    /// live events). When unset, requests are only accepted from loopback /
+    /// same-origin browser contexts.
+    #[serde(default)]
+    pub api_token: Option<String>,
     #[serde(default)]
     pub log: LogConfig,
     #[serde(default)]
@@ -133,6 +141,7 @@ impl Default for Config {
             #[cfg(not(windows))]
             listener: "rdev".to_string(),
             save_interval_secs: default_save_interval(),
+            api_token: None,
             log: LogConfig::default(),
             activity_archive: ActivityArchiveConfig::default(),
             network: NetworkConfig::default(),
@@ -185,5 +194,38 @@ mod tests {
         assert_eq!(config.level, "warn");
         assert_eq!(config.file, "logs/custom.log");
         assert!(!config.console);
+    }
+
+    #[test]
+    fn partial_config_objects_receive_container_defaults() {
+        let config: Config =
+            serde_json::from_str(r#"{"port":5001,"log":{"level":"debug"}}"#).unwrap();
+        assert_eq!(config.port, 5001);
+        assert_eq!(config.host, "127.0.0.1");
+        assert_eq!(config.listener, Config::default().listener);
+        assert_eq!(config.save_interval_secs, 60);
+        assert!(config.api_token.is_none());
+        assert_eq!(config.log.level, "debug");
+        assert_eq!(config.database.backend, "sqlite");
+        assert_eq!(config.database.sqlite.path, "monitor.sqlite");
+        assert_eq!(config.database.sqlite.table, "daily_stats");
+        assert_eq!(config.database.mongodb.database, "input_core");
+        assert_eq!(config.database.mongodb.collection, "daily_stats");
+
+        let partial: Config = serde_json::from_str(
+            r#"{"database":{"backend":"sqlite","sqlite":{"path":"custom.sqlite"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(partial.database.sqlite.path, "custom.sqlite");
+        assert_eq!(partial.database.sqlite.table, "daily_stats");
+        assert_eq!(partial.database.mongodb.protocol, "mongodb");
+        assert_eq!(partial.database.mongodb.database, "input_core");
+        assert_eq!(partial.database.mongodb.auth_source, "admin");
+        assert!(partial.database.mongodb.ssl);
+
+        let with_token: Config =
+            serde_json::from_str(r#"{"api_token":"s3cret"}"#).unwrap();
+        assert_eq!(with_token.api_token.as_deref(), Some("s3cret"));
+        assert_eq!(with_token.port, 5000);
     }
 }

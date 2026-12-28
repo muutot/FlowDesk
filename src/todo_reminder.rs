@@ -374,11 +374,17 @@ where
     run_with_list(
         store.subscribe(),
         settings,
-        || store.list(),
+        || reminder_items(&store),
         notify,
         || Local::now().timestamp(),
     )
     .await;
+}
+
+/// Reminders only ever concern open rows; completed and archived rows stay out
+/// of the per-wake read instead of cloning the whole list.
+fn reminder_items(store: &TodoStore) -> Vec<TodoItem> {
+    store.list_active()
 }
 
 async fn run_with_list<F, G, C>(
@@ -845,71 +851,114 @@ mod tests {
         assert_eq!(out.len(), 1);
     }
 
-    #[tokio::test]
+    async fn wait_for_clock_calls(counter: &std::sync::atomic::AtomicUsize, target: usize) {
+        for _ in 0..1000 {
+            if counter.load(std::sync::atomic::Ordering::SeqCst) >= target {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+        panic!("reminder loop did not reach {target} clock calls");
+    }
+
+    fn item_due_at(id: &str, at: i64) -> TodoItem {
+        let local = TimeZone::timestamp_opt(&Local, at, 0)
+            .single()
+            .expect("unambiguous local timestamp");
+        let date = local.format("%Y-%m-%d").to_string();
+        let time = local.format("%H:%M:%S").to_string();
+        let mut task = item(id, Some(&date), Some(&time));
+        task.reminder_lead_seconds = Some(0);
+        assert_eq!(due_at(&task), Some(at));
+        task
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn list_and_settings_changes_wake_the_loop() {
-        use crate::todo::TodoInput;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::sync::mpsc;
 
-        let dir = std::env::temp_dir().join(format!(
-            "flowdesk-reminder-{}-wake",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = Arc::new(TodoStore::load(dir.join("todos.json")));
-        let (tx, rx) = watch::channel(ReminderSettings::default());
+        let anchor = due_at(&item("anchor", Some("2026-12-10"), Some("12:00:00"))).unwrap();
+        let started = tokio::time::Instant::now();
+        let clock_started = tokio::time::Instant::now();
+        let items = Arc::new(std::sync::Mutex::new(Vec::<TodoItem>::new()));
+        let items_for_read = items.clone();
+        let (list_tx, list_rx) = watch::channel(0_u64);
+        let (settings_tx, settings_rx) = watch::channel(settings(true, 15));
         let (seen_tx, mut seen) = mpsc::unbounded_channel();
-        let loop_task = tokio::spawn(run(store.clone(), rx, move |reminder| {
-            let _ = seen_tx.send(reminder.todo_id.unwrap_or_default());
-        }));
-        let due_in = |secs: i64| {
-            let at = Local::now() + chrono::Duration::seconds(secs);
-            TodoInput {
-                title: format!("{secs}s"),
-                due_date: Some(at.format("%Y-%m-%d").to_string()),
-                due_time: Some(at.format("%H:%M:%S").to_string()),
-                // At the deadline only, so the test does not depend on the lead.
-                reminder_lead_seconds: Some(0),
-                ..Default::default()
-            }
+        let clock_calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_clock = clock_calls.clone();
+        let clock = move || {
+            calls_for_clock.fetch_add(1, Ordering::SeqCst);
+            anchor + clock_started.elapsed().as_secs() as i64
         };
-        let wait = Duration::from_secs(10);
+        let loop_task = tokio::spawn(run_with_list(
+            list_rx,
+            settings_rx,
+            move || items_for_read.lock().unwrap().clone(),
+            move |reminder| {
+                let _ = seen_tx.send(reminder.todo_id.unwrap_or_default());
+            },
+            clock,
+        ));
 
-        // 1. A new item due one second from now must fire without waiting for
-        //    the 24-hour cap the loop sleeps under when nothing is scheduled.
-        let first = store.create(due_in(1)).unwrap();
-        let got = tokio::time::timeout(wait, seen.recv()).await;
-        assert_eq!(got.expect("列表变化必须唤醒循环").as_deref(), Some(&*first.id));
+        // Empty list at T=0: the loop settles into its idle sleep.
+        wait_for_clock_calls(&clock_calls, 2).await;
 
-        // 2. Off: an item that comes due while disabled fires nothing.
-        tx.send_replace(settings(false, DEFAULT_LEAD_MINUTES));
-        let hidden = store.create(due_in(0)).unwrap();
-        assert!(
-            tokio::time::timeout(Duration::from_millis(1200), seen.recv())
-                .await
-                .is_err(),
-            "关闭提醒后不应再弹通知"
-        );
+        // 1. A list change arms an item due one second later; the loop must
+        //    sleep until then instead of the 24-hour idle cap.
+        items
+            .lock()
+            .unwrap()
+            .push(item_due_at("first", anchor + 1));
+        list_tx.send_replace(1);
+        wait_for_clock_calls(&clock_calls, 4).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        wait_for_clock_calls(&clock_calls, 6).await;
+        assert_eq!(seen.try_recv().ok().as_deref(), Some("first"));
+        assert!(seen.try_recv().is_err());
+
+        // 2. Off: an item that comes due while disabled fires nothing and does
+        //    not even read the list.
+        settings_tx.send_replace(settings(false, DEFAULT_LEAD_MINUTES));
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        items
+            .lock()
+            .unwrap()
+            .push(item_due_at("hidden", anchor + 2));
+        list_tx.send_replace(2);
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(seen.try_recv().is_err(), "关闭提醒后不应再弹通知");
+        assert_eq!(clock_calls.load(Ordering::SeqCst), 6);
 
         // 3. Turning reminders back on must re-arm the loop at once, and the
         //    hidden item must not come back with it.
-        let visible = store.create(due_in(2)).unwrap();
-        tx.send_replace(settings(true, DEFAULT_LEAD_MINUTES));
-        let got = tokio::time::timeout(wait, seen.recv()).await;
-        assert_eq!(
-            got.expect("设置变化必须唤醒循环").as_deref(),
-            Some(&*visible.id),
-            "重新开启后只应提醒开启之后到期的条目"
-        );
-        assert_ne!(hidden.id, visible.id);
+        items
+            .lock()
+            .unwrap()
+            .push(item_due_at("visible", anchor + 4));
+        list_tx.send_replace(3);
+        settings_tx.send_replace(settings(true, DEFAULT_LEAD_MINUTES));
+        wait_for_clock_calls(&clock_calls, 8).await;
+        assert!(seen.try_recv().is_err());
+        tokio::time::advance(Duration::from_secs(2)).await;
+        wait_for_clock_calls(&clock_calls, 10).await;
+        assert_eq!(seen.try_recv().ok().as_deref(), Some("visible"));
+        assert!(seen.try_recv().is_err());
 
+        assert_eq!(started.elapsed(), Duration::from_secs(4));
+        assert!(!loop_task.is_finished());
         loop_task.abort();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn clock_tick_between_pass_and_next_wake_does_not_drop_reminder() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use tokio::sync::mpsc;
 
         let mut first = item("first", Some("2026-12-10"), Some("18:00:00"));
@@ -944,7 +993,10 @@ mod tests {
         let (seen_tx, mut seen) = mpsc::unbounded_channel();
         let first_read = Arc::new(AtomicBool::new(true));
         let first_read_clock = first_read.clone();
+        let clock_calls = Arc::new(AtomicUsize::new(0));
+        let calls_for_clock = clock_calls.clone();
         let clock = move || {
+            calls_for_clock.fetch_add(1, Ordering::SeqCst);
             if first_read_clock.swap(false, Ordering::SeqCst) {
                 t
             } else {
@@ -962,26 +1014,69 @@ mod tests {
             clock,
         ));
 
-        let wait = Duration::from_secs(2);
-        let first_id = tokio::time::timeout(wait, seen.recv())
-            .await
-            .expect("A 到点必须提醒")
-            .unwrap();
-        let second_id = tokio::time::timeout(wait, seen.recv())
-            .await
-            .expect("B 在 T+1 跨秒后仍必须补发提醒")
-            .unwrap();
-        assert_eq!(first_id, "first");
-        assert_eq!(second_id, "second");
-        assert!(
-            tokio::time::timeout(Duration::from_millis(400), seen.recv())
-                .await
-                .is_err(),
-            "补发后不应重复提醒"
-        );
+        wait_for_clock_calls(&clock_calls, 2).await;
+        assert_eq!(seen.try_recv().ok().as_deref(), Some("first"));
+        assert!(seen.try_recv().is_err());
+
+        // The first pass saw T while the clock had already crossed into T+1,
+        // so the remaining sleep is clamped to MIN_SLEEP.
+        tokio::time::advance(MIN_SLEEP).await;
+        wait_for_clock_calls(&clock_calls, 4).await;
+        assert_eq!(seen.try_recv().ok().as_deref(), Some("second"));
+        assert!(seen.try_recv().is_err());
+
+        // Once both moments fired, the loop waits for a change; no replay.
+        tokio::time::advance(Duration::from_secs(1)).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        assert!(seen.try_recv().is_err());
+        assert_eq!(clock_calls.load(Ordering::SeqCst), 4);
 
         loop_task.abort();
         drop(list_tx);
         drop(settings_tx);
+    }
+
+    #[test]
+    fn reminder_items_skip_completed_and_archived_rows() {
+        use crate::todo::TodoInput;
+
+        let dir = std::env::temp_dir().join(format!(
+            "flowdesk-reminder-items-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(TodoStore::load(dir.join("todos.json")));
+        let active = store
+            .create(TodoInput {
+                title: "active".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let completed = store
+            .create(TodoInput {
+                title: "completed".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_done(&completed.id, true).unwrap();
+        let archived = store
+            .create(TodoInput {
+                title: "archived".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        store.set_done(&archived.id, true).unwrap();
+        store.set_archived(&archived.id, true).unwrap();
+
+        let items = reminder_items(&store);
+        assert_eq!(
+            items.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(),
+            vec![active.id.as_str()]
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

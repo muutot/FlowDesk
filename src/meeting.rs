@@ -25,6 +25,8 @@ use chrono::{Datelike, Duration, Local, NaiveDate};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::todo::StoreHealth;
+
 /// Schema version this build writes. Version 1/2 files (series-level location,
 /// notes and todo ids) are still read: their content is attached in memory to
 /// the next occurrence on or after today (or the last occurrence for a series
@@ -254,6 +256,11 @@ pub struct MeetingStore {
     /// Set when load found content it cannot safely write back. Every mutation
     /// is refused while set so a damaged or newer file is never overwritten.
     read_only: AtomicBool,
+    /// Why load left the list empty; mirrors `read_only` and the quarantine
+    /// path so the UI can explain the empty schedule.
+    load_error: Mutex<Option<String>>,
+    /// Where corrupt content was moved (`.bad` / `.bad.N`).
+    quarantined_to: Mutex<Option<String>>,
 }
 
 impl MeetingStore {
@@ -267,57 +274,73 @@ impl MeetingStore {
     /// `load` with an explicit "today" so legacy migration targets are
     /// deterministic in tests.
     fn load_at(file: PathBuf, today: NaiveDate) -> Self {
-        let (items, read_only) = match fs::read_to_string(&file) {
-            Ok(text) => match serde_json::from_str::<MeetingFileHeader>(&text) {
-                Ok(header) if (1..=MEETING_SCHEMA_VERSION).contains(&header.version) => {
-                    match serde_json::from_str::<MeetingFileIn>(&text) {
-                        Ok(parsed) => {
-                            match normalize_stored_items(&parsed.items, parsed.version, today) {
-                                Ok(normalized) => (normalized, false),
-                                Err(error) => {
-                                    let quarantined = quarantine(&file);
-                                    crate::twarn!(
-                                        "meeting",
-                                        "meetings.json 内容无效（{}），已跳过读取{}",
-                                        error,
-                                        if quarantined {
-                                            "并把原文件改名保留"
-                                        } else {
-                                            "，原文件无法改名保留，已暂停写入"
-                                        }
-                                    );
-                                    (Vec::new(), !quarantined)
+        let (items, read_only, load_error, quarantined_to) =
+            match fs::read_to_string(&file) {
+                Ok(text) => match serde_json::from_str::<MeetingFileHeader>(&text) {
+                    Ok(header) if (1..=MEETING_SCHEMA_VERSION).contains(&header.version) => {
+                        match serde_json::from_str::<MeetingFileIn>(&text) {
+                            Ok(parsed) => {
+                                match normalize_stored_items(&parsed.items, parsed.version, today)
+                                {
+                                    Ok(normalized) => (normalized, false, None, None),
+                                    Err(error) => quarantine_failure(&file, &error),
                                 }
                             }
-                        }
-                        Err(_) => {
-                            let quarantined = quarantine(&file);
-                            (Vec::new(), !quarantined)
+                            Err(error) => {
+                                quarantine_failure(&file, &error.to_string())
+                            }
                         }
                     }
+                    Ok(header) => {
+                        let message = format!(
+                            "meetings.json 版本 {} 不受支持（本程序支持 1–{}）",
+                            header.version,
+                            MEETING_SCHEMA_VERSION
+                        );
+                        crate::twarn!(
+                            "meeting",
+                            "{}（原路径 {}），已跳过读取且暂停写入",
+                            message,
+                            file.display()
+                        );
+                        (Vec::new(), true, Some(message), None)
+                    }
+                    Err(error) => quarantine_failure(&file, &error.to_string()),
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    (Vec::new(), false, None, None)
                 }
-                Ok(header) => {
+                Err(error) => {
+                    let message = format!(
+                        "会议文件无法读取（{}），已暂停写入以保护原文件",
+                        error
+                    );
                     crate::twarn!(
                         "meeting",
-                        "meetings.json 版本 {} 不受支持（本程序支持 1–{}），已跳过读取且暂停写入",
-                        header.version,
-                        MEETING_SCHEMA_VERSION
+                        "meetings.json 无法读取（{}），原路径 {}，已跳过读取且暂停写入",
+                        error,
+                        file.display()
                     );
-                    (Vec::new(), true)
+                    (Vec::new(), true, Some(message), None)
                 }
-                Err(_) => {
-                    let quarantined = quarantine(&file);
-                    (Vec::new(), !quarantined)
-                }
-            },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), false),
-            Err(_) => (Vec::new(), true),
-        };
+            };
         Self {
             file,
             items: Mutex::new(items),
             seq: AtomicU64::new(0),
             read_only: AtomicBool::new(read_only),
+            load_error: Mutex::new(load_error),
+            quarantined_to: Mutex::new(quarantined_to),
+        }
+    }
+
+    /// Store health for the UI: read-only lock and load/quarantine diagnostics.
+    pub fn health(&self) -> StoreHealth {
+        StoreHealth {
+            path: self.file.display().to_string(),
+            read_only: self.read_only.load(Ordering::SeqCst),
+            load_error: self.load_error.lock().clone(),
+            quarantined_to: self.quarantined_to.lock().clone(),
         }
     }
 
@@ -391,12 +414,11 @@ impl MeetingStore {
         let requested_date = clean_occurrence_date(input.occurrence_date.as_deref())?;
         let first_date = first_occurrence_date(&clean)?;
         let mut items = self.items.lock();
-        let mut next = items.clone();
-        let index = next
+        let index = items
             .iter()
             .position(|item| item.id == id)
             .ok_or_else(|| ERR_MISSING_ID.to_string())?;
-        let old = next[index].clone();
+        let old = &items[index];
         let old_repeat = old.repeat.as_str();
         let new_repeat = clean.repeat.as_str();
         // One-off meetings have a single occurrence: collapsing a series to a
@@ -491,6 +513,7 @@ impl MeetingStore {
             created_at: old.created_at.clone(),
             updated_at: Local::now().to_rfc3339(),
         };
+        let mut next = items.clone();
         next[index] = updated.clone();
         sort_items(&mut next);
         self.commit(&mut items, next)?;
@@ -1133,21 +1156,53 @@ fn sibling(file: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(raw)
 }
 
-/// Move corrupt content aside without clobbering an earlier `.bad` copy. A
-/// failed rename leaves the original in place, so load stays read-only and a
-/// later save cannot overwrite it.
-fn quarantine(file: &Path) -> bool {
+/// Move corrupt content aside without clobbering an earlier `.bad` copy,
+/// returning where the bad bytes were preserved. A failed rename leaves the
+/// original in place, so load stays read-only and a later save cannot
+/// overwrite it.
+fn quarantine(file: &Path) -> Option<PathBuf> {
     let first = sibling(file, ".bad");
     if !first.exists() {
-        return fs::rename(file, &first).is_ok();
+        return fs::rename(file, &first).ok().map(|()| first);
     }
     for index in 1..=999u32 {
         let candidate = sibling(file, &format!(".bad.{index}"));
         if !candidate.exists() {
-            return fs::rename(file, &candidate).is_ok();
+            return fs::rename(file, &candidate).ok().map(|()| candidate);
         }
     }
-    false
+    None
+}
+
+/// Quarantine a file that failed to parse or normalize, logging the original
+/// path and the preserved copy, and report the load outcome for `health()`.
+fn quarantine_failure(
+    file: &Path,
+    reason: &str,
+) -> (Vec<MeetingItem>, bool, Option<String>, Option<String>) {
+    let quarantined_to = quarantine(file).map(|path| path.display().to_string());
+    match &quarantined_to {
+        Some(path) => crate::twarn!(
+            "meeting",
+            "meetings.json 加载失败（{}），原路径 {} 已隔离到 {}",
+            reason,
+            file.display(),
+            path
+        ),
+        None => crate::twarn!(
+            "meeting",
+            "meetings.json 加载失败（{}），原路径 {} 无法改名保留，已暂停写入",
+            reason,
+            file.display()
+        ),
+    }
+    let read_only = quarantined_to.is_none();
+    let message = if read_only {
+        format!("会议文件内容无效（{reason}），且原文件无法改名保留，已暂停写入")
+    } else {
+        format!("会议文件内容无效（{reason}），损坏内容已改名保留")
+    };
+    (Vec::new(), read_only, Some(message), quarantined_to)
 }
 
 #[cfg(test)]
@@ -2495,5 +2550,85 @@ mod tests {
         );
         assert_eq!(first_occurrence(anchor, "weekly", 1, &[4, 5]), Some(anchor));
         assert_eq!(first_occurrence(anchor, "daily", 1, &[]), Some(anchor));
+    }
+
+    #[test]
+    fn load_health_exposes_read_only_and_quarantine() {
+        // A newer schema stays untouched and read-only with its version reason.
+        let future = TempDir::new("health-future");
+        let original = r#"{"version":4,"items":[{"id":"m1","format":"changed"}]}"#;
+        fs::write(future.file(), original).unwrap();
+        let s = store(&future);
+        let health = s.health();
+        assert_eq!(health.path, future.file().display().to_string());
+        assert!(health.read_only);
+        assert!(health
+            .load_error
+            .as_deref()
+            .is_some_and(|error| error.contains("版本 4") && error.contains("不受支持")));
+        assert_eq!(health.quarantined_to, None);
+        assert_eq!(fs::read_to_string(future.file()).unwrap(), original);
+        assert!(!future.0.join("meetings.json.bad").exists());
+
+        // Corrupt JSON is moved to the first free `.bad` / `.bad.N` name and
+        // reported with the actual quarantine path.
+        let corrupt = TempDir::new("health-corrupt");
+        let bad_bytes = "{not json";
+        fs::write(corrupt.file(), bad_bytes).unwrap();
+        let health = store(&corrupt).health();
+        assert!(!health.read_only);
+        assert!(health
+            .load_error
+            .as_deref()
+            .is_some_and(|error| error.contains("内容无效")));
+        let bad = corrupt.0.join("meetings.json.bad");
+        let expected = bad.display().to_string();
+        assert_eq!(health.quarantined_to.as_deref(), Some(expected.as_str()));
+        assert_eq!(fs::read_to_string(&bad).unwrap(), bad_bytes);
+        assert!(!corrupt.file().exists());
+        // A fresh load of the now-missing file is healthy.
+        let healthy = store(&corrupt).health();
+        assert!(!healthy.read_only);
+        assert_eq!(healthy.load_error, None);
+        assert_eq!(healthy.quarantined_to, None);
+
+        // An existing `.bad` copy is preserved and the next suffix is reported.
+        let second = TempDir::new("health-corrupt-next");
+        fs::write(second.0.join("meetings.json.bad"), "older").unwrap();
+        fs::write(second.file(), bad_bytes).unwrap();
+        let health = store(&second).health();
+        let next = second.0.join("meetings.json.bad.1");
+        let expected = next.display().to_string();
+        assert_eq!(health.quarantined_to.as_deref(), Some(expected.as_str()));
+        assert_eq!(fs::read_to_string(&next).unwrap(), bad_bytes);
+        assert_eq!(
+            fs::read_to_string(second.0.join("meetings.json.bad")).unwrap(),
+            "older"
+        );
+
+        // An unreadable path (directory at meetings.json) cannot be renamed
+        // aside: the store stays read-only without a quarantine target.
+        let unreadable = TempDir::new("health-unreadable");
+        fs::create_dir(unreadable.file()).unwrap();
+        let health = store(&unreadable).health();
+        assert!(health.read_only);
+        assert!(health
+            .load_error
+            .as_deref()
+            .is_some_and(|error| error.contains("无法读取")));
+        assert_eq!(health.quarantined_to, None);
+        assert!(unreadable.file().is_dir());
+
+        // Normalize failure also exposes quarantine health.
+        let invalid = TempDir::new("health-invalid-v1");
+        let invalid_bytes = r#"{"version":1,"items":[{"id":"m1","title":"坏","date":"2026-13-99","start_time":"10:00","duration_minutes":60,"created_at":"x","updated_at":"x"}]}"#;
+        fs::write(invalid.file(), invalid_bytes).unwrap();
+        let health = store(&invalid).health();
+        assert!(!health.read_only);
+        assert!(health.load_error.is_some());
+        let bad = invalid.0.join("meetings.json.bad");
+        let expected = bad.display().to_string();
+        assert_eq!(health.quarantined_to.as_deref(), Some(expected.as_str()));
+        assert_eq!(fs::read_to_string(&bad).unwrap(), invalid_bytes);
     }
 }
