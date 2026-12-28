@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- (ui) 修复下拉选择框（含待办详情「父项」选择器）按下时整体缩小的问题：`.app-sort-trigger` 覆盖全局按钮按压缩放，触发框保持稳定不抖动。 — ([`55d2dba`](https://github.com/muutot/keymouse_monitor/commit/55d2dba))
 - (todos) 详情页「父项」选择器改为按层级逐级展开的多级列表：默认只显示顶层候选，点击箭头逐层展开，打开时仅展开当前父项所在路径，搜索可直达任意层级并保留祖先路径；满员父项作为不可选分组仍可展开选择其子项，重复任务或失效选择仍保留「当前选择：…」回退行。 — ([`89967ce`](https://github.com/muutot/keymouse_monitor/commit/89967ce))
 - (ui) 偏好设置 → 外观新增「默认统计时段」：可选今天 / 本周 / 本月 / 近 7 天 / 近 30 天，切换后立即应用到当前工作台并记住选择（仅写入本机 localStorage，写入失败不影响本次切换）；打开工作台时按已保存的快捷预设初始化统计区间，未设置时默认近 7 天，悬浮总览仍默认显示今天，自定义区间不会保存为默认；悬浮总览加载占位时段跟随当前选中的快捷预设。 — ([`95b4739`](https://github.com/muutot/keymouse_monitor/commit/95b4739))
 - (ui) 侧边栏移除顶部「个人工作台」卡片（含「工作空间」小标题）与底部「只记录频次」隐私说明卡，保留品牌标识、主导航、偏好设置入口与版本号；同步移除不再使用的 `.workspace`、`.nav-caption`、`.privacy-mini` 样式及其主题与窄屏覆盖。 — ([`2280b49`](https://github.com/muutot/keymouse_monitor/commit/2280b49))
