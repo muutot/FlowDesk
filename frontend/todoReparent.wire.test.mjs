@@ -113,6 +113,9 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
     expect(styles).toContain(".todo-parent-row {");
     expect(styles).toContain(".app-sort-menu button.todo-parent-toggle {");
     expect(styles).toContain(".app-sort-menu button.todo-parent-option {");
+    expect(styles).toContain(
+      ".app-sort-trigger:active:not(:disabled) { transform: none; }",
+    );
   });
 
   it("README 说明修改父项与拖动层级", () => {

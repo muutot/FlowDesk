@@ -1822,6 +1822,8 @@ body::after { opacity: var(--glass-noise); }
   background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
   transition: border-color .2s ease, background .2s ease;
 }
+/* Dropdown triggers are input-like fields: pressing one must not shrink it. */
+.app-sort-trigger:active:not(:disabled) { transform: none; }
 .app-sort-trigger svg { opacity: .6; transition: transform .18s ease; }
 .app-sort-trigger:hover,
 .app-sort-box.open .app-sort-trigger {
