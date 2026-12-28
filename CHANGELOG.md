@@ -1,3 +1,7 @@
+## [Unreleased]
+
+- (ui) 侧边栏移除顶部「个人工作台」卡片（含「工作空间」小标题）与底部「只记录频次」隐私说明卡，保留品牌标识、主导航、偏好设置入口与版本号；同步移除不再使用的 `.workspace`、`.nav-caption`、`.privacy-mini` 样式及其主题与窄屏覆盖。 — ([`2280b49`](https://github.com/muutot/keymouse_monitor/commit/2280b49))
+
 ## [3.7.0]
 
 - (todos) 支持修改待办父项与拖动调整层级：详情页新增可搜索的「父项」选择器（选「无（顶层）」移回顶层，已完成/已归档条目只读，切换重复规则时保留已选父项），清单页每条未完成条目行首新增拖动手柄，拖到另一条待办上设为它的子项，拖到顶部「拖到此处设为顶层」区域移回顶层；移动时整棵子树随行并按新父项顶部插入，沿用 5 层上限、每父项 100 个子项、禁止循环/自指、重复任务需先取消重复等校验，桌面端、浏览器演示模式与 Rust 存储一致，IPC 仍复用 `update_todo` 的 `parent_id` 稀疏补丁（schema 不变）。 — ([`c2becc5`](https://github.com/muutot/keymouse_monitor/commit/c2becc5), [`fb0a6ca`](https://github.com/muutot/keymouse_monitor/commit/fb0a6ca))
