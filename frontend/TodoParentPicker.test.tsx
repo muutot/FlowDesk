@@ -6,6 +6,7 @@ import TodoParentPicker, {
   buildTodoParentMenuRows,
   emptyTodoParentExpansion,
   firstTodoParentMatch,
+  nextTodoParentFocusIndex,
   openTodoParentExpansion,
   resetTodoParentSearch,
   todoParentRowValue,
@@ -210,7 +211,7 @@ describe("父项层级选择器", () => {
       expandedIds: new Set(),
       searchOverrides: new Map(),
     });
-    const attention = firstTodoParentMatch(attentionRows);
+    const attention = firstTodoParentMatch(attentionRows, "Attention");
     expect(attention?.kind).toBe("node");
     expect(todoParentRowValue(attention!)).toBe("attention");
 
@@ -221,7 +222,7 @@ describe("父项层级选择器", () => {
       expandedIds: new Set(),
       searchOverrides: new Map(),
     });
-    const deep = firstTodoParentMatch(deepRows);
+    const deep = firstTodoParentMatch(deepRows, "子层");
     expect(deep?.kind).toBe("node");
     expect(todoParentRowValue(deep!)).toBe("sub");
 
@@ -232,9 +233,20 @@ describe("父项层级选择器", () => {
       expandedIds: new Set(),
       searchOverrides: new Map(),
     });
-    const top = firstTodoParentMatch(topRows);
+    const top = firstTodoParentMatch(topRows, "顶层");
     expect(top?.kind).toBe("top");
     expect(todoParentRowValue(top!)).toBe("");
+
+    const blankRows = buildTodoParentMenuRows({
+      nodes: tree,
+      value: "sub",
+      query: "",
+      expandedIds: new Set(),
+      searchOverrides: new Map(),
+    });
+    // Plain Enter on the auto-focused search field must not pick the top row.
+    expect(firstTodoParentMatch(blankRows, "")).toBeUndefined();
+    expect(firstTodoParentMatch(blankRows, "   ")).toBeUndefined();
 
     const capParent = item({ id: "p", title: "满员父项" });
     const kids = Array.from({ length: TODO_MAX_CHILDREN }, (_, index) =>
@@ -252,7 +264,16 @@ describe("父项层级选择器", () => {
       searchOverrides: new Map([["p", true]]),
     });
     // The matched group is disabled and its context children are not matches.
-    expect(firstTodoParentMatch(groupRows)).toBeUndefined();
+    expect(firstTodoParentMatch(groupRows, "满员")).toBeUndefined();
+  });
+
+  it("菜单方向键在所有可用按钮间循环移动", () => {
+    expect(nextTodoParentFocusIndex(0, -1, 1)).toBe(-1);
+    expect(nextTodoParentFocusIndex(3, -1, 1)).toBe(0);
+    expect(nextTodoParentFocusIndex(3, -1, -1)).toBe(2);
+    expect(nextTodoParentFocusIndex(3, 0, 1)).toBe(1);
+    expect(nextTodoParentFocusIndex(3, 2, 1)).toBe(0);
+    expect(nextTodoParentFocusIndex(3, 0, -1)).toBe(2);
   });
 
   it("搜索折叠只改搜索展开，清空搜索后恢复原来的普通展开", () => {
@@ -357,14 +378,17 @@ describe("父项层级选择器", () => {
         onToggle: () => {},
       }),
     );
-    expect(html).toContain('role="listbox"');
+    expect(html).toContain('role="tree"');
+    expect(html).toContain('role="treeitem"');
     expect(html).toContain("无（顶层）");
     expect(html).toContain("文章阅读");
     expect(html).toContain("Torchitan");
     expect(html).not.toContain("Minimax M4");
     expect(html).not.toContain("Attention");
-    expect(html).toContain('aria-label="展开 文章阅读"');
+    expect(html).toContain('aria-label="文章阅读"');
     expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('aria-level="1"');
+    expect(html).not.toContain('aria-label="展开 文章阅读"');
     expect(html).toContain('data-depth="1"');
     expect(html).toContain('aria-selected="true"');
   });
@@ -389,9 +413,12 @@ describe("父项层级选择器", () => {
     expect(html).toContain("Minimax M4");
     expect(html).toContain("Attention");
     expect(html).not.toContain("子层");
-    expect(html).toContain('aria-label="折叠 文章阅读"');
-    expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('aria-label="展开 Minimax M4"');
+    expect(html).toContain('aria-label="文章阅读 / Minimax M4"');
+    expect(html).toContain('aria-label="文章阅读 / Attention"');
+    expect(html).not.toContain('aria-label="折叠 文章阅读"');
+    expect(html).not.toContain('aria-label="展开 Minimax M4"');
+    expect(html.split('aria-expanded="true"')).toHaveLength(2);
+    expect(html).toContain('aria-level="2"');
     expect(html).toContain('data-depth="2"');
   });
 
@@ -503,10 +530,14 @@ describe("父项层级选择器", () => {
     expect(html).toContain('data-todo-parent-id="p"');
     expect(html).toContain('data-selectable="false"');
     expect(html).toContain('aria-disabled="true"');
-    expect(html).toContain("disabled");
+    expect(html).not.toMatch(/\sdisabled=""/);
     expect(html).toContain("不可选");
+    expect(html).toContain(
+      `aria-label="满员父项，不可选：${TODO_TOO_MANY_CHILDREN_ERROR}"`,
+    );
     expect(html).toContain(`data-tip="${TODO_TOO_MANY_CHILDREN_ERROR}"`);
-    expect(html).toContain('aria-label="展开 满员父项"');
+    expect(html).toContain("todo-parent-toggle");
+    expect(html).not.toContain('aria-label="展开 满员父项"');
   });
 
   it("触发器显示当前父项、顶层或失效选择的回退标签", () => {
@@ -519,9 +550,10 @@ describe("父项层级选择器", () => {
         searchPlaceholder: "搜索父项标题",
       }),
     );
-    expect(selected).toContain('aria-label="父项"');
-    expect(selected).toContain('aria-haspopup="listbox"');
+    expect(selected).toContain('aria-label="父项：文章阅读"');
+    expect(selected).toContain('aria-haspopup="tree"');
     expect(selected).toContain('aria-expanded="false"');
+    expect(selected).not.toContain("aria-controls=");
     expect(selected).toContain("文章阅读");
     expect(selected).not.toContain("app-sort-menu");
 
@@ -533,6 +565,7 @@ describe("父项层级选择器", () => {
         onChange: () => {},
       }),
     );
+    expect(top).toContain('aria-label="父项：无（顶层）"');
     expect(top).toContain("无（顶层）");
 
     const fallback = renderToStaticMarkup(
@@ -544,6 +577,7 @@ describe("父项层级选择器", () => {
         onChange: () => {},
       }),
     );
+    expect(fallback).toContain('aria-label="父项：当前选择：已选父项"');
     expect(fallback).toContain("当前选择：已选父项");
   });
 });

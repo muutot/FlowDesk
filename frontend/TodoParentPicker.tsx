@@ -1,6 +1,13 @@
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronRight, Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useEscapeDismiss } from "./escapeLayer";
 import {
   filterTodoParentTree,
@@ -107,11 +114,26 @@ export function todoParentRowValue(row: TodoParentMenuRow): string {
 const rowSelectable = (row: TodoParentMenuRow): boolean =>
   row.kind === "node" ? row.node.selectable : true;
 
-/** First genuine search match that can actually be chosen (Enter key). */
+/** First genuine search match that can actually be chosen (Enter key).
+ *  A blank query chooses nothing: the top row is not a search result. */
 export function firstTodoParentMatch(
   rows: TodoParentMenuRow[],
+  query: string,
 ): TodoParentMenuRow | undefined {
+  if (!query.trim()) return undefined;
   return rows.find((row) => row.matched && rowSelectable(row));
+}
+
+/** Next menu control for ArrowUp/ArrowDown, wrapping at the ends.
+ *  `currentIndex` is -1 when focus is outside the menu controls. */
+export function nextTodoParentFocusIndex(
+  count: number,
+  currentIndex: number,
+  delta: 1 | -1,
+): number {
+  if (count <= 0) return -1;
+  if (currentIndex < 0) return delta > 0 ? 0 : count - 1;
+  return (currentIndex + delta + count) % count;
 }
 
 export type TodoParentExpansion = {
@@ -167,12 +189,14 @@ export function toggleTodoParentExpansion(
 /** Presentational tree list, exported so its collapsed/expanded markup can be
  *  rendered in tests without a browser environment. */
 export function TodoParentList({
+  id,
   ariaLabel,
   rows,
   value,
   onChoose,
   onToggle,
 }: {
+  id?: string;
   ariaLabel: string;
   rows: TodoParentMenuRow[];
   value: string;
@@ -181,22 +205,29 @@ export function TodoParentList({
 }) {
   return (
     <ul
+      id={id}
       className="app-sort-list todo-parent-list"
-      role="listbox"
+      role="tree"
       aria-label={ariaLabel}
     >
       {rows.length === 0 ? (
-        <li className="app-sort-empty">无匹配项</li>
+        <li className="app-sort-empty" role="none">
+          无匹配项
+        </li>
       ) : (
         rows.map((row) => {
           if (row.kind === "top" || row.kind === "fallback") {
             const optionValue = row.kind === "top" ? "" : row.id;
             const selected = optionValue === value;
             return (
-              <li key={row.kind === "top" ? "top" : `fallback:${row.id}`}>
+              <li
+                key={row.kind === "top" ? "top" : `fallback:${row.id}`}
+                role="none"
+              >
                 <button
                   type="button"
-                  role="option"
+                  role="treeitem"
+                  aria-level={1}
                   aria-selected={selected}
                   className={selected ? "selected" : ""}
                   onClick={() => onChoose(optionValue)}
@@ -209,10 +240,15 @@ export function TodoParentList({
           const { node, expanded, hasChildren } = row;
           const selected = node.id === value;
           const indent = 4 + Math.max(0, node.depth - 1) * TODO_PARENT_INDENT;
+          const pathLabel = node.depth > 1 ? node.path.join(" / ") : node.title;
+          const optionAriaLabel = node.selectable
+            ? pathLabel
+            : `${pathLabel}，不可选：${node.reason ?? "条件不满足"}`;
           return (
             <li
               key={`node:${node.id}`}
               className="todo-parent-item"
+              role="none"
               data-todo-parent-id={node.id}
               data-depth={node.depth}
               data-selectable={node.selectable ? "true" : "false"}
@@ -222,9 +258,9 @@ export function TodoParentList({
                 {hasChildren ? (
                   <button
                     type="button"
+                    tabIndex={-1}
+                    aria-hidden="true"
                     className="todo-parent-toggle"
-                    aria-label={`${expanded ? "折叠" : "展开"} ${node.title}`}
-                    aria-expanded={expanded}
                     onClick={() => onToggle(node.id, expanded)}
                   >
                     {expanded ? (
@@ -241,17 +277,21 @@ export function TodoParentList({
                 )}
                 <button
                   type="button"
-                  role="option"
+                  role="treeitem"
+                  aria-level={node.depth}
+                  aria-expanded={hasChildren ? expanded : undefined}
+                  aria-label={optionAriaLabel}
                   aria-selected={selected}
                   aria-disabled={node.selectable ? undefined : true}
-                  disabled={!node.selectable}
                   data-tip={node.reason}
                   className={
                     "todo-parent-option" +
                     (selected ? " selected" : "") +
                     (node.selectable ? "" : " unavailable")
                   }
-                  onClick={() => onChoose(node.id)}
+                  onClick={() => {
+                    if (node.selectable) onChoose(node.id);
+                  }}
                 >
                   <span className="todo-parent-title">{node.title}</span>
                   {node.selectable ? null : (
@@ -296,6 +336,7 @@ export default function TodoParentPicker({
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const listId = useId();
   const [menuPos, setMenuPos] = useState<{
     left: number;
     top: number;
@@ -394,10 +435,20 @@ export default function TodoParentPicker({
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
+    // TodoDetail navigates between tasks on Up/Down. Stop those keys at the
+    // document while the menu is open even if focus left the portal (for
+    // example after clicking a disabled row), so the open editor stays put.
+    const onDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        event.stopPropagation();
+      }
+    };
+    document.addEventListener("keydown", onDocumentKeyDown);
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onDocumentKeyDown);
       window.removeEventListener("resize", place);
       window.removeEventListener("scroll", place, true);
     };
@@ -424,11 +475,73 @@ export default function TodoParentPicker({
         width: menuPos?.width,
         maxHeight: menuPos?.maxHeight ?? TODO_PARENT_MAX_HEIGHT,
       }}
+      onMouseDown={(event) => {
+        const target = event.target as HTMLElement | null;
+        if (!target || target === event.currentTarget) return;
+        if (
+          target.closest(
+            "input:not(:disabled), button[role='treeitem']:not(:disabled)",
+          )
+        ) {
+          return;
+        }
+        // Keep focus inside the menu when clicking labels, whitespace or the
+        // non-tabbable chevron so arrow-key navigation continues to work.
+        event.preventDefault();
+      }}
       onKeyDown={(event) => {
-        // TodoDetail navigates between tasks on Up/Down; keep those keys inside
-        // the menu when focus leaves the search field for a tree button.
-        if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+        const focusables = () =>
+          Array.from(
+            menuRef.current?.querySelectorAll<HTMLElement>(
+              "input:not(:disabled), button[role='treeitem']:not(:disabled)",
+            ) ?? [],
+          );
+        if (event.key === "Tab") {
+          const items = focusables();
+          if (items.length === 0) return;
+          event.preventDefault();
           event.stopPropagation();
+          const index = items.indexOf(document.activeElement as HTMLElement);
+          const next = event.shiftKey
+            ? index <= 0
+              ? items[items.length - 1]
+              : items[index - 1]
+            : index < 0 || index === items.length - 1
+              ? items[0]
+              : items[index + 1];
+          next?.focus();
+          return;
+        }
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault();
+          event.stopPropagation();
+          const items = focusables();
+          const index = items.indexOf(document.activeElement as HTMLElement);
+          const nextIndex = nextTodoParentFocusIndex(
+            items.length,
+            index,
+            event.key === "ArrowDown" ? 1 : -1,
+          );
+          if (nextIndex >= 0) items[nextIndex]?.focus();
+          return;
+        }
+        if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+          const active = document.activeElement as HTMLElement | null;
+          const treeitem = active?.closest<HTMLButtonElement>(
+            "button[role='treeitem']",
+          );
+          if (!treeitem || !menuRef.current?.contains(treeitem)) return;
+          const expanded = treeitem.getAttribute("aria-expanded");
+          const shouldToggle =
+            (event.key === "ArrowRight" && expanded === "false") ||
+            (event.key === "ArrowLeft" && expanded === "true");
+          if (!shouldToggle) return;
+          const nodeId = treeitem.closest<HTMLElement>("[data-todo-parent-id]")
+            ?.dataset.todoParentId;
+          if (!nodeId) return;
+          event.preventDefault();
+          event.stopPropagation();
+          toggle(nodeId, expanded === "true");
         }
       }}
     >
@@ -437,6 +550,7 @@ export default function TodoParentPicker({
         <input
           ref={searchRef}
           aria-label={`搜索${ariaLabel}`}
+          aria-controls={open ? listId : undefined}
           placeholder={searchPlaceholder ?? "搜索…"}
           value={query}
           onChange={(event) => {
@@ -445,7 +559,8 @@ export default function TodoParentPicker({
           }}
           onKeyDown={(event) => {
             if (event.key !== "Enter") return;
-            const first = firstTodoParentMatch(rows);
+            if (event.nativeEvent.isComposing) return;
+            const first = firstTodoParentMatch(rows, query);
             if (!first) return;
             event.preventDefault();
             choose(todoParentRowValue(first));
@@ -453,6 +568,7 @@ export default function TodoParentPicker({
         />
       </div>
       <TodoParentList
+        id={listId}
         ariaLabel={ariaLabel}
         rows={rows}
         value={value}
@@ -471,9 +587,10 @@ export default function TodoParentPicker({
         type="button"
         ref={triggerRef}
         className="app-sort-trigger"
-        aria-haspopup="listbox"
+        aria-haspopup="tree"
+        aria-controls={open ? listId : undefined}
         aria-expanded={open}
-        aria-label={ariaLabel}
+        aria-label={`${ariaLabel}：${triggerLabel}`}
         onClick={() => (open ? closeMenu() : openMenu())}
       >
         <span className="todo-parent-trigger-label">{triggerLabel}</span>

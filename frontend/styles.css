@@ -1225,7 +1225,7 @@ main > .page-heading { margin-bottom: 14px; }
    表面语言；单例提示由 tip.ts 挂到 body 上并按内容测量定位。 */
 .fg-tip[data-visible="0"] { opacity: 0; visibility: hidden; }
 .fg-tip {
-  position: fixed; z-index: 1000; transform: translateX(-50%);
+  position: fixed; z-index: 1100; transform: translateX(-50%);
   min-width: 132px; max-width: 300px; padding: 8px 10px;
   border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
   border-radius: var(--radius-md);

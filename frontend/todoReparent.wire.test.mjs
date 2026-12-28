@@ -63,18 +63,25 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
     expect(picker).toContain("filterTodoParentTree(nodes, query)");
     expect(picker).toContain("openTodoParentExpansion(nodes, value)");
     expect(picker).toContain("todoParentAncestorIds(nodes, value)");
-    expect(picker).toContain("firstTodoParentMatch(rows)");
+    expect(picker).toContain("firstTodoParentMatch(rows, query)");
+    expect(picker).toContain(
+      'document.addEventListener("keydown", onDocumentKeyDown)',
+    );
     expect(picker).toContain("resetTodoParentSearch");
     expect(picker).toContain("toggleTodoParentExpansion");
     expect(picker).toContain("flattenTodoParentRows(filtered, isExpanded)");
     expect(picker).toContain(
       "searchOverrides.get(id) ?? searchDefaultExpanded.has(id)",
     );
+    expect(picker).toContain('role="tree"');
+    expect(picker).toContain('role="treeitem"');
+    expect(picker).toContain("aria-level={node.depth}");
     expect(picker).toContain(
-      'aria-label={`${expanded ? "折叠" : "展开"} ${node.title}`}',
+      "aria-expanded={hasChildren ? expanded : undefined}",
     );
-    expect(picker).toContain("aria-expanded={expanded}");
-    expect(picker).toContain('aria-haspopup="listbox"');
+    expect(picker).toContain('aria-haspopup="tree"');
+    expect(picker).toContain("nextTodoParentFocusIndex");
+    expect(picker).toContain("event.nativeEvent.isComposing");
     expect(picker).toContain("createPortal(menu, document.body)");
   });
 
@@ -116,6 +123,7 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
     expect(styles).toContain(
       ".app-sort-trigger:active:not(:disabled) { transform: none; }",
     );
+    expect(styles).toMatch(/\.fg-tip\s*\{[^}]*z-index:\s*1100/);
   });
 
   it("README 说明修改父项与拖动层级", () => {
