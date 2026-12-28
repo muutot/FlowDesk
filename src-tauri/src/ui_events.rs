@@ -35,8 +35,10 @@ struct Subscription {
     stats: Option<JoinHandle<()>>,
     feedback: Option<JoinHandle<()>>,
     counts: Option<JoinHandle<()>>,
+    network: Option<JoinHandle<()>>,
     wants_feedback: bool,
     wants_counts: bool,
+    wants_network: bool,
 }
 impl Subscription {
     fn stop(&mut self) {
@@ -47,6 +49,9 @@ impl Subscription {
             task.abort();
         }
         if let Some(task) = self.counts.take() {
+            task.abort();
+        }
+        if let Some(task) = self.network.take() {
             task.abort();
         }
     }
@@ -88,6 +93,20 @@ impl UiEvents {
             .entry(window.label().into())
             .or_default()
             .wants_feedback = enabled;
+        self.sync(window, rt);
+    }
+    pub(crate) fn set_network_live(
+        &self,
+        window: &tauri::WebviewWindow,
+        rt: Arc<Runtime>,
+        enabled: bool,
+    ) {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(window.label().into())
+            .or_default()
+            .wants_network = enabled;
         self.sync(window, rt);
     }
     pub(crate) fn sync(&self, window: &tauri::WebviewWindow, rt: Arc<Runtime>) {
@@ -155,6 +174,26 @@ impl UiEvents {
                     let _ = window.emit("input-counts", updates);
                 }
             }));
+        }
+        if !sub.wants_network {
+            if let Some(task) = sub.network.take() {
+                task.abort();
+            }
+        } else if sub.network.is_none() {
+            let mut live = rt.network.subscribe_live();
+            let window = window.clone();
+            sub.network = Some(tauri::async_runtime::spawn(async move {
+                // Subscribe before snapshotting so a tick landing while the
+                // task starts stays queued; emit the current value first so a
+                // fresh window never waits for the next counter read.
+                let _ = window.emit("network-live", live.borrow_and_update().clone());
+                while live.changed().await.is_ok() {
+                    let _ = window.emit("network-live", live.borrow_and_update().clone());
+                }
+            }));
+            // A visible window switches the shared sampler to its 1 s cadence;
+            // wake it so it does not finish an existing 5 s tray sleep first.
+            rt.network.wake();
         }
         if !sub.wants_feedback {
             if let Some(task) = sub.feedback.take() {

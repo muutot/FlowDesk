@@ -1,5 +1,7 @@
 import {
   Activity,
+  ArrowDown,
+  ArrowUp,
   ArrowUpRight,
   Clock3,
   Keyboard,
@@ -16,7 +18,9 @@ import {
   RANGE_PRESETS,
   type RangePreset,
 } from "./lib";
-import type { Report, Status } from "./types";
+import type { NetworkReport, Report, Status } from "./types";
+import { formatBytes, formatRate, withLiveToday } from "./network";
+import { useNetworkLive } from "./useNetworkLive";
 import WindowDragRegion from "./WindowDragRegion";
 import { compactCount, floatingKeyCapCount } from "./compactCount";
 import { AppIcon } from "./AppIcon";
@@ -34,6 +38,9 @@ type Props = {
   onRangeChange: (preset: RangePreset) => void;
   onClose: () => void;
   onOpenMain: () => void;
+  networkReport?: NetworkReport | null;
+  networkLoading?: boolean;
+  networkError?: string;
 };
 
 export default function FloatingOverview({
@@ -48,7 +55,17 @@ export default function FloatingOverview({
   onRangeChange,
   onClose,
   onOpenMain,
+  networkReport = null,
+  networkLoading = false,
+  networkError = "",
 }: Props) {
+  const liveFromHook = useNetworkLive(!demo);
+  const networkLive = demo
+    ? (networkReport?.live ?? null)
+    : (liveFromHook ?? networkReport?.live ?? null);
+  const network = networkReport
+    ? withLiveToday(networkReport, networkLive)
+    : null;
   const current = report?.current;
   const keyEntries = current ? keyboardEntries(current.counts) : [];
   const topKeys = keyEntries.slice(0, 5);
@@ -199,6 +216,64 @@ export default function FloatingOverview({
                   </article>
                 ))}
               </div>
+
+              {(network || networkLoading || networkError) && (
+                <section
+                  className="floating-section floating-net-section"
+                  data-window-drag-blank
+                >
+                  <div
+                    className="floating-section-title"
+                    data-window-drag-blank
+                  >
+                    <div>
+                      <span>NETWORK TRAFFIC</span>
+                      <h2>网络流量</h2>
+                    </div>
+                    <div className="floating-net-speeds">
+                      <span
+                        data-tip={`下载速度 ${formatRate(networkLive?.down_bytes_per_sec ?? 0)}`}
+                      >
+                        <ArrowDown size={11} aria-hidden="true" />
+                        {formatRate(networkLive?.down_bytes_per_sec ?? 0)}
+                      </span>
+                      <span
+                        data-tip={`上传速度 ${formatRate(networkLive?.up_bytes_per_sec ?? 0)}`}
+                      >
+                        <ArrowUp size={11} aria-hidden="true" />
+                        {formatRate(networkLive?.up_bytes_per_sec ?? 0)}
+                      </span>
+                    </div>
+                  </div>
+                  {network ? (
+                    <div className="floating-net-totals">
+                      <span>
+                        今日下载
+                        <b>{formatBytes(network.today.down_bytes)}</b>
+                      </span>
+                      <span>
+                        今日上传
+                        <b>{formatBytes(network.today.up_bytes)}</b>
+                      </span>
+                      <span>
+                        本月
+                        <b>
+                          {formatBytes(
+                            network.month.down_bytes + network.month.up_bytes,
+                          )}
+                        </b>
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="floating-loading">
+                      <i />
+                      <span>
+                        {networkError || "正在读取网络流量…"}
+                      </span>
+                    </div>
+                  )}
+                </section>
+              )}
 
               <section
                 className="floating-section floating-trend"

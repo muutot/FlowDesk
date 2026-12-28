@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./styles.css";
 import "./floating-panel.css";
+import "./network.css";
 import { isTauri } from "@tauri-apps/api/core";
 
 // Set transparent host styling before the first WebView paint.

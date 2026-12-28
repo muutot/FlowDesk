@@ -123,6 +123,9 @@ pub struct Runtime {
     /// Foreground app usage-time sampler (independent SQLite store).
     foreground: Arc<crate::foreground_time::Sampler>,
     fg_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    /// Aggregate daily network traffic sampler (independent SQLite store).
+    pub network: Arc<crate::network_monitor::NetworkMonitor>,
+    network_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     pub config: Config,
     pub data_dir: PathBuf,
     /// Pending import checkpoint, mirrored to `data_dir/import_journal.json`
@@ -170,7 +173,7 @@ impl Runtime {
         crate::security::current_integrity()?.require_desktop_access()?;
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let dir = data_dir.clone();
-        let (config, db, data, activity, foreground_store_path) =
+        let (config, db, data, activity, foreground_store_path, network_store_path) =
             tokio::task::spawn_blocking(move || {
                 let (config, db_dir, _log_dir) = prepare_runtime_config(&dir, mode)?;
                 // Only portable desktop installs copy the old per-user
@@ -207,7 +210,8 @@ impl Runtime {
                 })?;
                 let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
                 let foreground_path = db_dir.join("foreground.sqlite");
-                Ok::<_, String>((config, db, data, activity, foreground_path))
+                let network_path = db_dir.join("network.sqlite");
+                Ok::<_, String>((config, db, data, activity, foreground_path, network_path))
             })
             .await
             .map_err(|e| {
@@ -234,6 +238,20 @@ impl Runtime {
         } else {
             None
         };
+        let data = Arc::new(RwLock::new(data));
+        let net_data = Arc::clone(&data);
+        let network_enabled = config.network.enabled;
+        let network = crate::network_monitor::NetworkMonitor::new(
+            &network_store_path,
+            &data_dir.join("network-settings.json"),
+            network_enabled,
+            Arc::new(move || net_data.read().paused),
+        )?;
+        let network_stop = if capture && network_enabled {
+            Some(network.spawn())
+        } else {
+            None
+        };
         let (shutdown, stop) = watch::channel(false);
         let (changes, _) = watch::channel(());
         let client_count = Arc::new(AtomicUsize::new(0));
@@ -242,12 +260,14 @@ impl Runtime {
             operation: Mutex::new(()),
             change_tx: changes.clone(),
             client_count: client_count.clone(),
-            data: Arc::new(RwLock::new(data)),
+            data,
             db: Arc::new(Mutex::new(db)),
             activity: Mutex::new(activity),
             app_monitor,
             foreground,
             fg_stop: Mutex::new(fg_stop),
+            network,
+            network_stop: Mutex::new(network_stop),
             config,
             data_dir,
             import_journal: Mutex::new(None),
@@ -282,19 +302,25 @@ impl Runtime {
         // backup/fallback sync work is not stranded while no new input arrives.
         self.db.lock().try_reconnect();
         // No-op saves must not rewrite the full day or invalidate caches.
-        if !self.data.read().has_pending_changes() && self.last_save_error.lock().is_none() {
+        let data_dirty =
+            self.data.read().has_pending_changes() || self.last_save_error.lock().is_some();
+        let network_dirty = self.network.has_pending();
+        if !data_dirty && !network_dirty {
             return Ok(());
         }
         let result: Result<(), String> = (|| {
-            let mut db = self.db.lock();
-            let batch = {
-                let mut data = self.data.write();
-                data.prepare_flush_checked(&db)?
-            };
-            batch.persist(&mut db)?;
-            drop(db);
-            self.activity.lock().flush(&batch.activity)?;
-            self.data.write().acknowledge_flush(&batch);
+            if data_dirty {
+                let mut db = self.db.lock();
+                let batch = {
+                    let mut data = self.data.write();
+                    data.prepare_flush_checked(&db)?
+                };
+                batch.persist(&mut db)?;
+                drop(db);
+                self.activity.lock().flush(&batch.activity)?;
+                self.data.write().acknowledge_flush(&batch);
+            }
+            self.network.flush()?;
             Ok(())
         })();
         match &result {
@@ -392,7 +418,17 @@ impl Runtime {
             .and_then(|r| r);
 
         match second {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                // Stop the network sampler only after both saves succeeded so
+                // a recoverable failure leaves it running with the save loop.
+                if let Some(flag) = self.network_stop.lock().take() {
+                    flag.store(false, Ordering::Relaxed);
+                }
+                if let Err(e) = self.network.finish() {
+                    twarn!("runtime", "网络流量结算失败: {e}");
+                }
+                Ok(())
+            }
             Err(e) => {
                 self.data.write().paused = previous_paused;
                 Err(e)
@@ -401,15 +437,23 @@ impl Runtime {
     }
     /// Synchronous, idempotent finalization for exits that bypass
     /// [`Runtime::stop`] (OS shutdown/logoff emits `RunEvent::Exit` without
-    /// `ExitRequested`). Both steps are attempted; a failure in one never
-    /// skips the other.
+    /// `ExitRequested`). Every step is attempted; a failure in one never
+    /// skips the others.
     pub fn finalize_on_exit(&self) -> Result<(), String> {
-        let flush_result = self.flush();
-        let foreground_result = self.foreground.finish();
-        match (flush_result, foreground_result) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(e), Ok(())) | (Ok(()), Err(e)) => Err(e),
-            (Err(flush), Err(foreground)) => Err(format!("{flush}; {foreground}")),
+        let mut errors = Vec::new();
+        if let Err(e) = self.flush() {
+            errors.push(e);
+        }
+        if let Err(e) = self.foreground.finish() {
+            errors.push(e);
+        }
+        if let Err(e) = self.network.finish() {
+            errors.push(e);
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
         }
     }
     /// Collector state the UI shows. Only fields something reads are built:
@@ -497,6 +541,26 @@ impl Runtime {
             "by_hour": by_hour, "categories_meta": categories_meta,
             "assignments": assignments,
         }))
+    }
+    /// Aggregate daily network traffic report (upload/download bytes),
+    /// independent of the input journal.
+    pub fn network_report(&self, start: &str, end: &str) -> Result<Value, String> {
+        let report = self.network.report(start, end)?;
+        serde_json::to_value(report).map_err(|e| e.to_string())
+    }
+    /// Change the adapter selection (`auto` / `all` / `specific` + GUID) and
+    /// persist it in `<data_dir>/network-settings.json`.
+    pub fn set_network_selection(
+        &self,
+        mode: &str,
+        adapter: Option<String>,
+    ) -> Result<Value, String> {
+        let selection = crate::network_monitor::NetworkSelection {
+            mode: mode.to_string(),
+            adapter,
+        };
+        let saved = self.network.set_selection(&selection)?;
+        serde_json::to_value(saved).map_err(|e| e.to_string())
     }
     // ---- User-defined foreground app categories ----------------------------
     fn category_store(&self) -> Arc<crate::categories::CategoryStore> {
@@ -598,6 +662,7 @@ impl Runtime {
     }
     pub fn set_paused(&self, paused: bool) -> Value {
         self.data.write().paused = paused;
+        self.network.wake();
         self.change_tx.send_modify(|_| ());
         self.status()
     }
@@ -608,6 +673,7 @@ impl Runtime {
             let mut d = self.data.write();
             d.paused = !d.paused;
         }
+        self.network.wake();
         self.change_tx.send_modify(|_| ());
         self.status()
     }
@@ -901,14 +967,18 @@ impl Runtime {
         drop(db);
         let activity = self.activity.lock();
         let foreground = self.foreground.snapshot()?;
+        let network_pending = self.network.has_pending();
+        let network = self.network.snapshot()?;
+        let unflushed = unflushed || network_pending;
         #[derive(serde::Serialize)]
-        struct Backup<A: serde::Serialize, F: serde::Serialize> {
+        struct Backup<A: serde::Serialize, F: serde::Serialize, N: serde::Serialize> {
             schema: &'static str,
             exported_at: String,
             legacy: Value,
             activity: A,
             metadata: Vec<DayMetadata>,
             foreground: F,
+            network: N,
             unflushed_snapshot: bool,
             save_error: Option<String>,
         }
@@ -919,6 +989,7 @@ impl Runtime {
             activity: activity.snapshot_rows(&pending),
             metadata,
             foreground,
+            network,
             unflushed_snapshot: unflushed,
             save_error,
         })
@@ -1127,6 +1198,18 @@ impl Runtime {
             } else {
                 None
             };
+        // Network traffic is optional too: old backups have no such field and
+        // importing one must not wipe already-collected traffic totals.
+        let network_rows: Option<Vec<crate::network_monitor::DailyTraffic>> =
+            if value.get("network").is_some() {
+                let rows: Vec<crate::network_monitor::DailyTraffic> =
+                    serde_json::from_value(value["network"].clone())
+                        .map_err(|e| format!("网络流量记录格式无效: {e}"))?;
+                crate::network_monitor::validate_backup_rows(&rows)?;
+                Some(rows)
+            } else {
+                None
+            };
         let mut journal =
             self.prepare_import_journal(&Self::import_signature(text, mode), mode)?;
         let paused = {
@@ -1183,6 +1266,12 @@ impl Runtime {
                 if !journal.is_done("foreground") {
                     self.foreground.import_backup(fg, mode)?;
                     self.record_import_stage(&mut journal, "foreground")?;
+                }
+            }
+            if let Some(net) = &network_rows {
+                if !journal.is_done("network") {
+                    self.network.import_backup(net, mode)?;
+                    self.record_import_stage(&mut journal, "network")?;
                 }
             }
             Ok::<_, String>(())
@@ -1247,6 +1336,9 @@ impl Runtime {
         loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
         *self.data.write() = loaded;
         self.clear_import_journal();
+        // Pick up the restored pause state promptly (and re-baseline counters
+        // after the import fence in `NetworkMonitor::import_backup`).
+        self.network.wake();
         Ok(())
     }
 }
@@ -1551,6 +1643,14 @@ mod tests {
             )
             .unwrap(),
             fg_stop: Mutex::new(None),
+            network: crate::network_monitor::NetworkMonitor::new(
+                Path::new(":memory:"),
+                Path::new(""),
+                Config::default().network.enabled,
+                Arc::new(|| false),
+            )
+            .unwrap(),
+            network_stop: Mutex::new(None),
             config: Config::default(),
             data_dir: PathBuf::new(),
             import_journal: Mutex::new(None),
@@ -2434,6 +2534,69 @@ mod tests {
         assert!(err.contains("readonly"), "{err}");
         assert!(!rt.data.read().has_pending_changes());
         assert_eq!(rt.db.lock().get_stats_for_day(&today).get("a"), Some(&7));
+    }
+
+    #[test]
+    fn network_backup_field_roundtrips_and_old_backups_keep_traffic() {
+        let rt = runtime();
+        let today = Local::now().format("%Y-%m-%d").to_string();
+        let backup = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": {"records": {}},
+            "activity": [],
+            "metadata": [],
+            "foreground": [],
+            "network": [
+                {"date": today.clone(), "up_bytes": 123, "down_bytes": 456},
+                {"date": "2020-01-02", "up_bytes": 1, "down_bytes": 2}
+            ]
+        })
+        .to_string();
+        rt.import(&backup, ImportMode::Overwrite).unwrap();
+        let report = rt.network_report(&today, &today).unwrap();
+        assert_eq!(report["today"]["up_bytes"], 123);
+        assert_eq!(report["today"]["down_bytes"], 456);
+        let exported: Value = serde_json::from_str(&rt.export().unwrap()).unwrap();
+        assert_eq!(
+            exported["network"],
+            json!([
+                {"date": "2020-01-02", "up_bytes": 1, "down_bytes": 2},
+                {"date": today.clone(), "up_bytes": 123, "down_bytes": 456}
+            ])
+        );
+
+        // Old backups without a network field keep collected traffic.
+        let old = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": {"records": {}},
+            "activity": [],
+            "metadata": [],
+            "foreground": []
+        })
+        .to_string();
+        rt.import(&old, ImportMode::Overwrite).unwrap();
+        assert_eq!(
+            rt.network_report(&today, &today).unwrap()["today"]["up_bytes"],
+            123
+        );
+
+        // Duplicate/invalid network rows are rejected before any stage runs.
+        let bad = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": {"records": {}},
+            "activity": [],
+            "metadata": [],
+            "network": [
+                {"date": "2020-01-02", "up_bytes": 1, "down_bytes": 2},
+                {"date": "2020-01-02", "up_bytes": 3, "down_bytes": 4}
+            ]
+        })
+        .to_string();
+        assert!(rt.import(&bad, ImportMode::Overwrite).is_err());
+        assert_eq!(
+            rt.network_report(&today, &today).unwrap()["today"]["up_bytes"],
+            123
+        );
     }
 
     #[test]

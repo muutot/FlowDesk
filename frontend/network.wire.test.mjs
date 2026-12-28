@@ -1,0 +1,206 @@
+import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+
+const read = (relative) =>
+  fs.readFileSync(new URL(relative, import.meta.url), "utf8");
+
+const main = read("../src-tauri/src/main.rs");
+const uiEvents = read("../src-tauri/src/ui_events.rs");
+const runtime = read("../src/" + "run" + "time.rs");
+const api = read("../src/api.rs");
+const monitor = read("../src/network_monitor.rs");
+const config = read("../src/config.rs");
+const lib = read("../src/lib.rs");
+const service = read("./service.ts");
+const useLive = read("./useNetworkLive.ts");
+const useReport = read("./useNetworkReport.ts");
+const app = read("./App.tsx");
+const mainTsx = read("./main.tsx");
+const floating = read("./FloatingOverview.tsx");
+const page = read("./NetworkPage.tsx");
+const css = read("./network.css");
+const cargo = read("../Cargo.toml");
+
+describe("网络流量 IPC 与事件接线", () => {
+  it("Rust 命令存在并在 generate_handler! 注册", () => {
+    expect(main).toContain("async fn get_network_report(");
+    expect(main).toContain("async fn set_network_selection(");
+    expect(main).toContain("async fn set_network_live(");
+    expect(main).toContain("rt.network_report(&start, &end)");
+    expect(main).toContain("rt.set_network_selection(&mode, adapter)");
+    const handlers = main.slice(
+      main.indexOf("generate_handler!["),
+      main.indexOf("])", main.indexOf("generate_handler![")),
+    );
+    for (const command of [
+      "get_network_report",
+      "set_network_selection",
+      "set_network_live",
+    ]) {
+      expect(handlers).toContain(command);
+    }
+  });
+
+  it("ui_events 按窗口可见性订阅 network-live 并释放", () => {
+    expect(uiEvents).toContain("set_network_live");
+    expect(uiEvents).toContain("wants_network");
+    expect(uiEvents).toContain("rt.network.subscribe_live()");
+    expect(uiEvents).toContain('window.emit("network-live"');
+    expect(uiEvents).toContain("rt.network.wake();");
+    expect(uiEvents).toContain("sub.network.take()");
+    expect(uiEvents).toContain("task.abort()");
+  });
+
+  it("前端 service 只在桌面端 invoke，演示模式走合成数据", () => {
+    const reportFn = service.slice(
+      service.indexOf("export async function getNetworkReport"),
+      service.indexOf("export async function setNetworkSelection"),
+    );
+    expect(reportFn).toContain('invoke("get_network_report", { start, end })');
+    expect(reportFn).toContain("if (demo) return demoNetworkReport(");
+    expect(reportFn).toContain("if (!desktop)");
+    const selectionFn = service.slice(
+      service.indexOf("export async function setNetworkSelection"),
+      service.indexOf("export async function setNetworkLive"),
+    );
+    expect(selectionFn).toContain(
+      'invoke("set_network_selection", { mode, adapter })',
+    );
+    expect(selectionFn).toContain("demoNetworkSelection");
+    const liveFn = service.slice(
+      service.indexOf("export async function setNetworkLive"),
+      service.indexOf("export async function setNetworkLive") + 200,
+    );
+    expect(liveFn).toContain('invoke("set_network_live", { enabled })');
+    expect(liveFn).toContain("if (desktop)");
+  });
+
+  it("实时事件订阅对可见性做门控并在卸载时退订", () => {
+    expect(useLive).toContain("const desktop = isTauri();");
+    expect(useLive).toContain('invoke<void>("set_network_live"');
+    expect(useLive).toContain('listen<NetworkLive>("network-live"');
+    expect(useLive).toContain("setEnabled(!document.hidden)");
+    expect(useLive).toContain("visibilitychange");
+    expect(useLive).toContain("off?.();");
+    expect(useLive).toContain("if (ready) setEnabled(false);");
+  });
+
+  it("历史报告钩子跳过隐藏窗口并限流普通刷新", () => {
+    expect(useReport).toContain("ORDINARY_REFRESH_MS = 15_000");
+    expect(useReport).toContain("if (!demo && document.hidden) return;");
+    expect(useReport).toContain('listen("stats-changed"');
+    expect(useReport).toContain("ordinary.schedule()");
+    expect(useReport).toContain("ordinary.cancel()");
+    expect(useReport).not.toContain("setInterval");
+  });
+});
+
+describe("网络流量桌面接线", () => {
+  it("runtime 启动采样、恢复/暂停唤醒、退出收尾并纳入备份导入", () => {
+    expect(lib).toContain("pub mod network_monitor;");
+    expect(runtime).toContain("NetworkMonitor::new(");
+    expect(runtime).toContain('db_dir.join("network.sqlite")');
+    expect(runtime).toContain('data_dir.join("network-settings.json")');
+    expect(runtime).toContain("self.network.flush()?");
+    expect(runtime).toContain("self.network.finish()");
+    expect(runtime).toContain("self.network.wake();");
+    expect(runtime).toContain("let network_pending = self.network.has_pending();");
+    expect(runtime).toContain("let network = self.network.snapshot()?;");
+    expect(runtime).toContain("self.network.import_backup(net, mode)");
+    expect(runtime).toMatch(/journal\.is_done\("network"\)|"network",\s*mode/);
+    expect(runtime).toContain("self.network.wake();");
+  });
+
+  it("HTTP API 暴露 /api/network 并校验日期", () => {
+    expect(api).toContain('.route("/api/network", get(get_network))');
+    expect(api).toContain("async fn get_network(");
+    expect(api).toContain("runtime.network_report(&start, &end)");
+  });
+
+  it("采样器遵守低频托盘与可见时 1 秒的节奏", () => {
+    expect(monitor).toContain("pub const SLOW_SAMPLE_MS: u64 = 5_000;");
+    expect(monitor).toContain("pub const FAST_SAMPLE_MS: u64 = 1_000;");
+    expect(monitor).toContain("pub const FLUSH_INTERVAL_MS: u64 = 30_000;");
+    expect(monitor).toContain("pub const MAX_RATE_GAP_MS: u64 = 60_000;");
+    expect(monitor).toContain("pub const AUTO_RESELECT_MS: u64 = 30_000;");
+    expect(monitor).toContain("live_tx.receiver_count() > 0");
+    expect(monitor).toContain("FreeMibTable(");
+    expect(monitor).toContain("GetIfTable2(&mut table)");
+    expect(monitor).toContain("NIIF_FILTER_INTERFACE");
+    expect(monitor).toContain("IF_TYPE_SOFTWARE_LOOPBACK");
+    expect(monitor).toContain("WITHOUT ROWID");
+    expect(monitor).toContain("verify_writable");
+    // 隐私约束：模块不读取连接内容，也不依赖任何抓包/网络请求库。
+    expect(monitor).not.toContain("reqwest");
+    expect(monitor).not.toContain("pcap");
+  });
+
+  it("配置默认开启网络流量采集且旧配置可反序列化", () => {
+    expect(config).toContain("pub struct NetworkConfig");
+    expect(config).toContain("#[serde(default)]");
+    expect(config).toContain("Self { enabled: true }");
+    expect(config).toContain("network_is_enabled_by_default_and_can_be_disabled");
+  });
+
+  it("Cargo 启用 IP Helper 与 NDIS 绑定", () => {
+    expect(cargo).toContain('"Win32_NetworkManagement_IpHelper"');
+    expect(cargo).toContain('"Win32_NetworkManagement_Ndis"');
+  });
+});
+
+describe("网络流量界面接线", () => {
+  it("App 注册网络流量导航、独立页面分支与总览卡片", () => {
+    expect(app).toContain(
+      '{ id: "network", label: "网络流量", en: "Network traffic", icon: Network }',
+    );
+    expect(app).toContain('import NetworkPage, { NetworkOverviewCard } from "./NetworkPage";');
+    expect(app).toContain('import { useNetworkReport } from "./useNetworkReport";');
+    expect(app).toContain("} = useNetworkReport(range, demo);");
+    expect(app).toContain('<NetworkPage');
+    expect(app).toContain("<NetworkOverviewCard");
+    expect(app).toContain('onOpen={() => setPage("network")}');
+    expect(app).toContain("onClick={refreshAll}");
+    // 悬浮总览模式也携带网络报表并共享同一刷新入口。
+    const networkHookAt = app.indexOf("useNetworkReport(range, demo)");
+    const panelEarlyReturnAt = app.lastIndexOf("if (panelMode)");
+    expect(networkHookAt).toBeGreaterThan(-1);
+    expect(panelEarlyReturnAt).toBeGreaterThan(networkHookAt);
+    const pageBranchAt = app.indexOf('page === "network" ?');
+    const loadingGateAt = app.indexOf("loading && !report ?");
+    expect(pageBranchAt).toBeGreaterThan(-1);
+    expect(loadingGateAt).toBeGreaterThan(pageBranchAt);
+    // 网络流量页继续使用全局时段选择条。
+    expect(app).toContain(
+      'page !== "settings" && page !== "foreground" && page !== "todos"',
+    );
+  });
+
+  it("样式入口、悬浮总览与页面共享格式化与实时叠加", () => {
+    expect(mainTsx).toContain('import "./network.css";');
+    expect(floating).toContain("useNetworkLive(!demo)");
+    expect(floating).toContain("withLiveToday(networkReport, networkLive)");
+    expect(floating).toContain("floating-net-section");
+    expect(floating).toContain("formatRate(");
+    expect(floating).toContain("formatBytes(");
+    expect(page).toContain("useNetworkLive(!demo)");
+    expect(page).toContain("withLiveToday(report, live)");
+    expect(page).toContain("networkChartDays(shown, live)");
+    expect(page).toContain("networkStatusLabel(");
+    expect(page).toContain("service.setNetworkSelection(");
+    expect(page).toContain("network-settings.json");
+  });
+
+  it("网络样式所有字号不小于 12px 且动画走 reduced-motion 兼容写法", () => {
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(clean).not.toContain("@keyframes");
+    for (const match of clean.matchAll(/font-size:\s*([^;]+);/g)) {
+      const value = match[1].trim();
+      const px = value.match(/^(\d+(?:\.\d+)?)px$/);
+      const rem = value.match(/^(\d+(?:\.\d+)?)rem$/);
+      if (px) expect(Number(px[1])).toBeGreaterThanOrEqual(12);
+      else if (rem) expect(Number(rem[1])).toBeGreaterThanOrEqual(0.75);
+      else if (value.includes("var(--font-")) continue;
+      else throw new Error("unexpected font-size: " + value);
+    }
+  });
+});

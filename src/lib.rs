@@ -10,6 +10,7 @@ pub mod foreground_time;
 pub mod listener;
 pub mod log;
 pub mod meeting;
+pub mod network_monitor;
 pub mod runtime;
 
 pub mod security;

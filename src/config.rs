@@ -19,6 +19,10 @@ pub struct Config {
     pub log: LogConfig,
     #[serde(default)]
     pub activity_archive: ActivityArchiveConfig,
+    /// Aggregate daily upload/download traffic counters sampled from the OS
+    /// network interface counters. Independent of the input journal.
+    #[serde(default)]
+    pub network: NetworkConfig,
     // Historical configs may still carry an `update_mode` key; it has had no
     // effect since saves became idempotent full-day replaces. Serde ignores
     // unknown fields by default, so no compat alias is needed here.
@@ -37,6 +41,19 @@ impl Default for ActivityArchiveConfig {
             enabled: false,
             keep_days: 180,
         }
+    }
+}
+
+/// Network traffic sampler toggle. The selected adapter is a local user
+/// preference kept separately in the data directory, not in config.json.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    pub enabled: bool,
+}
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 
@@ -118,6 +135,7 @@ impl Default for Config {
             save_interval_secs: default_save_interval(),
             log: LogConfig::default(),
             activity_archive: ActivityArchiveConfig::default(),
+            network: NetworkConfig::default(),
         }
     }
 }
@@ -140,6 +158,19 @@ mod tests {
         let selected: ActivityArchiveConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert!(selected.enabled);
         assert_eq!(selected.keep_days, 180);
+    }
+
+    #[test]
+    fn network_is_enabled_by_default_and_can_be_disabled() {
+        let old = serde_json::to_value(Config::default()).unwrap();
+        let mut old = old.as_object().unwrap().clone();
+        old.remove("network");
+        let config: Config = serde_json::from_value(serde_json::Value::Object(old)).unwrap();
+        assert!(config.network.enabled);
+        let disabled: NetworkConfig = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(!disabled.enabled);
+        let empty: NetworkConfig = serde_json::from_str("{}").unwrap();
+        assert!(empty.enabled);
     }
 
     #[test]

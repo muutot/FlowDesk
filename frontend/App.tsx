@@ -35,6 +35,7 @@ import {
   Minus,
   Maximize2,
   ListTodo,
+  Network,
 } from "lucide-react";
 import { version } from "../package.json";
 import { invoke } from "@tauri-apps/api/core";
@@ -87,6 +88,8 @@ import {
 import FloatingOverview from "./FloatingOverview";
 import CategorySettings from "./CategorySettings";
 import TodoPage from "./TodoPage";
+import NetworkPage, { NetworkOverviewCard } from "./NetworkPage";
+import { useNetworkReport } from "./useNetworkReport";
 import { AppIcon } from "./AppIcon";
 import { keyCapCount } from "./compactCount";
 import WindowDragRegion from "./WindowDragRegion";
@@ -139,6 +142,7 @@ const navigation = [
   { id: "keyboard", label: "键鼠热力", en: "Input map", icon: Keyboard },
   { id: "apps", label: "应用洞察", en: "Applications", icon: Layers },
   { id: "foreground", label: "前台时长", en: "Screen time", icon: Activity },
+  { id: "network", label: "网络流量", en: "Network traffic", icon: Network },
   { id: "sessions", label: "活动会话", en: "Sessions", icon: Clock3 },
   { id: "todos", label: "待办清单", en: "Todos", icon: ListTodo },
 ] as const;
@@ -410,6 +414,20 @@ export default function App() {
         const interactions = await invoke<{ ok: boolean }>(
           "smoke_desktop_actions",
         );
+        // Network traffic round trip: daily report, adapter selection and the
+        // live event subscription all go through the real IPC surface.
+        const network = await service.getNetworkReport(today, today, false);
+        const networkSelection = await service.setNetworkSelection(
+          "auto",
+          null,
+        );
+        await service.setNetworkLive(true);
+        await service.setNetworkLive(false);
+        const networkAfter = await service.getNetworkReport(
+          today,
+          today,
+          false,
+        );
         // To-do round trip: the store is the only feature that writes its own
         // JSON file, so the smoke run proves create -> list -> toggle -> rename
         // -> delete -> clear against the real IPC surface, not just a unit
@@ -634,6 +652,12 @@ export default function App() {
             ok:
               interactions.ok &&
               todos.ok &&
+              network.today.date === today &&
+              network.selection.mode === "auto" &&
+              networkSelection.mode === "auto" &&
+              networkAfter.selection.mode === "auto" &&
+              Array.isArray(archive.network) &&
+              Array.isArray(networkAfter.interfaces) &&
               status.paused &&
               !resumed.paused &&
               paused.paused &&
@@ -646,6 +670,9 @@ export default function App() {
               after.current.totals.total === 10,
             interactions,
             todos,
+            network,
+            networkSelection,
+            networkAfter,
             desktop: service.desktop,
             status,
             resumed,
@@ -758,6 +785,16 @@ export default function App() {
     loading,
     refresh: refreshData,
   } = useDashboardData(range, demo, fgRange, setAppIcons);
+  const {
+    report: networkReport,
+    error: networkError,
+    loading: networkLoading,
+    refresh: refreshNetwork,
+  } = useNetworkReport(range, demo);
+  const refreshAll = () => {
+    refreshData();
+    refreshNetwork();
+  };
   // Desktop error toasts are a UI concern; the data-refresh wiring
   // (stats-changed / focus / visibility) lives in useDashboardData.
   useEffect(() => {
@@ -798,7 +835,7 @@ export default function App() {
     try {
       const result = await fn();
       if (success && result !== false) setToast(success);
-      refreshData();
+      refreshAll();
     } catch (e) {
       setToast(String(e));
     } finally {
@@ -991,6 +1028,9 @@ export default function App() {
         onRangeChange={selectRange}
         onClose={closeFloatingOverview}
         onOpenMain={showMainWindow}
+        networkReport={networkReport}
+        networkLoading={networkLoading}
+        networkError={networkError}
       />
     );
   const averageSessionSeconds = current?.activity.sessions.length
@@ -1068,7 +1108,7 @@ export default function App() {
               className="icon-button"
               data-tip="刷新统计"
               aria-label="刷新统计"
-              onClick={refreshData}
+              onClick={refreshAll}
             >
               <RefreshCw size={17} className={loading ? "spinning" : ""} />
             </button>
@@ -1163,11 +1203,13 @@ export default function App() {
                         ? "哪些应用承载了你的输入？用真实活动看清工作分布。"
                         : page === "foreground"
                           ? "应用处于前台的时间——不要求输入，看完就读懂你的屏幕时间。"
-                          : page === "sessions"
-                            ? "以输入活动划分会话，回看一天中的连续工作片段。"
-                            : page === "todos"
-                              ? "与统计并排放的本地清单——只存本机，不记录输入内容。"
-                              : "把工作台调整成你喜欢的样子。"}
+                          : page === "network"
+                            ? "每日上传与下载总量——低频读取网卡累计字节，只留每天一行。"
+                            : page === "sessions"
+                              ? "以输入活动划分会话，回看一天中的连续工作片段。"
+                              : page === "todos"
+                                ? "与统计并排放的本地清单——只存本机，不记录输入内容。"
+                                : "把工作台调整成你喜欢的样子。"}
               </p>
             </div>
           </div>
@@ -1660,7 +1702,7 @@ export default function App() {
                         </h3>
                         <p className="backup-card-copy">
                           JSON
-                          备份包含日统计、应用统计、分钟活动明细、前台时长与尚未保存的内存数据，数据库保存失败时仍可导出；不包含待办清单、应用分类与偏好设置。CSV
+                          备份包含日统计、应用统计、分钟活动明细、前台时长、每日网络流量与尚未保存的内存数据，数据库保存失败时仍可导出；不包含待办清单、应用分类与偏好设置。CSV
                           导出当前所选时段的日总量与键位计数。
                         </p>
                         <div className="backup-card-actions">
@@ -1816,6 +1858,16 @@ export default function App() {
               key={demo ? "todos-demo" : "todos-live"}
               onToast={setToast}
             />
+          ) : page === "network" ? (
+            <NetworkPage
+              report={networkReport}
+              error={networkError}
+              loading={networkLoading}
+              demo={demo}
+              captureEnabled={status?.capture_enabled}
+              onRefresh={refreshAll}
+              onToast={setToast}
+            />
           ) : loading && !report ? (
             <div className="loading-state">
               <RefreshCw size={24} className="spinning" />
@@ -1837,7 +1889,7 @@ export default function App() {
                 <button
                   className="primary-button"
                   onClick={() =>
-                    service.desktop ? refreshData() : applyDemo(true)
+                    service.desktop ? refreshAll() : applyDemo(true)
                   }
                 >
                   {service.desktop ? "重试连接" : "打开演示预览"}
@@ -1854,6 +1906,13 @@ export default function App() {
               {page === "overview" && (
                 <>
                   <Metrics report={report} />
+                  <NetworkOverviewCard
+                    report={networkReport}
+                    loading={networkLoading}
+                    error={networkError}
+                    demo={demo}
+                    onOpen={() => setPage("network")}
+                  />
                   <div className="overview-grid">
                     <Panel
                       className="trend-panel"
@@ -2790,7 +2849,7 @@ export default function App() {
               <small>
                 {demo
                   ? "仅示例数据，不可导入真实数据库"
-                  : "历史日统计 + 分钟活动明细 + 前台时长 + 未保存数据，可恢复"}
+                  : "历史日统计 + 分钟活动明细 + 前台时长 + 网络流量 + 未保存数据，可恢复"}
               </small>
             </div>
             <ArrowUpRight size={18} />
@@ -2820,7 +2879,7 @@ export default function App() {
       {modal === "import" && (
         <Dialog title="确认恢复备份" onClose={() => setModal(null)}>
           <Note>
-            导入将替换文件中所含日期的日统计，以及相同分钟、相同应用的活动记录。文件以外的记录不会删除。请先导出一份当前的键鼠统计备份。
+            导入将替换文件中所含日期的日统计、每日网络流量，以及相同分钟、相同应用的活动记录。文件以外的记录不会删除。请先导出一份当前的键鼠统计备份。
           </Note>
           <p>
             重复恢复同一备份不会叠加计数。旧格式备份没有分钟活动记录，不会凭空补齐活跃时长。

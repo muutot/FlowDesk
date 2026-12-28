@@ -1,0 +1,485 @@
+import { describe, expect, it } from "vitest";
+import {
+  adapterLabel,
+  ALL_OPTION,
+  AUTO_OPTION,
+  fillNetworkDays,
+  formatBytes,
+  formatLinkSpeed,
+  formatRate,
+  networkAdapterOptions,
+  networkChartDays,
+  networkStatusLabel,
+  optionSelection,
+  selectionLabel,
+  selectionOption,
+  SPECIFIC_PREFIX,
+  sumTraffic,
+  withLiveToday,
+} from "./network";
+import { demoNetworkDay, demoNetworkReport } from "./networkDemo";
+import { dateKey } from "./lib";
+import type {
+  NetworkDaily,
+  NetworkInterfaceInfo,
+  NetworkLive,
+  NetworkReport,
+  NetworkSelection,
+} from "./types";
+
+const IFACE_WLAN: NetworkInterfaceInfo = {
+  id: "{wlan}",
+  name: "WLAN",
+  description: "Intel Wi-Fi",
+  if_type: 71,
+  is_up: true,
+  is_hardware: true,
+  link_speed_bps: 866_500_000,
+  in_octets: 1000,
+  out_octets: 500,
+  down_bytes_per_sec: 2048,
+  up_bytes_per_sec: 512,
+};
+
+const IFACE_ETH: NetworkInterfaceInfo = {
+  id: "{eth}",
+  name: "以太网",
+  description: "Realtek GbE",
+  if_type: 6,
+  is_up: false,
+  is_hardware: true,
+  link_speed_bps: 1_000_000_000,
+  in_octets: 0,
+  out_octets: 0,
+  down_bytes_per_sec: 0,
+  up_bytes_per_sec: 0,
+};
+
+const IFACE_TUN: NetworkInterfaceInfo = {
+  id: "{tun}",
+  name: "",
+  description: "Demo TUN",
+  if_type: 53,
+  is_up: true,
+  is_hardware: false,
+  link_speed_bps: 10_000_000_000,
+  in_octets: 100,
+  out_octets: 50,
+  down_bytes_per_sec: 1024,
+  up_bytes_per_sec: 256,
+};
+
+function makeLive(overrides: Partial<NetworkLive> = {}): NetworkLive {
+  return {
+    up_bytes_per_sec: 512,
+    down_bytes_per_sec: 2048,
+    today_date: "2026-12-27",
+    today_up_bytes: 50,
+    today_down_bytes: 60,
+    at_ms: 1,
+    paused: false,
+    enabled: true,
+    sampling: true,
+    error: null,
+    ...overrides,
+  };
+}
+
+function makeReport(overrides: Partial<NetworkReport> = {}): NetworkReport {
+  const days: NetworkDaily[] = [
+    { date: "2026-12-25", up_bytes: 10, down_bytes: 20 },
+    { date: "2026-12-26", up_bytes: 30, down_bytes: 40 },
+    { date: "2026-12-27", up_bytes: 50, down_bytes: 60 },
+  ];
+  return {
+    start: "2026-12-25",
+    end: "2026-12-27",
+    days,
+    range_up_bytes: 90,
+    range_down_bytes: 120,
+    today: { date: "2026-12-27", up_bytes: 50, down_bytes: 60 },
+    month: { month: "2026-12", up_bytes: 90, down_bytes: 120 },
+    total: { up_bytes: 1000, down_bytes: 2000 },
+    interfaces: [IFACE_WLAN, IFACE_ETH, IFACE_TUN],
+    selection: { mode: "auto", adapter: null },
+    live: makeLive(),
+    enabled: true,
+    sampling: true,
+    paused: false,
+    ...overrides,
+  };
+}
+
+describe("网络流量格式化", () => {
+  it("按 1024 进制格式化字节，非法与负数归零", () => {
+    expect(formatBytes(0)).toBe("0 B");
+    expect(formatBytes(-10)).toBe("0 B");
+    expect(formatBytes(Number.NaN)).toBe("0 B");
+    expect(formatBytes(Number.POSITIVE_INFINITY)).toBe("0 B");
+    expect(formatBytes(512)).toBe("512 B");
+    expect(formatBytes(1023)).toBe("1023 B");
+    expect(formatBytes(1024)).toBe("1.00 KB");
+    expect(formatBytes(1536)).toBe("1.50 KB");
+    expect(formatBytes(10 * 1024)).toBe("10.0 KB");
+    expect(formatBytes(150 * 1024)).toBe("150 KB");
+    expect(formatBytes(5 * 1024 ** 3)).toBe("5.00 GB");
+    expect(formatBytes(1024 ** 4)).toBe("1.00 TB");
+    expect(formatBytes(2048 * 1024 ** 5)).toBe("2048 PB");
+  });
+
+  it("速率带 /s，链路速率用十进制 bps", () => {
+    expect(formatRate(0)).toBe("0 B/s");
+    expect(formatRate(-1)).toBe("0 B/s");
+    expect(formatRate(2048)).toBe("2.00 KB/s");
+    expect(formatRate(1_500_000)).toBe("1.43 MB/s");
+    expect(formatLinkSpeed(0)).toBe("—");
+    expect(formatLinkSpeed(-1)).toBe("—");
+    expect(formatLinkSpeed(100)).toBe("100 bps");
+    expect(formatLinkSpeed(100_000)).toBe("100 Kbps");
+    expect(formatLinkSpeed(1_000_000)).toBe("1.0 Mbps");
+    expect(formatLinkSpeed(100_000_000)).toBe("100 Mbps");
+    expect(formatLinkSpeed(1_000_000_000)).toBe("1.0 Gbps");
+    expect(formatLinkSpeed(10_000_000_000)).toBe("10 Gbps");
+  });
+});
+
+describe("网络流量日期序列", () => {
+  it("补齐缺失日期并保留已有记录，跨月连续", () => {
+    const filled = fillNetworkDays("2026-02-27", "2026-03-02", [
+      { date: "2026-02-28", up_bytes: 5, down_bytes: 7 },
+    ]);
+    expect(filled.map((row) => row.date)).toEqual([
+      "2026-02-27",
+      "2026-02-28",
+      "2026-03-01",
+      "2026-03-02",
+    ]);
+    expect(filled[0]).toEqual({
+      date: "2026-02-27",
+      up_bytes: 0,
+      down_bytes: 0,
+    });
+    expect(filled[1]).toEqual({
+      date: "2026-02-28",
+      up_bytes: 5,
+      down_bytes: 7,
+    });
+    expect(filled[3].down_bytes).toBe(0);
+  });
+
+  it("起止倒置返回空数组，单日返回一行", () => {
+    expect(fillNetworkDays("2026-12-27", "2026-12-25", [])).toEqual([]);
+    expect(fillNetworkDays("2026-12-27", "2026-12-27", [])).toEqual([
+      { date: "2026-12-27", up_bytes: 0, down_bytes: 0 },
+    ]);
+  });
+
+  it("汇总上传与下载字节数", () => {
+    expect(
+      sumTraffic([
+        { date: "2026-12-26", up_bytes: 1, down_bytes: 2 },
+        { date: "2026-12-27", up_bytes: 3, down_bytes: 4 },
+      ]),
+    ).toEqual({ up_bytes: 4, down_bytes: 6 });
+    expect(sumTraffic([])).toEqual({ up_bytes: 0, down_bytes: 0 });
+  });
+});
+
+describe("网卡选择映射", () => {
+  it("自动、全部、指定网卡双向转换", () => {
+    expect(selectionOption({ mode: "auto", adapter: "ignored" })).toBe(
+      AUTO_OPTION,
+    );
+    expect(selectionOption({ mode: "all", adapter: "{wlan}" })).toBe(
+      ALL_OPTION,
+    );
+    expect(selectionOption({ mode: "specific", adapter: "{wlan}" })).toBe(
+      SPECIFIC_PREFIX + "{wlan}",
+    );
+    expect(selectionOption({ mode: "specific", adapter: "" })).toBe(
+      AUTO_OPTION,
+    );
+
+    expect(optionSelection(AUTO_OPTION)).toEqual({ mode: "auto", adapter: null });
+    expect(optionSelection(ALL_OPTION)).toEqual({ mode: "all", adapter: null });
+    expect(optionSelection(SPECIFIC_PREFIX + "{wlan}")).toEqual({
+      mode: "specific",
+      adapter: "{wlan}",
+    });
+    expect(optionSelection(SPECIFIC_PREFIX)).toEqual({
+      mode: "auto",
+      adapter: null,
+    });
+    expect(optionSelection("unknown")).toEqual({ mode: "auto", adapter: null });
+  });
+
+  it("列表选项包含自动、全部与每个网卡，断开网卡有标注", () => {
+    expect(adapterLabel(IFACE_WLAN)).toBe("WLAN · Intel Wi-Fi");
+    expect(adapterLabel(IFACE_ETH)).toBe("以太网 · Realtek GbE（未连接）");
+    expect(adapterLabel(IFACE_TUN)).toBe("Demo TUN");
+    const options = networkAdapterOptions([IFACE_WLAN, IFACE_ETH]);
+    expect(options).toEqual([
+      { value: AUTO_OPTION, label: "自动选择（优先物理网卡）" },
+      { value: ALL_OPTION, label: "全部已连接网卡" },
+      { value: SPECIFIC_PREFIX + "{wlan}", label: "WLAN · Intel Wi-Fi" },
+      {
+        value: SPECIFIC_PREFIX + "{eth}",
+        label: "以太网 · Realtek GbE（未连接）",
+      },
+    ]);
+  });
+
+  it("当前策略文字区分自动、全部、指定与不可用网卡", () => {
+    const interfaces = [IFACE_WLAN, IFACE_ETH];
+    expect(selectionLabel({ mode: "auto", adapter: null }, interfaces)).toBe(
+      "自动选择",
+    );
+    expect(selectionLabel({ mode: "all", adapter: null }, interfaces)).toBe(
+      "全部已连接网卡",
+    );
+    expect(
+      selectionLabel({ mode: "specific", adapter: "{wlan}" }, interfaces),
+    ).toBe("WLAN · Intel Wi-Fi");
+    expect(
+      selectionLabel({ mode: "specific", adapter: "{missing}" }, interfaces),
+    ).toBe("所选网卡当前不可用");
+  });
+});
+
+describe("实时数据叠加", () => {
+  it("今日在时段内时同步更新当日行、时段/本月/累计合计与实时块", () => {
+    const report = makeReport();
+    const live = makeLive({
+      today_up_bytes: 65,
+      today_down_bytes: 90,
+      up_bytes_per_sec: 4096,
+      down_bytes_per_sec: 8192,
+    });
+    const shown = withLiveToday(report, live);
+    expect(shown).not.toBe(report);
+    expect(shown.today).toEqual({
+      date: "2026-12-27",
+      up_bytes: 65,
+      down_bytes: 90,
+    });
+    expect(shown.days[2]).toEqual(shown.today);
+    expect(shown.days[0]).toEqual(report.days[0]);
+    expect(shown.range_up_bytes).toBe(105);
+    expect(shown.range_down_bytes).toBe(150);
+    expect(shown.month).toEqual({
+      month: "2026-12",
+      up_bytes: 105,
+      down_bytes: 150,
+    });
+    expect(shown.total).toEqual({
+      up_bytes: 1015,
+      down_bytes: 2030,
+    });
+    expect(shown.live).toBe(live);
+    expect(shown.start).toBe(report.start);
+  });
+
+  it("时段不包含今天时只更新本月/累计，不改动 days 与时段合计", () => {
+    const report = makeReport({
+      start: "2026-12-25",
+      end: "2026-12-26",
+      days: [
+        { date: "2026-12-25", up_bytes: 10, down_bytes: 20 },
+        { date: "2026-12-26", up_bytes: 30, down_bytes: 40 },
+      ],
+      range_up_bytes: 40,
+      range_down_bytes: 60,
+      month: { month: "2026-12", up_bytes: 90, down_bytes: 120 },
+    });
+    const live = makeLive({ today_up_bytes: 65, today_down_bytes: 90 });
+    const shown = withLiveToday(report, live);
+    expect(shown.days).toBe(report.days);
+    expect(shown.range_up_bytes).toBe(40);
+    expect(shown.range_down_bytes).toBe(60);
+    expect(shown.month.up_bytes).toBe(105);
+    expect(shown.month.down_bytes).toBe(150);
+    expect(shown.total).toEqual({ up_bytes: 1015, down_bytes: 2030 });
+  });
+
+  it("实时日期跨天时只替换 live，避免把新一天写进旧报表", () => {
+    const report = makeReport();
+    const live = makeLive({
+      today_date: "2026-12-28",
+      today_up_bytes: 1,
+      today_down_bytes: 2,
+    });
+    const shown = withLiveToday(report, live);
+    expect(shown.live).toBe(live);
+    expect(shown.today).toBe(report.today);
+    expect(shown.days).toBe(report.days);
+    expect(shown.total).toBe(report.total);
+  });
+
+  it("没有实时数据时原样返回", () => {
+    const report = makeReport();
+    expect(withLiveToday(report, null)).toBe(report);
+    expect(withLiveToday(report, undefined)).toBe(report);
+  });
+
+  it("图表行补齐整个时段并折叠进今日实时总量", () => {
+    const report = makeReport({
+      start: "2026-12-24",
+      end: "2026-12-27",
+      days: [
+        { date: "2026-12-26", up_bytes: 30, down_bytes: 40 },
+        { date: "2026-12-27", up_bytes: 50, down_bytes: 60 },
+      ],
+    });
+    const rows = networkChartDays(
+      report,
+      makeLive({ today_up_bytes: 70, today_down_bytes: 80 }),
+    );
+    expect(rows.map((row) => row.date)).toEqual([
+      "2026-12-24",
+      "2026-12-25",
+      "2026-12-26",
+      "2026-12-27",
+    ]);
+    expect(rows[0]).toEqual({
+      date: "2026-12-24",
+      up_bytes: 0,
+      down_bytes: 0,
+    });
+    expect(rows[2]).toEqual({
+      date: "2026-12-26",
+      up_bytes: 30,
+      down_bytes: 40,
+    });
+    expect(rows[3]).toEqual({
+      date: "2026-12-27",
+      up_bytes: 70,
+      down_bytes: 80,
+    });
+  });
+});
+
+describe("网络状态文案", () => {
+  it("按配置关闭、验证模式、暂停、未运行、正在采集依次判断", () => {
+    expect(
+      networkStatusLabel({
+        enabled: false,
+        sampling: true,
+        paused: false,
+        captureEnabled: false,
+      }),
+    ).toBe("网络流量采集已在配置中关闭");
+    expect(
+      networkStatusLabel({
+        enabled: true,
+        sampling: true,
+        paused: true,
+        captureEnabled: false,
+      }),
+    ).toBe("隔离验证模式 · 未启动网络采样");
+    expect(
+      networkStatusLabel({
+        enabled: true,
+        sampling: true,
+        paused: true,
+        captureEnabled: true,
+      }),
+    ).toBe("采集已暂停");
+    expect(
+      networkStatusLabel({
+        enabled: true,
+        sampling: false,
+        paused: false,
+        captureEnabled: true,
+      }),
+    ).toBe("网络采样器未运行");
+    expect(
+      networkStatusLabel({
+        enabled: true,
+        sampling: true,
+        paused: false,
+        captureEnabled: true,
+      }),
+    ).toBe("正在采集");
+    expect(
+      networkStatusLabel({ enabled: true, sampling: true, paused: false }),
+    ).toBe("正在采集");
+  });
+});
+
+describe("网络演示数据", () => {
+  it("同一天生成确定且正数的上下行流量", () => {
+    const a = demoNetworkDay("2026-12-23");
+    const b = demoNetworkDay("2026-12-23");
+    expect(a).toEqual(b);
+    expect(a.date).toBe("2026-12-23");
+    expect(a.down_bytes).toBeGreaterThan(a.up_bytes);
+    expect(a.up_bytes).toBeGreaterThan(0);
+    expect(demoNetworkDay("2026-12-24")).not.toEqual(a);
+  });
+
+  it("演示报表按所选时段逐日生成并保持合计自洽", () => {
+    const start = "2026-12-21";
+    const end = "2026-12-27";
+    const report = demoNetworkReport(start, end);
+    expect(report.start).toBe(start);
+    expect(report.end).toBe(end);
+    expect(report.days).toHaveLength(7);
+    expect(report.days[0].date).toBe(start);
+    expect(report.days[6].date).toBe(end);
+    const sums = sumTraffic(report.days);
+    expect(report.range_up_bytes).toBe(sums.up_bytes);
+    expect(report.range_down_bytes).toBe(sums.down_bytes);
+    expect(report.today.date).toBe(dateKey(new Date()));
+    expect(report.month.month).toBe(report.today.date.slice(0, 7));
+    expect(report.month.up_bytes).toBeGreaterThan(0);
+    expect(report.month.down_bytes).toBeGreaterThan(0);
+    expect(report.total.up_bytes).toBeGreaterThanOrEqual(sums.up_bytes);
+    expect(report.total.down_bytes).toBeGreaterThanOrEqual(sums.down_bytes);
+    expect(report.enabled).toBe(true);
+    expect(report.sampling).toBe(true);
+    expect(report.paused).toBe(false);
+    expect(report.live.today_date).toBe(report.today.date);
+    expect(report.live.today_up_bytes).toBe(report.today.up_bytes);
+    expect(report.live.today_down_bytes).toBe(report.today.down_bytes);
+    expect(report.interfaces.map((item) => item.name)).toEqual([
+      "WLAN",
+      "以太网",
+      "VPN 隧道",
+    ]);
+    expect(report.interfaces.some((item) => !item.is_up)).toBe(true);
+    expect(report.interfaces.some((item) => !item.is_hardware)).toBe(true);
+    expect(demoNetworkReport(start, end)).toEqual(report);
+  });
+
+  it("演示网卡选择改变实时速率与回显策略", () => {
+    const start = "2026-12-21";
+    const end = "2026-12-27";
+    const auto = demoNetworkReport(start, end);
+    expect(auto.selection).toEqual({ mode: "auto", adapter: null });
+    expect(auto.live.down_bytes_per_sec).toBe(1_480_000);
+    expect(auto.live.up_bytes_per_sec).toBe(96_000);
+
+    const all = demoNetworkReport(start, end, { mode: "all", adapter: null });
+    expect(all.selection).toEqual({ mode: "all", adapter: null });
+    expect(all.live.down_bytes_per_sec).toBe(1_480_000 + 1_120_000);
+    expect(all.live.up_bytes_per_sec).toBe(96_000 + 144_000);
+
+    const offline = demoNetworkReport(start, end, {
+      mode: "specific",
+      adapter: "{demo-eth}",
+    } satisfies NetworkSelection);
+    expect(offline.selection).toEqual({
+      mode: "specific",
+      adapter: "{demo-eth}",
+    });
+    expect(offline.live.down_bytes_per_sec).toBe(0);
+    expect(offline.live.up_bytes_per_sec).toBe(0);
+
+    const tunnel = demoNetworkReport(start, end, {
+      mode: "specific",
+      adapter: "{demo-tun}",
+    });
+    expect(tunnel.live.down_bytes_per_sec).toBe(1_120_000);
+    expect(tunnel.live.up_bytes_per_sec).toBe(144_000);
+  });
+});

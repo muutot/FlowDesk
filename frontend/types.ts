@@ -93,6 +93,57 @@ export type ForegroundReport = {
   categories_meta?: { id: string; name: string; color: string }[];
   assignments?: { app: string; category: string }[];
 };
+export type NetworkInterfaceInfo = {
+  id: string;
+  name: string;
+  description: string;
+  if_type: number;
+  is_up: boolean;
+  is_hardware: boolean;
+  link_speed_bps: number;
+  in_octets: number;
+  out_octets: number;
+  down_bytes_per_sec: number;
+  up_bytes_per_sec: number;
+};
+export type NetworkSelectionMode = "auto" | "all" | "specific";
+export type NetworkSelection = {
+  mode: NetworkSelectionMode;
+  adapter: string | null;
+};
+export type NetworkDaily = {
+  date: string;
+  up_bytes: number;
+  down_bytes: number;
+};
+export type NetworkLive = {
+  up_bytes_per_sec: number;
+  down_bytes_per_sec: number;
+  today_date: string;
+  today_up_bytes: number;
+  today_down_bytes: number;
+  at_ms: number;
+  paused: boolean;
+  enabled: boolean;
+  sampling: boolean;
+  error: string | null;
+};
+export type NetworkReport = {
+  start: string;
+  end: string;
+  days: NetworkDaily[];
+  range_up_bytes: number;
+  range_down_bytes: number;
+  today: NetworkDaily;
+  month: { month: string; up_bytes: number; down_bytes: number };
+  total: { up_bytes: number; down_bytes: number };
+  interfaces: NetworkInterfaceInfo[];
+  selection: NetworkSelection;
+  live: NetworkLive;
+  enabled: boolean;
+  sampling: boolean;
+  paused: boolean;
+};
 export type Status = {
   integrity?: { rid: number; label: string; desktop_access: boolean };
   capture_enabled?: boolean;
@@ -110,6 +161,7 @@ export type Page =
   | "keyboard"
   | "apps"
   | "foreground"
+  | "network"
   | "sessions"
   | "todos"
   | "settings";

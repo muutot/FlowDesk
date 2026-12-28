@@ -105,6 +105,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/daily-totals", get(get_daily_totals))
         .route("/api/daily-summary", get(get_daily_summary))
         .route("/api/daily-app-stats", get(get_daily_app_stats))
+        .route("/api/network", get(get_network))
         .route("/events", get(sse_handler))
         .route("/api/export", get(export_handler))
         .route("/api/export/progress", get(export_progress_handler))
@@ -278,6 +279,40 @@ async fn get_daily_app_stats(
         })
         .collect();
     Ok(Json(json!(series)))
+}
+
+/// Daily aggregate upload/download traffic plus live speed, range and
+/// all-time totals. Same report shape as the desktop `get_network_report`.
+async fn get_network(
+    State(state): State<AppState>,
+    Query(params): Query<HistoryParams>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
+        )
+    })?;
+    NaiveDate::parse_from_str(&params.end, "%Y-%m-%d").map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
+        )
+    })?;
+    let runtime = state.runtime.clone();
+    let start = params.start.clone();
+    let end = params.end.clone();
+    match tokio::task::spawn_blocking(move || runtime.network_report(&start, &end)).await {
+        Ok(Ok(report)) => Ok(Json(report)),
+        Ok(Err(err)) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": err})),
+        )),
+        Err(_) => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "Network report failed."})),
+        )),
+    }
 }
 
 async fn get_history(

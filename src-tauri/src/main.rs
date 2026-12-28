@@ -230,6 +230,38 @@ async fn get_foreground_time(
         .await
         .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+async fn get_network_report(
+    state: tauri::State<'_, DesktopState>,
+    start: String,
+    end: String,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.network_report(&start, &end))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn set_network_selection(
+    state: tauri::State<'_, DesktopState>,
+    mode: String,
+    adapter: Option<String>,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.set_network_selection(&mode, adapter))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn set_network_live(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DesktopState>,
+    ui: tauri::State<'_, ui_events::UiEvents>,
+    enabled: bool,
+) -> Result<(), String> {
+    ui.set_network_live(&window, state.0.clone(), enabled);
+    Ok(())
+}
 /// Display icons for foreground apps, resolved from running processes. Keyed
 /// by exe name; unresolvable apps are simply absent (frontend keeps avatars).
 /// Successful resolutions persist to `<data_dir>/icons/*.png` so apps that
@@ -750,11 +782,20 @@ async fn smoke_desktop_actions(
     .map_err(|e| e.to_string())??;
     actions.request(DesktopAction::OpenOverview).await?;
     actions.request(DesktopAction::CloseOverview).await?;
+    let rt = state.0.clone();
+    let network_report = tauri::async_runtime::spawn_blocking(move || {
+        rt.network_report("2000-01-01", "2100-01-01")
+            .map(|report| report["days"].is_array() && report["selection"]["mode"] == "auto")
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .unwrap_or(false);
+    let ok = toggled && panel_visible && restored && tray_registered && tray_visible;
     Ok(
-        serde_json::json!({"ok": toggled && panel_visible && restored && tray_registered && tray_visible,
+        serde_json::json!({"ok": ok && network_report,
         "tray_registered": tray_registered, "tray_visible": tray_visible,
         "pause_toggled": toggled, "panel_visible": panel_visible,
-        "main_restored": restored}),
+        "main_restored": restored, "network_report": network_report}),
     )
 }
 #[tauri::command]
@@ -1123,6 +1164,9 @@ fn main() {
             sync_ui_events,
             get_report,
             get_foreground_time,
+            get_network_report,
+            set_network_selection,
+            set_network_live,
             get_app_icons,
             list_categories,
             create_category,
