@@ -1,5 +1,6 @@
 ## [3.8.0]
 
+- (refactor) 前端 `TodoPage.tsx` 收敛为约 1100 行的组合根：列表行、详情遮罩/弹窗、删除确认、新建/筛选/周回顾弹窗移入独立组件，数据加载、详情控制器、列表模型、拖动、我的今天、筛选、新建、周回顾与快捷键逻辑移入独立 hook；状态归属与交互行为保持不变，源码断言测试改读 `todoPageSource` 组合源或所属模块。
 - (refactor) 前端 `App.tsx` 收敛为约 500 行的组合根：导航、冒烟脚本、窗口命令、环境/偏好/区间/前台视图/报表分析/应用视图/桌面设置/错误事件等逻辑移入独立 hook 与纯模块，设置各分区、六个仪表盘页面、侧边栏、窗口角落工具、标题、区间栏与弹窗移入独立组件；状态归属与调用顺序保持不变，源码断言测试改读按原布局拼接的 `appSource` 组合源或所属模块。
 - (refactor) 前端 `service.ts` 变为统一重导出出口，实现按领域移入 `frontend/service/`（运行时与演示开关、报表与状态、网络、分类、图标缓存、文件、设置、待办与演示待办、导入导出、会议、存储健康）；保持全部导出名、演示数据与 IPC 调用不变，源码断言测试改读对应模块或模块合并文本。
 - (refactor) 拆分 Rust 与前端大文件为按职责划分的模块：`flowdesk-todo` 的 `todo/`、`meeting/`、`todo_reminder/`，`flowdesk-db` 的 `orchestrator/`、`sqlite/`、`mongodb/`，`flowdesk-activity` 的 `analytics/`、`data/`、`activity_archive/`，`flowdesk-capture` 的 `foreground_time/`、`network_monitor/`，`flowdesk-log` 的轮转/初始化/panic 模块，根 crate 的 `runtime/`、`api/`，以及 `src-tauri/src/` 的 `app.rs`、`commands/`、`tray.rs`、`windows.rs` 等；前端 `components.tsx` 变为统一出口，实现移入 `frontend/components/`；公开路径、命令名与行为保持不变，相关源码断言测试改读模块树，README/DEVELOPMENT 同步结构说明。

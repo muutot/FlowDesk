@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { detailNavState } from "./todoDetailNav";
-import page from "./TodoPage.tsx?raw";
+import { todoPageSource as page } from "./todoPageSource.mjs";
 
 const detail = (
   id: string,

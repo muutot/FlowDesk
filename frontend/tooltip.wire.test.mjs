@@ -23,6 +23,12 @@ const TODO_VIEWS = [
   "TodoCalendar.tsx",
   "TodoQuadrants.tsx",
   "TodoArchive.tsx",
+  "TodoModal.tsx",
+  "TodoDeleteDialog.tsx",
+  "TodoListRow.tsx",
+  "TodoCreateDialog.tsx",
+  "TodoFilterDialog.tsx",
+  "TodoReviewDialog.tsx",
 ];
 
 const fgTipRule = () => {

@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { appSource as app } from "./appSource.mjs";
+import { todoPageSource } from "./todoPageSource.mjs";
 
-const page = fs.readFileSync(
-  new URL("./TodoPage.tsx", import.meta.url),
-  "utf8",
-);
+const page = todoPageSource;
 const workbench = fs.readFileSync(
   new URL("./TodoWorkbench.tsx", import.meta.url),
   "utf8",

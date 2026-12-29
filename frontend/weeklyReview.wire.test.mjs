@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { todoPageSource } from "./todoPageSource.mjs";
 
-const page = fs.readFileSync(
-  new URL("./TodoPage.tsx", import.meta.url),
-  "utf8",
-);
+const page = todoPageSource;
 const css = fs.readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
 describe("周回顾接线", () => {

@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { todoPageSource } from "./todoPageSource.mjs";
 
-const page = fs.readFileSync(
-  new URL("./TodoPage.tsx", import.meta.url),
-  "utf8",
-);
+const page = todoPageSource;
 
 describe("TodoPage 列表派生数据缓存与行渲染隔离", () => {
   it("搜索过滤、嵌套树只按各自输入 memo，且嵌套树只构建一次", () => {
@@ -40,13 +38,14 @@ describe("TodoPage 列表派生数据缓存与行渲染隔离", () => {
     expect(reviewStart).toBeGreaterThan(-1);
     expect(targetsStart).toBeGreaterThan(reviewStart);
     const reviewBlock = page.slice(reviewStart, targetsStart);
-    expect(reviewBlock).toContain('dialog?.kind === "review"');
+    expect(page).toContain('open: dialog?.kind === "review"');
+    expect(reviewBlock).toContain("open");
     expect(reviewBlock).toContain("weeklyReview(items, new Date())");
     const targetsBlock = page.slice(
       targetsStart,
       page.indexOf("const reviewTargetButton", targetsStart),
     );
-    expect(targetsBlock).toContain('dialog?.kind !== "review"');
-    expect(targetsBlock).toContain("[dialog?.kind, items, reviewData]");
+    expect(targetsBlock).toContain("if (!open)");
+    expect(targetsBlock).toContain("[open, items, reviewData]");
   });
 });

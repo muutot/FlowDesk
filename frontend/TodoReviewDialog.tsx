@@ -1,0 +1,231 @@
+import { useRef } from "react";
+import { X } from "lucide-react";
+import type { TodoItem } from "./types";
+import { formatDueLabel } from "./todos";
+import type {
+  WeeklyReview,
+  WeeklyReviewDecision,
+  WeeklyReviewStep,
+} from "./weeklyReview";
+import { DropdownSelect } from "./components";
+import { TodoModal } from "./TodoModal";
+
+export function TodoReviewDialog({
+  step: reviewStep,
+  decisions: reviewDecisions,
+  note: reviewNote,
+  choice: reviewChoice,
+  targetId: reviewTargetId,
+  data: reviewData,
+  targets: reviewTargets,
+  byId,
+  onStepChange: setReviewStep,
+  onNoteChange: setReviewNote,
+  onChoiceChange: setReviewChoice,
+  onTargetChange: setReviewTargetId,
+  onRecordDecision: recordReviewDecision,
+  onClose,
+}: {
+  step: WeeklyReviewStep;
+  decisions: WeeklyReviewDecision[];
+  note: string;
+  choice: string;
+  targetId: string | null;
+  data: WeeklyReview;
+  targets: Record<WeeklyReviewStep, TodoItem[]>;
+  byId: Map<string, TodoItem>;
+  onStepChange: (step: WeeklyReviewStep) => void;
+  onDecisionsChange: (decisions: WeeklyReviewDecision[]) => void;
+  onNoteChange: (note: string) => void;
+  onChoiceChange: (choice: string) => void;
+  onTargetChange: (id: string | null) => void;
+  onRecordDecision: () => void;
+  onClose: () => void;
+  onOpenCreate: () => void;
+}) {
+  const reviewTitleRef = useRef<HTMLHeadingElement>(null);
+  const reviewSteps: { key: WeeklyReviewStep; label: string }[] = [
+    { key: "inbox", label: "1 整理收集箱" },
+    { key: "overdue", label: "2 处理逾期" },
+    { key: "stale", label: "3 推进停滞" },
+    { key: "load", label: "4 检查负荷" },
+    { key: "next_week", label: "5 下周重点" },
+  ];
+  const reviewChoiceOptions: Record<WeeklyReviewStep, string[]> = {
+    inbox: ["归类", "安排日期", "删除"],
+    overdue: ["补做", "改真实截止", "取消截止"],
+    stale: ["补下一步", "重新安排", "放弃"],
+    load: ["减少安排", "保持", "拆分任务"],
+    next_week: ["选为重点", "保持", "移到下周"],
+  };
+  const reviewTargetButton = (target: TodoItem) => {
+    const selected = reviewTargetId === target.id;
+    return (
+      <li key={target.id}>
+        <button
+          type="button"
+          className="todo-review-target"
+          aria-pressed={selected}
+          aria-label={`${selected ? "取消选择" : "选择"}回顾对象：${target.title}`}
+          onClick={() => setReviewTargetId(selected ? null : target.id)}
+        >
+          <span className="todo-body">
+            <b>{target.title}</b>
+            {target.due_date && <small>{formatDueLabel(target)}</small>}
+          </span>
+          {selected && <span className="todo-review-selected">已选择</span>}
+        </button>
+      </li>
+    );
+  };
+  return (
+        <TodoModal
+          aria-label="周回顾"
+          className="todo-review-dialog"
+          initialFocusRef={reviewTitleRef}
+          onClose={onClose}
+        >
+          <div className="dialog-heading">
+            <h2 ref={reviewTitleRef} tabIndex={-1}>周回顾</h2>
+            <button
+              type="button"
+              className="icon-button"
+              aria-label="关闭周回顾"
+              onClick={onClose}
+            >
+              <X size={14} />
+            </button>
+          </div>
+          <p className="todo-filter-note">
+            {reviewData.start} ~ {reviewData.end} ·
+            手动整理与决定，不写入待办内容。
+          </p>
+          <div
+            className="todo-review-steps"
+            role="tablist"
+            aria-label="回顾步骤"
+          >
+            {reviewSteps.map((step) => (
+              <button
+                key={step.key}
+                type="button"
+                role="tab"
+                aria-selected={reviewStep === step.key}
+                className={reviewStep === step.key ? "selected" : ""}
+                onClick={() => {
+                  setReviewStep(step.key);
+                  setReviewChoice("");
+                  setReviewTargetId(null);
+                }}
+              >
+                {step.label}
+              </button>
+            ))}
+          </div>
+          <div className="todo-review-body" role="tabpanel">
+            {reviewStep === "load" ? (
+              <>
+                <p>
+                  本周估时{" "}
+                  {Math.round((reviewData.load.totalMinutes / 60) * 10) / 10}{" "}
+                  小时， 共 {reviewData.load.taskCount} 项带估时任务。
+                </p>
+                <div className="todo-review-load">
+                  {reviewData.load.byDay.map((day) => (
+                    <span
+                      key={day.date}
+                      aria-label={`${day.date} · ${day.minutes} 分钟`}
+                      data-tip={`${day.date} · ${day.minutes} 分钟`}
+                    >
+                      <i>{day.date.slice(5)}</i>
+                      <b
+                        style={{
+                          height: `${Math.min(100, day.minutes / 3)}%`,
+                        }}
+                      />
+                    </span>
+                  ))}
+                </div>
+                <div
+                  className="todo-review-targets"
+                  role="group"
+                  aria-label="选择本周估时任务"
+                >
+                  <ul className="todo-list">
+                    {reviewTargets.load.slice(0, 8).map(reviewTargetButton)}
+                  </ul>
+                </div>
+              </>
+            ) : (
+              <>
+                <p>
+                  {reviewStep === "inbox"
+                    ? `${reviewTargets.inbox.length} 项未安排任务等待整理。`
+                    : reviewStep === "overdue"
+                      ? `${reviewTargets.overdue.length} 项逾期，截止日不会被回顾改动。`
+                      : reviewStep === "stale"
+                        ? `${reviewTargets.stale.length} 项超过 14 天没有新进展。`
+                        : `${reviewTargets.next_week.length} 项高优先级任务可成为下周重点。`}
+                </p>
+                <ul className="todo-list">
+                  {reviewTargets[reviewStep]
+                    .slice(0, 8)
+                    .map(reviewTargetButton)}
+                </ul>
+              </>
+            )}
+            <label className="todo-review-choice">
+              本步决定
+              <DropdownSelect
+                ariaLabel="回顾决定"
+                value={reviewChoice}
+                options={[
+                  { value: "", label: "请选择" },
+                  ...reviewChoiceOptions[reviewStep].map((choice) => ({
+                    value: choice,
+                    label: choice,
+                  })),
+                ]}
+                onChange={setReviewChoice}
+              />
+            </label>
+            <label className="todo-review-note">
+              备注（可选）
+              <input
+                aria-label="回顾备注"
+                value={reviewNote}
+                onChange={(e) => setReviewNote(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="primary-button"
+              disabled={!reviewChoice}
+              onClick={recordReviewDecision}
+            >
+              记录决定
+            </button>
+          </div>
+          {reviewDecisions.length > 0 && (
+            <div className="todo-review-decisions" role="status">
+              <b>本轮决定 {reviewDecisions.length} 条</b>
+              {reviewDecisions.slice(-3).map((decision) => (
+                <span key={decision.id}>
+                  {
+                    reviewSteps.find((step) => step.key === decision.step)
+                      ?.label
+                  }{" "}
+                  · {decision.decision}
+                  <span className="todo-review-decision-target">
+                    {decision.targetId
+                      ? (byId.get(decision.targetId)?.title ?? "已移除的对象")
+                      : "未选择对象"}
+                  </span>
+                  {decision.note ? ` · ${decision.note}` : ""}
+                </span>
+              ))}
+            </div>
+          )}
+        </TodoModal>
+  );
+}

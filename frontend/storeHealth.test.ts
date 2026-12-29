@@ -4,7 +4,7 @@ import {
   isStoreUnhealthy,
   storeHealthWarnings,
 } from "./storeHealth";
-import page from "./TodoPage.tsx?raw";
+import { todoPageSource as page } from "./todoPageSource.mjs";
 import serviceSource from "./service/storeHealth.ts?raw";
 import typesSource from "./types.ts?raw";
 

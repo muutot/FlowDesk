@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { todoPageSource } from "./todoPageSource.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
 const detail = read("./TodoDetail.tsx");
-const page = read("./TodoPage.tsx");
+const page = todoPageSource;
 
 function sliceBetween(text, startMarker, endMarker) {
   const start = text.indexOf(startMarker);
@@ -88,7 +89,7 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
     const saveEdit = sliceBetween(
       page,
       "const saveEdit = useCallback(",
-      "const stats = todoStats",
+      "const pendingDelete",
     );
     expect(saveEdit).toContain("if (title === item.title) {");
     expect(saveEdit.match(/setEditingId\(null\)/g) ?? []).toHaveLength(2);

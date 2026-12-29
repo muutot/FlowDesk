@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { nextTabIndex, restoreModalFocus } from "./modalFocus";
-import todoPage from "./TodoPage.tsx?raw";
+import { todoPageSource as todoPage } from "./todoPageSource.mjs";
 import todoDetail from "./TodoDetail.tsx?raw";
 
 describe("nextTabIndex", () => {

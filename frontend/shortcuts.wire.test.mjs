@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { todoPageSource } from "./todoPageSource.mjs";
 
-const page = fs.readFileSync(
-  new URL("./TodoPage.tsx", import.meta.url),
-  "utf8",
-);
+const page = todoPageSource;
 
 describe("清单快捷键接线", () => {
   it("输入控件或弹窗打开时不劫持按键", () => {

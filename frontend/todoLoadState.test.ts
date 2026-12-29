@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { resolveListLoadState } from "./todoLoadState";
-import page from "./TodoPage.tsx?raw";
+import { todoPageSource as page } from "./todoPageSource.mjs";
 import archive from "./TodoArchive.tsx?raw";
 
 describe("resolveListLoadState", () => {

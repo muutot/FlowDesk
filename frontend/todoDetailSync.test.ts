@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { decideDetailAfterReload } from "./todoDetailSync";
 import type { TodoItem } from "./types";
-import page from "./TodoPage.tsx?raw";
+import { todoPageSource as page } from "./todoPageSource.mjs";
 
 const todo = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
   id,

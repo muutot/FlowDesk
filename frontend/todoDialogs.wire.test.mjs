@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { todoPageSource } from "./todoPageSource.mjs";
 
-const page = fs.readFileSync(
-  new URL("./TodoPage.tsx", import.meta.url),
-  "utf8",
-);
+const page = todoPageSource;
 
 describe("待办全局弹窗不依赖当前分组", () => {
   it("新建待办、周回顾、筛选编辑、清空已完成与删除确认挂载在根层", () => {

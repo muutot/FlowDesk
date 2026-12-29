@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TodoItem } from "./types";
-import todoPageSource from "./TodoPage.tsx?raw";
+import { todoPageSource } from "./todoPageSource.mjs";
 import { canJoinMyDay, shiftDay } from "./todos";
 import {
   MY_DAY_FOCUS_MAX,

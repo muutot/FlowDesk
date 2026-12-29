@@ -5,6 +5,7 @@ import { readRustTree } from "./rustModule.mjs";
 import { readRustModule } from "./rustModule.mjs";
 import { readModuleSources } from "./sourceFiles.mjs";
 import { appSource } from "./appSource.mjs";
+import { todoPageSource } from "./todoPageSource.mjs";
 
 const source = readFileSync(
   new URL("./DateField.tsx", import.meta.url),
@@ -25,7 +26,7 @@ describe("日历普通分桶只显示父项", () => {
 });
 
 describe("已完成项移到归档页签管理", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
   const archive = readFileSync(
     new URL("./TodoArchive.tsx", import.meta.url),
     "utf8",
@@ -44,7 +45,7 @@ describe("已完成项移到归档页签管理", () => {
 });
 
 describe("父项进度只数子项，不含父项", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
 
   it("分子分母都只看子项统计，不含父项", () => {
     expect(page).toContain("const childStat = summary?.children[item.id];");
@@ -70,7 +71,7 @@ describe("归档只画顶层行，不渲染子项", () => {
 });
 
 describe("进展计数合到详情按钮", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
 
   it("无详情字样，按钮直接显示 N 条进展", () => {
     expect(page).toContain("{item.progress.length} 条进展");
@@ -81,7 +82,7 @@ describe("进展计数合到详情按钮", () => {
 });
 
 describe("行内编辑与详情不重复", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
 
   it("铅笔按钮启动行内标题编辑，而非再开一次详情", () => {
     const pencil = page.indexOf('aria-label="编辑标题"');
@@ -147,7 +148,7 @@ describe("重复字段用主题下拉", () => {
 });
 
 describe("四项竞品能力接线", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
   const quadrants = readFileSync(
     new URL("./TodoQuadrants.tsx", import.meta.url),
     "utf8",
@@ -201,7 +202,7 @@ describe("四项竞品能力接线", () => {
 });
 
 describe("清单列表无嵌套 li", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
   const archive = readFileSync(
     new URL("./TodoArchive.tsx", import.meta.url),
     "utf8",
@@ -243,7 +244,7 @@ describe("日期时间六框与穿透修复", () => {
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
   const todosTs = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
 
   it("DateField 文本改动回写父 draft（修保存无提示）", () => {
@@ -289,7 +290,7 @@ describe("日期时间六框与穿透修复", () => {
 });
 
 describe("导出导入与快捷键接线", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
   const svc = readModuleSources(new URL("./service.ts", import.meta.url));
   const detail = readFileSync(
     new URL("./TodoDetail.tsx", import.meta.url),
@@ -362,7 +363,7 @@ describe("导出导入与快捷键接线", () => {
 });
 
 describe("智能视图与排序同行", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
   const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("筛选在左、排序与新增在右，共用 todo-list-toolbar 一行", () => {
@@ -393,7 +394,7 @@ describe("智能视图与排序同行", () => {
 });
 
 describe("清单页签紧凑布局", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
   const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("紧凑样式只作用于 todo-list-tab", () => {
@@ -406,7 +407,7 @@ describe("清单页签紧凑布局", () => {
 });
 
 describe("竞品深挖五项接线", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
   const detail = readFileSync(
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
@@ -463,7 +464,7 @@ describe("竞品深挖五项接线", () => {
 });
 
 describe("清单页键盘快捷键", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
 
   it("焦点在可编辑控件或弹窗时让位", () => {
     expect(page).toContain('window.addEventListener("keydown", onKey)');
@@ -626,7 +627,7 @@ describe("详情页为顶部四页签结构", () => {
 });
 
 describe("行内有独立详情图标", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
 
   it("详情/标题编辑/删除各自有独立按钮", () => {
     expect(page).toContain('aria-label="打开详情"');
@@ -650,7 +651,7 @@ describe("归档项显示子项数", () => {
 });
 
 describe("有子项删除需确认", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
 
   it("删除守卫检查子项，确认框只在有子项时弹出", () => {
     expect(page).toContain("candidate.parent_id === item.id");
@@ -662,7 +663,7 @@ describe("有子项删除需确认", () => {
 });
 
 describe("进展按钮进入进展页签且倒序", () => {
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
   const detail = readFileSync(
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
@@ -710,7 +711,7 @@ describe("子项详情显示父项并可跳转", () => {
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
-  const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
+  const page = todoPageSource;
 
   it("详情接收 parent 并提供跳转回调", () => {
     expect(detail).toContain("parent: TodoItem | null");

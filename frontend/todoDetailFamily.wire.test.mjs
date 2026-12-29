@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { todoPageSource } from "./todoPageSource.mjs";
 
 const read = (name) =>
   fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
-const page = read("TodoPage.tsx");
+const page = todoPageSource;
 const detail = read("TodoDetail.tsx");
 const family = read("todoDetailFamily.ts");
 
