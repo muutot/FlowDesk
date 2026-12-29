@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { nextTabIndex, restoreModalFocus } from "./modalFocus";
 import { todoPageSource as todoPage } from "./todoPageSource.mjs";
-import todoDetail from "./TodoDetail.tsx?raw";
+import todoMeetingPicker from "./TodoMeetingPicker.tsx?raw";
+import { todoDetailSource as todoDetail } from "./todoDetailSource.mjs";
 
 describe("nextTabIndex", () => {
   it("空列表返回 -1", () => {
@@ -111,9 +112,9 @@ describe("待办弹窗、详情与会议选择器共用模态焦点契约", () =
   it("会议选择器复用共享焦点 hook 与搜索框初始焦点", () => {
     expect(todoDetail).toContain('from "./modalFocus"');
     const picker = sliceBetween(
-      todoDetail,
+      todoMeetingPicker,
       "function MeetingPickerFocus(",
-      "export default function TodoDetail",
+      "export function TodoMeetingPicker",
     );
     expect(picker).toContain("useModalFocus(panelRef, initialFocusRef);");
     expect(todoDetail).toContain("<MeetingPickerFocus");

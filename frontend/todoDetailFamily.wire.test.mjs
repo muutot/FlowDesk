@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { todoPageSource } from "./todoPageSource.mjs";
+import { todoDetailSource } from "./todoDetailSource.mjs";
 
 const read = (name) =>
   fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 const page = todoPageSource;
-const detail = read("TodoDetail.tsx");
+const detail = todoDetailSource;
 const family = read("todoDetailFamily.ts");
 
 describe("待办详情显示已完成子项：接线", () => {

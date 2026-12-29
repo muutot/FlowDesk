@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { todoDetailSource } from "./todoDetailSource.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
-const detail = read("./TodoDetail.tsx");
+const detailSource = todoDetailSource;
+const detailFile = read("./TodoDetail.tsx");
+const progressHook = read("./useTodoProgressEditor.ts");
+const subsHook = read("./useTodoDetailSubs.ts");
 const todos = read("./todos.ts");
 
 function sliceBetween(text, startMarker, endMarker) {
@@ -17,9 +21,9 @@ function sliceBetween(text, startMarker, endMarker) {
 describe("详情写操作成功后才清空输入并校验子项上限", () => {
   it("run 只在写入成功后返回 true，刷新失败单独报错", () => {
     const run = sliceBetween(
-      detail,
+      detailFile,
       "const run = async (",
-      "const toggleMeetingLink",
+      "const validateDraft",
     );
     expect(run).toContain("): Promise<boolean> => {");
     expect(run).toContain("await fn();");
@@ -38,9 +42,9 @@ describe("详情写操作成功后才清空输入并校验子项上限", () => {
 
   it("addProgress 只在 run 成功分支清空进展草稿", () => {
     const addProgress = sliceBetween(
-      detail,
+      progressHook,
       "const addProgress = () => {",
-      "const addSub = () => {",
+      "const startProgressEdit =",
     );
     const runStart = addProgress.indexOf("void run(");
     expect(runStart).toBeGreaterThan(-1);
@@ -56,25 +60,25 @@ describe("详情写操作成功后才清空输入并校验子项上限", () => {
     expect(todos).toContain(
       'export const TODO_TOO_MANY_CHILDREN_ERROR = "同一父待办下最多 100 个子项";',
     );
-    expect(detail).toContain("const subTargetDirectCount = subTargetNode");
-    expect(detail).toContain("subTargetNode.children.length");
-    expect(detail).toContain("stats.total;");
-    expect(detail).toContain(
+    expect(detailSource).toContain("const subTargetDirectCount = subTargetNode");
+    expect(detailSource).toContain("subTargetNode.children.length");
+    expect(detailSource).toContain("stats.total;");
+    expect(detailSource).toContain(
       "const subTargetFull = subTargetDirectCount >= TODO_MAX_CHILDREN;",
     );
-    expect(detail).toContain(
+    expect(detailSource).toContain(
       "const subTargetAcceptsChildren = subParentCanAdd && !subTargetFull;",
     );
-    expect(detail).toContain("disabled={!subTargetAcceptsChildren}");
-    expect(detail).toContain(
+    expect(detailSource).toContain("disabled={!subTargetAcceptsChildren}");
+    expect(detailSource).toContain(
       "busy || !subDraft.trim() || !subTargetAcceptsChildren",
     );
-    expect(detail).toContain("? TODO_TOO_MANY_CHILDREN_ERROR");
+    expect(detailSource).toContain("? TODO_TOO_MANY_CHILDREN_ERROR");
 
     const addSub = sliceBetween(
-      detail,
+      subsHook,
       "const addSub = () => {",
-      "const startProgressEdit =",
+      "const startSubTarget =",
     );
     expect(addSub).toContain("if (subTargetFull) {");
     expect(addSub).toContain("setError(TODO_TOO_MANY_CHILDREN_ERROR);");
@@ -89,7 +93,7 @@ describe("详情写操作成功后才清空输入并校验子项上限", () => {
 
   it("saveProgressEdit 缺失条目先清编辑态，更新成功后退出编辑，失败保留草稿", () => {
     const saveProgress = sliceBetween(
-      detail,
+      progressHook,
       "const saveProgressEdit = (index: number) => {",
       "const deleteProgress =",
     );
@@ -113,12 +117,12 @@ describe("详情写操作成功后才清空输入并校验子项上限", () => {
   });
 
   it("详情截止草稿与时长校验使用共享 helper，非整数时长不会进入 patch 保存", () => {
-    expect(detail).toContain("const due = normalizeDueDraft(date, time);");
-    expect(detail).toContain("due_date: due.date,");
-    expect(detail).toContain("due_time: due.time,");
-    expect(detail).toContain(
+    expect(detailSource).toContain("const due = normalizeDueDraft(date, time);");
+    expect(detailSource).toContain("due_date: due.date,");
+    expect(detailSource).toContain("due_time: due.time,");
+    expect(detailSource).toContain(
       "const durationError = validateTodoDuration(draft.duration_minutes);",
     );
-    expect(detail).toContain("if (durationError) return durationError;");
+    expect(detailSource).toContain("if (durationError) return durationError;");
   });
 });

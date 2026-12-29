@@ -7,6 +7,7 @@ import {
   resolveDetailKeyAction,
 } from "./escapeLayer";
 import { todoPageSource } from "./todoPageSource.mjs";
+import { todoDetailSource } from "./todoDetailSource.mjs";
 
 function makeEvent(key, options = {}) {
   const event = {
@@ -170,7 +171,7 @@ describe("弹层与详情页 Escape 接线", () => {
   );
   const dateField = read("DateField.tsx");
   const dateTimeFields = read("DateTimeFields.tsx");
-  const detail = read("TodoDetail.tsx");
+  const detail = todoDetailSource;
   const meetings = read("TodoMeetings.tsx");
   const page = todoPageSource;
 

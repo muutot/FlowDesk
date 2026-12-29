@@ -1,10 +1,15 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { todoPageSource } from "./todoPageSource.mjs";
+import { todoDetailSource } from "./todoDetailSource.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
-const detail = read("./TodoDetail.tsx");
+const detailSource = todoDetailSource;
+const detailFile = read("./TodoDetail.tsx");
+const progressHook = read("./useTodoProgressEditor.ts");
+const subsHook = read("./useTodoDetailSubs.ts");
+const meetingHook = read("./useTodoMeetingLinks.ts");
 const page = todoPageSource;
 
 function sliceBetween(text, startMarker, endMarker) {
@@ -18,9 +23,9 @@ function sliceBetween(text, startMarker, endMarker) {
 describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
   it("run 返回布尔并上报忙碌与错误，刷新失败不改变写入成功结果", () => {
     const run = sliceBetween(
-      detail,
+      detailFile,
       "const run = async (",
-      "const toggleMeetingLink",
+      "const validateDraft",
     );
     expect(run).toContain("): Promise<boolean> => {");
     expect(run).toContain("onBusyChange?.(true);");
@@ -38,31 +43,31 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
     expect(changedBlock).toContain("setError(String(changedError));");
     expect(changedBlock).toContain("onError?.(String(changedError));");
     expect(changedBlock).not.toContain("return false;");
-    expect(detail).toContain("onBusyChange?: (busy: boolean) => void;");
-    expect(detail).toContain("onError?: (message: string) => void;");
+    expect(detailSource).toContain("onBusyChange?: (busy: boolean) => void;");
+    expect(detailSource).toContain("onError?: (message: string) => void;");
   });
 
   it("addProgress/addSub/saveProgressEdit/saveChildEdit 只在成功分支清理输入或编辑态", () => {
     const addProgress = sliceBetween(
-      detail,
+      progressHook,
       "const addProgress = () => {",
-      "const addSub = () => {",
+      "const startProgressEdit =",
     );
     expect(addProgress.slice(addProgress.indexOf("void run("))).toMatch(
       /\.then\(\s*\(ok\) => \{\s*if \(ok\) setProgressDraft\(""\);\s*\}\);/,
     );
 
     const addSub = sliceBetween(
-      detail,
+      subsHook,
       "const addSub = () => {",
-      "const startProgressEdit =",
+      "const startSubTarget =",
     );
     expect(addSub.slice(addSub.indexOf("void run("))).toMatch(
       /\.then\(\s*\(ok\) => \{\s*if \(ok\) setSubDraft\(""\);\s*\}\);/,
     );
 
     const saveProgress = sliceBetween(
-      detail,
+      progressHook,
       "const saveProgressEdit = (index: number) => {",
       "const deleteProgress =",
     );
@@ -71,9 +76,9 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
     );
 
     const saveChild = sliceBetween(
-      detail,
+      subsHook,
       "const saveChildEdit = (child: TodoItem) => {",
-      "const finishDrag =",
+      "return {",
     );
     expect(saveChild).toContain("if (title === child.title) {");
     expect(saveChild).toContain("setEditingChildId(null);");
@@ -105,40 +110,40 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
   });
 
   it("busy 时关闭按钮、Escape、导航按钮与详情浮层背景点击都被阻止", () => {
-    const closeStart = detail.indexOf('aria-label="关闭详情"');
-    const closeButton = detail.slice(
+    const closeStart = detailSource.indexOf('aria-label="关闭详情"');
+    const closeButton = detailSource.slice(
       closeStart,
-      detail.indexOf("</button>", closeStart),
+      detailSource.indexOf("</button>", closeStart),
     );
     expect(closeButton).toContain("disabled={busy}");
     expect(closeButton).toContain("onClick={onClose}");
 
-    expect(detail).toMatch(/if \(busy\) return;\s*onClose\(\);/);
+    expect(detailSource).toMatch(/if \(busy\) return;\s*onClose\(\);/);
 
-    const prevStart = detail.indexOf('aria-label="上一个待办"');
-    const prevButton = detail.slice(
+    const prevStart = detailSource.indexOf('aria-label="上一个待办"');
+    const prevButton = detailSource.slice(
       prevStart,
-      detail.indexOf("</button>", prevStart),
+      detailSource.indexOf("</button>", prevStart),
     );
     expect(prevButton).toContain("disabled={busy || !canNavigatePrev}");
     expect(prevButton).toContain("if (busy) return;");
     expect(prevButton).toContain("onNavigate(-1);");
 
-    const nextStart = detail.indexOf('aria-label="下一个待办"');
-    const nextButton = detail.slice(
+    const nextStart = detailSource.indexOf('aria-label="下一个待办"');
+    const nextButton = detailSource.slice(
       nextStart,
-      detail.indexOf("</button>", nextStart),
+      detailSource.indexOf("</button>", nextStart),
     );
     expect(nextButton).toContain("disabled={busy || !canNavigateNext}");
     expect(nextButton).toContain("if (busy) return;");
     expect(nextButton).toContain("onNavigate(1);");
 
-    const keyActionStart = detail.indexOf(
+    const keyActionStart = detailSource.indexOf(
       "const action = resolveDetailKeyAction({",
     );
-    const keyAction = detail.slice(
+    const keyAction = detailSource.slice(
       keyActionStart,
-      detail.indexOf("});", keyActionStart),
+      detailSource.indexOf("});", keyActionStart),
     );
     expect(keyAction).toContain("busy,");
     expect(keyAction).toContain("dirty,");
@@ -160,9 +165,9 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
 
   it("会议关联确认同样上报忙碌与错误到页面", () => {
     const confirm = sliceBetween(
-      detail,
+      meetingHook,
       "const confirmMeetingLinks = async () => {",
-      "const validateDraft",
+      "return {",
     );
     expect(confirm).toContain("onBusyChange?.(true);");
     expect(confirm).toContain("onBusyChange?.(false);");

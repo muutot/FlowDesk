@@ -6,6 +6,7 @@ import { readRustModule } from "./rustModule.mjs";
 import { readModuleSources } from "./sourceFiles.mjs";
 import { appSource } from "./appSource.mjs";
 import { todoPageSource } from "./todoPageSource.mjs";
+import { todoDetailSource } from "./todoDetailSource.mjs";
 
 const source = readFileSync(
   new URL("./DateField.tsx", import.meta.url),
@@ -129,10 +130,7 @@ describe("优先级与标签列样式统一", () => {
 });
 
 describe("重复字段用主题下拉", () => {
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
   const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("重复字段不再用原生 select，改用 DropdownSelect 并与输入框同宽", () => {
@@ -153,10 +151,7 @@ describe("四项竞品能力接线", () => {
     new URL("./TodoQuadrants.tsx", import.meta.url),
     "utf8",
   );
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
   const todos = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
   const calendar = readFileSync(
     new URL("./TodoCalendar.tsx", import.meta.url),
@@ -240,10 +235,7 @@ describe("日期时间六框与穿透修复", () => {
     new URL("./DateTimeFields.tsx", import.meta.url),
     "utf8",
   );
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
   const page = todoPageSource;
   const todosTs = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
 
@@ -292,10 +284,7 @@ describe("日期时间六框与穿透修复", () => {
 describe("导出导入与快捷键接线", () => {
   const page = todoPageSource;
   const svc = readModuleSources(new URL("./service.ts", import.meta.url));
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
   const todoRs = readRustModule(new URL("../todo/src/todo.rs", import.meta.url));
   const mainRs = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 
@@ -408,10 +397,7 @@ describe("清单页签紧凑布局", () => {
 
 describe("竞品深挖五项接线", () => {
   const page = todoPageSource;
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
   const types = readFileSync(new URL("./types.ts", import.meta.url), "utf8");
   const todos = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
   const quadrants = readFileSync(
@@ -536,10 +522,7 @@ describe("详情操作按钮文字居中", () => {
 });
 
 describe("截止日期快捷按钮", () => {
-  const detail = fs.readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
   const dateField = fs.readFileSync(
     new URL("./DateField.tsx", import.meta.url),
     "utf8",
@@ -564,10 +547,7 @@ describe("截止日期快捷按钮", () => {
 });
 
 describe("进展支持修改", () => {
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
   const service = readModuleSources(
     new URL("./service.ts", import.meta.url),
   );
@@ -581,8 +561,9 @@ describe("进展支持修改", () => {
 });
 
 describe("详情页为顶部四页签结构", () => {
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
+  const detail = todoDetailSource;
+  const fields = readFileSync(
+    new URL("./TodoDetailFieldsTab.tsx", import.meta.url),
     "utf8",
   );
 
@@ -603,12 +584,17 @@ describe("详情页为顶部四页签结构", () => {
 
   it("建于/完成于一行只在详情页签显示", () => {
     expect(detail).toContain("todo-detail-meta");
-    const meta = detail.indexOf('<div className="todo-detail-meta">');
-    const detailClose = detail.indexOf("        </>");
-    const subsBranch = detail.indexOf('{tab === "subs" ? (');
+    const meta = fields.indexOf('<div className="todo-detail-meta">');
+    const detailClose = fields.indexOf("        </>");
     expect(meta).toBeGreaterThan(-1);
     expect(meta).toBeLessThan(detailClose);
-    expect(detailClose).toBeLessThan(subsBranch);
+    const detailBranch = detail.indexOf('{tab === "detail" && (');
+    const subsBranch = detail.indexOf('{tab === "subs" ? (');
+    expect(detailBranch).toBeGreaterThan(-1);
+    expect(subsBranch).toBeGreaterThan(detailBranch);
+    expect(detail.slice(detailBranch, subsBranch)).toContain(
+      "<TodoDetailFieldsTab",
+    );
   });
 
   it("progress 列表只在进展页签渲染，不会漏到详情页", () => {
@@ -617,12 +603,17 @@ describe("详情页为顶部四页签结构", () => {
   });
 
   it("保存/完成/删除按钮只在详情页签显示", () => {
-    const actions = detail.indexOf('className="todo-detail-actions"');
-    const detailClose = detail.indexOf("        </>");
-    const subsBranch = detail.indexOf('{tab === "subs" ? (');
-    expect(actions).toBeGreaterThan(detail.indexOf('{tab === "detail" && ('));
+    const actions = fields.indexOf('className="todo-detail-actions"');
+    const detailClose = fields.indexOf("        </>");
+    expect(actions).toBeGreaterThan(-1);
     expect(actions).toBeLessThan(detailClose);
-    expect(detailClose).toBeLessThan(subsBranch);
+    const detailBranch = detail.indexOf('{tab === "detail" && (');
+    const subsBranch = detail.indexOf('{tab === "subs" ? (');
+    expect(detailBranch).toBeGreaterThan(-1);
+    expect(detailBranch).toBeLessThan(subsBranch);
+    expect(detail.slice(detailBranch, subsBranch)).toContain(
+      "<TodoDetailFieldsTab",
+    );
   });
 });
 
@@ -664,10 +655,7 @@ describe("有子项删除需确认", () => {
 
 describe("进展按钮进入进展页签且倒序", () => {
   const page = todoPageSource;
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
 
   it("N 条进展按钮把初始页签设为 progress", () => {
     expect(page).toContain('openDetail(item.id, "progress")');
@@ -684,10 +672,7 @@ describe("进展按钮进入进展页签且倒序", () => {
 });
 
 describe("详情头部父项布局与无角三角", () => {
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
   const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 
   it("父项跳转和标题同一行、位于关闭按钮之前", () => {
@@ -707,10 +692,7 @@ describe("详情头部父项布局与无角三角", () => {
 });
 
 describe("子项详情显示父项并可跳转", () => {
-  const detail = readFileSync(
-    new URL("./TodoDetail.tsx", import.meta.url),
-    "utf8",
-  );
+  const detail = todoDetailSource;
   const page = todoPageSource;
 
   it("详情接收 parent 并提供跳转回调", () => {

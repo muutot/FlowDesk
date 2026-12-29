@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { readRustModule, readRustTree } from "./rustModule.mjs";
 import { readModuleSources } from "./sourceFiles.mjs";
 import { todoPageSource } from "./todoPageSource.mjs";
+import { todoDetailSource } from "./todoDetailSource.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -423,7 +424,7 @@ describe("会议持久化与 IPC 接线", () => {
 });
 
 describe("待办与会议双向关联", () => {
-  const detail = read("./TodoDetail.tsx");
+  const detail = todoDetailSource;
 
   it("会议编辑弹窗只列已关联待办，并通过搜索弹窗添加关联", () => {
     expect(component).toContain("todos: TodoItem[]");
@@ -515,7 +516,7 @@ describe("待办与会议双向关联", () => {
 });
 
 describe("关联项双向跳转", () => {
-  const detail = read("./TodoDetail.tsx");
+  const detail = todoDetailSource;
 
   it("待办详情点击关联会议跳转到会议页并打开对应编辑弹窗", () => {
     expect(detail).toContain(
@@ -576,7 +577,7 @@ describe("关联项双向跳转", () => {
 });
 
 describe("待办刷新与会议数据解耦", () => {
-  const detail = read("./TodoDetail.tsx");
+  const detail = todoDetailSource;
 
   it("待办刷新只拉活动清单与摘要，会议独立加载且首屏并行", () => {
     const reloadStart = page.indexOf("const reload = useCallback(");
