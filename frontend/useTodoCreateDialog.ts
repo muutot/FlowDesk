@@ -104,3 +104,5 @@ export function useTodoCreateDialog({
     add,
   };
 }
+
+export type TodoCreateDialogControls = ReturnType<typeof useTodoCreateDialog>;

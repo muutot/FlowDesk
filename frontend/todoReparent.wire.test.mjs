@@ -103,7 +103,9 @@ describe("修改父项：纯函数与 IPC 补丁", () => {
 
   it("清单页按拖动落点提交 parent_id 并支持设为顶层", () => {
     expect(page).toContain("resolveTodoParentDrop,");
-    expect(page).toContain("todoParentCounts,");
+    expect(page).toMatch(
+      /import \{[^}]*\btodoParentCounts\b[^}]*\} from "\.\/todos";/,
+    );
     expect(page).toContain("todoParentCounts(summary)");
     expect(page).toContain("parentCounts={parentCounts}");
     expect(page).toContain("const onRowPointerDown = (");

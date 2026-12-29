@@ -96,3 +96,7 @@ export function useWeeklyReviewDialog({
     recordReviewDecision,
   };
 }
+
+export type WeeklyReviewDialogControls = ReturnType<
+  typeof useWeeklyReviewDialog
+>;

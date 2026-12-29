@@ -374,3 +374,5 @@ export function useTodoListDrag({
     rowPointerDown,
   };
 }
+
+export type TodoListDragControls = ReturnType<typeof useTodoListDrag>;

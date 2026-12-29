@@ -189,3 +189,5 @@ export function useTodoListModel({
     hiddenSummary,
   };
 }
+
+export type TodoListModel = ReturnType<typeof useTodoListModel>;

@@ -34,7 +34,7 @@ describe("清单页新增弹窗", () => {
   });
 
   it("点击新增打开根层新建窗口，聚焦输入框并复用快速添加表单", () => {
-    expect(dialogStart).toBeGreaterThan(page.lastIndexOf("        </Panel>"));
+    expect(dialogStart).toBeGreaterThan(page.lastIndexOf("</Panel>"));
     expect(dialog).toContain('aria-label="新建待办"');
     expect(dialog).toContain('className="todo-create-dialog"');
     expect(dialog).toContain("initialFocusRef={composeRef}");

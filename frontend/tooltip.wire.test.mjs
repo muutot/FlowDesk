@@ -18,6 +18,10 @@ const app = appSource;
 const TODO_VIEWS = [
   "TodoWorkbench.tsx",
   "TodoPage.tsx",
+  "TodoPageHeader.tsx",
+  "TodoPageDialogs.tsx",
+  "TodoListPanel.tsx",
+  "TodoListTree.tsx",
   "TodoDetail.tsx",
   "TodoDetailFieldsTab.tsx",
   "TodoDetailSubsTab.tsx",
@@ -393,7 +397,7 @@ describe("统一的自绘悬浮提示", () => {
         "点击会议可打开编辑弹窗；周期会议用蓝色、一次性会议用金色区分。每次会议的地点、备注、会议总结和关联待办分别保存、互不共享，主题、时间与周期规则作用于整个系列。弹窗里可以关联清单待办，待办详情也能查看和调整关联。会议只保存在本机 meetings.json，不进入键鼠统计与备份文件。",
       ],
       [
-        "TodoPage.tsx",
+        "TodoListPanel.tsx",
         "待办只存本机 todos.json，不进入键鼠统计与备份文件；只记录你写的文字，绝不读取输入内容。",
       ],
     ];

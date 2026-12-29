@@ -6,7 +6,7 @@ const page = todoPageSource;
 
 describe("待办全局弹窗不依赖当前分组", () => {
   it("新建待办、周回顾、筛选编辑、清空已完成与删除确认挂载在根层", () => {
-    const listBranchEnd = page.lastIndexOf("        </Panel>");
+    const listBranchEnd = page.lastIndexOf("</Panel>");
     const detailPortal = page.indexOf(
       "      {detail &&\n        createPortal(",
     );

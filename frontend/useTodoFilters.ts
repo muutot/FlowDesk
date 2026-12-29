@@ -82,3 +82,5 @@ export function useTodoFilters({
     saveFilter,
   };
 }
+
+export type TodoFilters = ReturnType<typeof useTodoFilters>;
