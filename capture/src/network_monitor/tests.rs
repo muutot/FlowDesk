@@ -545,6 +545,78 @@ fn finish_is_idempotent_without_a_running_sampler() {
     assert!(monitor.snapshot().unwrap().is_empty());
 }
 
+#[test]
+fn traffic_monitor_history_parses_kib_rows_skips_invalid_and_sums_duplicates() {
+    let text = "\u{feff}lines: 10\r\n\
+        2026/01/02 10/20\r\n\
+        2026/01/01 1/2\n\
+        2026/01/01 3/4\r\n\
+        2026/01/03 5\r\n\
+        2026/01/04 0/0\r\n\
+        not a row\r\n\
+        2026/02/30 1/2\r\n\
+        2026/01/05 x/y\r\n\
+        2026/01/06 1/2/3\r\n\
+        2099/01/01 1/2\r\n";
+    let rows = parse_traffic_monitor_history(text, "2026-12-29").unwrap();
+    assert_eq!(
+        rows,
+        vec![
+            DailyTraffic {
+                date: "2026-01-01".into(),
+                up_bytes: 4 * 1024,
+                down_bytes: 6 * 1024,
+            },
+            DailyTraffic {
+                date: "2026-01-02".into(),
+                up_bytes: 10 * 1024,
+                down_bytes: 20 * 1024,
+            },
+            // Legacy rows with a single value counted download only.
+            DailyTraffic {
+                date: "2026-01-03".into(),
+                up_bytes: 0,
+                down_bytes: 5 * 1024,
+            },
+        ]
+    );
+    // Without a cutoff the future row is kept; the other invalid rows are not.
+    let rows = parse_traffic_monitor_history(text, "").unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[3].date, "2099-01-01");
+
+    // Values that would overflow are clamped to the backup limit.
+    let rows =
+        parse_traffic_monitor_history("2026/01/01 18446744073709551615/1", "2026-12-29").unwrap();
+    assert_eq!(rows[0].up_bytes, i64::MAX as u64);
+    assert_eq!(rows[0].down_bytes, 1024);
+
+    let summary = summarize_traffic_monitor_history(&rows, 1);
+    assert_eq!(summary.days, 1);
+    assert_eq!(summary.first_date, "2026-01-01");
+    assert_eq!(summary.last_date, "2026-01-01");
+    assert_eq!(summary.up_bytes, i64::MAX as u64);
+    assert_eq!(summary.down_bytes, 1024);
+    assert_eq!(summary.existing_days, 1);
+}
+
+#[test]
+fn traffic_monitor_history_rejects_empty_or_unusable_files() {
+    for bad in [
+        "",
+        "\u{feff}lines: 0\r\n",
+        "lines: 1\r\n2026/01/01 0/0\r\n",
+        "lines: 1\r\n2026/01/01 -1/2\r\n",
+        "lines: 1\r\n2026/01/01 1/-2\r\n",
+        "lines: 1\r\ngarbage\r\n",
+    ] {
+        assert!(
+            parse_traffic_monitor_history(bad, "2026-12-29").is_err(),
+            "expected error for {bad:?}"
+        );
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_interfaces_are_unique_and_skip_loopback() {

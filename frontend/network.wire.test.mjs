@@ -14,6 +14,7 @@ const monitor = readRustModule(new URL("../capture/src/network_monitor.rs", impo
 const config = read("../src/config.rs");
 const lib = read("../src/lib.rs");
 const service = read("./service/network.ts");
+const files = read("./service/files.ts");
 const useLive = read("./useNetworkLive.ts");
 const useReport = read("./useNetworkReport.ts");
 const mainTsx = read("./main.tsx");
@@ -40,6 +41,42 @@ describe("网络流量 IPC 与事件接线", () => {
     ]) {
       expect(handlers).toContain(command);
     }
+  });
+
+  it("TrafficMonitor 导入命令存在、注册，并在前端经桌面端 invoke", () => {
+    expect(main).toContain("async fn preview_traffic_monitor_import(");
+    expect(main).toContain("async fn import_traffic_monitor_history(");
+    expect(main).toContain("rt.preview_traffic_monitor_import(&text)");
+    expect(main).toContain("rt.import_traffic_monitor_history(&text)");
+    const handlers = main.slice(
+      main.indexOf("generate_handler!["),
+      main.indexOf("])", main.indexOf("generate_handler![")),
+    );
+    for (const command of [
+      "preview_traffic_monitor_import",
+      "import_traffic_monitor_history",
+    ]) {
+      expect(handlers).toContain(command);
+    }
+    expect(monitor).toContain("pub fn parse_traffic_monitor_history(");
+    expect(monitor).toContain("pub struct TrafficMonitorImportSummary");
+    expect(runtime).toContain("pub fn preview_traffic_monitor_import(");
+    expect(runtime).toContain("pub fn import_traffic_monitor_history(");
+    expect(runtime).toContain("parse_traffic_monitor_history(text, &today)");
+    expect(runtime).toContain("self.network.import_backup(&rows, ImportMode::Overwrite)");
+    expect(service).toContain(
+      'invoke("preview_traffic_monitor_import", { text })',
+    );
+    expect(service).toContain(
+      'invoke("import_traffic_monitor_history", { text })',
+    );
+    expect(files).toContain("export async function selectTrafficMonitorHistory(");
+    expect(files).toContain('extensions: ["dat"]');
+    expect(page).toContain("TrafficMonitorImportDialog");
+    expect(page).toContain("service.selectTrafficMonitorHistory()");
+    expect(page).toContain("service.previewTrafficMonitorImport(text)");
+    expect(page).toContain("service.importTrafficMonitorHistory(tmDraft.text)");
+    expect(page).toContain("导入 TrafficMonitor");
   });
 
   it("ui_events 按窗口可见性订阅 network-live 并释放", () => {

@@ -144,6 +144,16 @@ export type NetworkReport = {
   sampling: boolean;
   paused: boolean;
 };
+/** Result of previewing or applying a TrafficMonitor `history_traffic.dat` import. */
+export type TrafficMonitorImportSummary = {
+  days: number;
+  first_date: string;
+  last_date: string;
+  up_bytes: number;
+  down_bytes: number;
+  /** Dates already recorded by FlowDesk that the import replaces. */
+  existing_days: number;
+};
 export type Status = {
   integrity?: { rid: number; label: string; desktop_access: boolean };
   capture_enabled?: boolean;

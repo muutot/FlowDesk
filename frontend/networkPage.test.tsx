@@ -1,10 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import NetworkPage, { NetworkOverviewCard } from "./NetworkPage";
+import NetworkPage, {
+  NetworkOverviewCard,
+  TrafficMonitorImportDialog,
+} from "./NetworkPage";
 import FloatingOverview from "./FloatingOverview";
 import { formatBytes } from "./network";
 import { demoNetworkReport } from "./networkDemo";
-import type { NetworkReport, Period, Report } from "./types";
+import type {
+  NetworkReport,
+  Period,
+  Report,
+  TrafficMonitorImportSummary,
+} from "./types";
 
 const START = "2026-12-20";
 const END = "2026-12-26";
@@ -98,6 +106,13 @@ describe("网络流量页面", () => {
     expect(html).toContain("链路 867 Mbps");
     expect(html).toContain("链路 10 Gbps");
     expect(html).toContain("每日明细");
+    expect(html).toContain("导入 TrafficMonitor");
+    // 演示/浏览器环境不能导入本地 TrafficMonitor 文件。
+    const importButton = html.match(
+      /<button[^>]*net-import-button[^>]*>[\s\S]*?<\/button>/,
+    )?.[0];
+    expect(importButton).toContain("disabled");
+    expect(importButton).toContain("导入 TrafficMonitor");
     expect(html).toContain("2026-12-26");
     expect(html).toContain("2026-12-20");
     // 倒序表格：较晚的日期先出现。
@@ -158,6 +173,62 @@ describe("网络流量页面", () => {
     const html = renderPage(emptyReport(), { demo: false, error: "连接失败" });
     expect(html).toContain("连接失败");
     expect(html).toContain("重试");
+  });
+});
+
+describe("TrafficMonitor 历史流量导入对话框", () => {
+  const preview: TrafficMonitorImportSummary = {
+    days: 392,
+    first_date: "2025-09-23",
+    last_date: "2026-12-29",
+    up_bytes: 1_219_926_728_704,
+    down_bytes: 2_753_566_929_920,
+    existing_days: 2,
+  };
+  const renderDialog = (
+    overrides: Partial<Parameters<typeof TrafficMonitorImportDialog>[0]> = {},
+  ) =>
+    renderToStaticMarkup(
+      <TrafficMonitorImportDialog
+        preview={preview}
+        busy={false}
+        error=""
+        onCancel={() => {}}
+        onConfirm={() => {}}
+        {...overrides}
+      />,
+    );
+
+  it("显示天数、日期范围、上下行合计与覆盖提示", () => {
+    const html = renderDialog();
+    expect(html).toContain("导入 TrafficMonitor 历史流量");
+    expect(html).toContain("<b>392</b>");
+    expect(html).toContain("2025-09-23");
+    expect(html).toContain("2026-12-29");
+    expect(html).toContain(formatBytes(preview.down_bytes));
+    expect(html).toContain(formatBytes(preview.up_bytes));
+    expect(html).toContain("FlowDesk 已记录其中 2 天");
+    expect(html).toContain("晚于今天的记录会被忽略");
+    expect(html).toContain("确认导入");
+    expect(html).toContain("取消");
+    expect(html).not.toContain("NaN");
+    expect(html).not.toContain("undefined");
+  });
+
+  it("没有重叠日期时改为直接写入提示", () => {
+    const html = renderDialog({ preview: { ...preview, existing_days: 0 } });
+    expect(html).toContain("FlowDesk 尚未记录这些日期");
+    expect(html).not.toContain("已记录其中");
+  });
+
+  it("导入中禁用按钮并展示错误信息", () => {
+    const html = renderDialog({ busy: true, error: "导入失败示例" });
+    expect(html).toContain("正在导入…");
+    expect(html).toContain('role="alert"');
+    expect(html).toContain("导入失败示例");
+    const buttons = html.match(/<button[^>]*class="(?:secondary|primary)-button"[^>]*>/g);
+    expect(buttons?.length).toBe(2);
+    for (const button of buttons ?? []) expect(button).toContain("disabled");
   });
 });
 

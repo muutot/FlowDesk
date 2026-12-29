@@ -165,6 +165,18 @@ pub struct NetworkReport {
     pub paused: bool,
 }
 
+/// Preview/result of importing TrafficMonitor's `history_traffic.dat`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TrafficMonitorImportSummary {
+    pub days: usize,
+    pub first_date: String,
+    pub last_date: String,
+    pub up_bytes: u64,
+    pub down_bytes: u64,
+    /// Dates that already had a stored row and are replaced by the import.
+    pub existing_days: usize,
+}
+
 /// Validate backup/import rows before any write happens.
 pub fn validate_backup_rows(rows: &[DailyTraffic]) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();

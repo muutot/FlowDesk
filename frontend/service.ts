@@ -15,6 +15,8 @@ export {
   getNetworkReport,
   setNetworkSelection,
   setNetworkLive,
+  previewTrafficMonitorImport,
+  importTrafficMonitorHistory,
 } from "./service/network";
 export type { CategoryDef, AppAssignment } from "./service/categories";
 export {
@@ -32,7 +34,11 @@ export {
   clearAppIconMemoryCache,
   ingestAppIcons,
 } from "./service/icons";
-export { exportFile, selectImport } from "./service/files";
+export {
+  exportFile,
+  selectImport,
+  selectTrafficMonitorHistory,
+} from "./service/files";
 export {
   exportTodosMarkdown,
   exportTodosFile,

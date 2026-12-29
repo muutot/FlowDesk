@@ -137,6 +137,22 @@ describe("应用排序/数量下拉", () => {
     ).toEqual(["steam.exe"]);
     expect(filterDropdownOptions(options, "zzz")).toEqual([]);
   });
+  it("长选项在菜单固定轨道内省略，不撑宽网格造成横向滚动", () => {
+    const menuRule = styles.match(/\.app-sort-menu\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(menuRule).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+    const listRule = styles.match(/\.app-sort-list\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(listRule).toMatch(/grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+    expect(listRule).toMatch(/min-width:\s*0/);
+    const labelRule = styles.match(/\.app-sort-label\s*\{([^}]+)\}/)?.[1] ?? "";
+    expect(labelRule).toMatch(/min-width:\s*0/);
+    expect(labelRule).toMatch(/text-overflow:\s*ellipsis/);
+    expect(labelRule).toMatch(/overflow:\s*hidden/);
+    expect(componentSource).toContain(
+      '<span className="app-sort-label">{option.label}</span>',
+    );
+    expect(componentSource).toContain("menuMinWidth = 180");
+    expect(componentSource).toContain("window.innerWidth - viewportPad * 2");
+  });
   it("搜索框渲染在下拉菜单顶部并支持回车选中高亮项或首项", () => {
     expect(componentSource).toContain("filterDropdownOptions(options, query)");
     expect(componentSource).toContain('className="app-sort-search"');

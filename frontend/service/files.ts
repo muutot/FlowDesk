@@ -60,3 +60,17 @@ export async function selectImport(): Promise<string | null> {
   const { readTextFile } = await import("@tauri-apps/plugin-fs");
   return readTextFile(file);
 }
+/** Pick and read a TrafficMonitor `history_traffic.dat` file. */
+export async function selectTrafficMonitorHistory(): Promise<string | null> {
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const file = await open({
+    multiple: false,
+    filters: [
+      { name: "TrafficMonitor 历史流量 (history_traffic.dat)", extensions: ["dat"] },
+      { name: "所有文件", extensions: ["*"] },
+    ],
+  });
+  if (!file) return null;
+  const { readTextFile } = await import("@tauri-apps/plugin-fs");
+  return readTextFile(file);
+}

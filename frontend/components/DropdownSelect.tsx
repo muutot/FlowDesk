@@ -55,6 +55,7 @@ export function DropdownSelect<T extends string | number>({
   triggerLabel,
   searchable = false,
   searchPlaceholder,
+  menuMinWidth = 180,
 }: {
   value: T;
   options: { value: T; label: string }[];
@@ -64,6 +65,8 @@ export function DropdownSelect<T extends string | number>({
   /** Show a filter input at the top of the menu; matches label and value. */
   searchable?: boolean;
   searchPlaceholder?: string;
+  /** Minimum menu width in px for long option labels (clamped to the viewport). */
+  menuMinWidth?: number;
 }) {
   const listboxId = useId();
   const [open, setOpen] = useState(false);
@@ -199,7 +202,10 @@ export function DropdownSelect<T extends string | number>({
       rowHeight,
       Math.min(fullHeight, up ? above : below),
     );
-    const width = Math.max(box.width, 180);
+    const width = Math.min(
+      Math.max(box.width, menuMinWidth),
+      window.innerWidth - viewportPad * 2,
+    );
     // Keep the menu inside the window for right-edge triggers such as the
     // app-merge picker in the categories panel.
     const left = Math.max(
@@ -213,7 +219,7 @@ export function DropdownSelect<T extends string | number>({
       maxHeight,
       up,
     });
-  }, [visibleOptions.length, searchable]);
+  }, [visibleOptions.length, searchable, menuMinWidth]);
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
@@ -322,7 +328,7 @@ export function DropdownSelect<T extends string | number>({
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => choose(option.value)}
               >
-                {option.label}
+                <span className="app-sort-label">{option.label}</span>
               </button>
             </li>
           ))

@@ -1836,7 +1836,7 @@ body::after { opacity: var(--glass-noise); }
   z-index: 1000;
   margin: 0; padding: 4px;
   list-style: none;
-  display: grid; gap: 1px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px;
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -1850,7 +1850,7 @@ body::after { opacity: var(--glass-noise); }
   box-shadow: 0 14px 34px rgba(35, 72, 66, .16);
 }
 .app-sort-menu button {
-  display: flex; align-items: center; width: 100%;
+  display: flex; align-items: center; width: 100%; min-width: 0;
   min-height: 28px; padding: 4px 9px;
   border-radius: var(--radius-sm);
   color: var(--muted); font-size: var(--font-caption); text-align: left;
@@ -1860,10 +1860,14 @@ body::after { opacity: var(--glass-noise); }
 .app-sort-menu button:hover { color: var(--text); background: rgba(255, 255, 255, .08); }
 :root[data-theme="light"] .app-sort-menu button:hover { background: rgba(39, 43, 48, .07); }
 .app-sort-menu button.selected {border-color: var(--selected-edge); color: var(--selected-text); background: var(--selected-bg); }
-.app-sort-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 1px; }
+.app-sort-list { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; min-width: 0; }
+.app-sort-list > li { min-width: 0; }
+/* Labels shrink and ellipsize inside the menu's fixed track so long adapter
+   names never widen the grid and get scrolled out of view. */
+.app-sort-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .app-sort-search {
   position: sticky; top: -4px; z-index: 1;
-  display: flex; align-items: center; gap: 5px;
+  display: flex; align-items: center; gap: 5px; min-width: 0;
   margin: -4px -4px 2px; padding: 4px 4px 5px;
   background: var(--tooltip);
   border-bottom: 1px solid rgb(var(--glass-rgb) / .12);

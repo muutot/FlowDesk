@@ -404,6 +404,14 @@ pub(super)     fn merged_days_locked(&self, inner: &Inner) -> Result<BTreeMap<St
         Ok(())
     }
 
+    /// Count how many of the given dates already have a stored or unflushed
+    /// row. Used to tell the user which days an overwrite import replaces.
+    pub fn existing_days(&self, rows: &[DailyTraffic]) -> Result<usize, String> {
+        let inner = self.inner.lock();
+        let map = self.merged_days_locked(&inner)?;
+        Ok(rows.iter().filter(|row| map.contains_key(&row.date)).count())
+    }
+
     pub fn report(&self, start: &str, end: &str) -> Result<NetworkReport, String> {
         crate::analytics::validate_range(start, end)?;
         let paused = (self.paused)();

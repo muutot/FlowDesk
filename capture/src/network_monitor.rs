@@ -48,6 +48,7 @@ mod engine;
 mod store;
 mod os;
 mod monitor;
+mod traffic_monitor;
 #[cfg(test)]
 mod tests;
 
@@ -61,6 +62,8 @@ use store::*;
 use os::*;
 #[allow(unused_imports)]
 use monitor::*;
+#[allow(unused_imports)]
+use traffic_monitor::*;
 
 
 pub use types::SLOW_SAMPLE_MS;
@@ -77,7 +80,10 @@ pub use types::NetworkLive;
 pub use types::MonthTraffic;
 pub use types::TrafficTotals;
 pub use types::NetworkReport;
+pub use types::TrafficMonitorImportSummary;
 pub use types::validate_backup_rows;
+pub use traffic_monitor::parse_traffic_monitor_history;
+pub use traffic_monitor::summarize_traffic_monitor_history;
 pub use engine::TickOutcome;
 pub use engine::TrafficEngine;
 pub use store::NetworkStore;

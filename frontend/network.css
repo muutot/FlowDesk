@@ -70,6 +70,11 @@
 .net-badges em.chosen { color: var(--selected-text); border-color: var(--selected-edge); background: var(--selected-bg); }
 .net-adapter-desc { color: var(--faint); font-size: var(--font-caption); overflow-wrap: anywhere; }
 .net-adapter-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--muted); font-size: var(--font-caption); }
+.net-import-button { min-height: 30px; padding: 0 10px; gap: 5px; font-weight: 500; }
+.net-import-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 10px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: var(--font-caption); }
+.net-import-summary li { display: inline-flex; align-items: center; gap: 6px; }
+.net-import-summary b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
+.dialog .net-warning { margin: 12px 0 0; }
 .net-table-wrap { position: relative; z-index: 2; max-height: 360px; overflow: auto; border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha)); border-radius: var(--radius-md); }
 .net-table { width: 100%; border-collapse: collapse; font-size: var(--font-caption); }
 .net-table th, .net-table td { padding: 9px 11px; text-align: right; white-space: nowrap; border-bottom: 1px solid var(--grid); }
