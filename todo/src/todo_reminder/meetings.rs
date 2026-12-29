@@ -4,8 +4,8 @@ use super::*;
 use crate::meeting::MeetingSeries;
 
 /// Upper bound on occurrences inspected for one meeting in a single pass. The
-/// due-time window is only a few days around today and the settings cap the
-/// lead at two hours, so real schedules stay far below this guard.
+/// scan window stays only a few days around today and the per-meeting lead is
+/// capped at one day, so real schedules stay far below this guard.
 const MAX_SCAN_OCCURRENCES: usize = 1000;
 /// Guard against a pathological loop when advancing to the next future
 /// occurrence (for example, a wall clock moved backwards across fired dates).
@@ -16,6 +16,24 @@ const MAX_NEXT_OCCURRENCES: usize = 1000;
 /// independent.
 pub(super) fn meeting_key(id: &str, date: NaiveDate) -> String {
     format!("meeting:{id}:{}", date.format("%Y-%m-%d"))
+}
+
+/// Effective early reminder for one meeting: a series-level override wins over
+/// the global setting, and 0 means remind only at the start.
+pub(super) fn meeting_lead_seconds_for(item: &MeetingItem, global_seconds: i64) -> i64 {
+    item.reminder_lead_seconds
+        .map(|seconds| seconds as i64)
+        .unwrap_or(global_seconds)
+}
+
+/// Widest lead across the schedule so the scan window covers every item's
+/// override, not only the global setting.
+fn max_meeting_lead(meetings: &[MeetingItem], global_seconds: i64) -> i64 {
+    meetings
+        .iter()
+        .map(|item| meeting_lead_seconds_for(item, global_seconds).max(0))
+        .max()
+        .unwrap_or_else(|| global_seconds.max(0))
 }
 
 fn parse_start_time(raw: &str) -> Option<NaiveTime> {
@@ -114,9 +132,10 @@ pub(super) fn meeting_reminder(
 }
 
 /// Dates worth inspecting for a due check or skip-past pass around `today`.
-/// `lead_seconds` can move an early reminder into the previous day and a
-/// meeting just after midnight into the next one; one extra day covers the
-/// stale grace window. The result is clamped at the supported date range.
+/// `lead_seconds` can move an early reminder into the previous day (up to one
+/// day for a per-meeting override) and a meeting just after midnight into the
+/// next one; one extra day covers the stale grace window. The result is clamped
+/// at the supported date range.
 fn scan_date_range(today: NaiveDate, lead_seconds: i64) -> (NaiveDate, NaiveDate) {
     let offset = lead_seconds.max(0) / 86_400 + 2;
     let from = chrono::Duration::try_days(offset)
@@ -136,10 +155,10 @@ pub(super) fn due_meeting_reminders_with<W: WallClock + ?Sized>(
     wall: &W,
     today: NaiveDate,
 ) -> Vec<Reminder> {
-    let (from_date, to_date) = scan_date_range(today, lead_seconds);
-    let lead = lead_seconds.max(0);
+    let (from_date, to_date) = scan_date_range(today, max_meeting_lead(meetings, lead_seconds));
     let mut out = Vec::new();
     for item in meetings {
+        let lead = meeting_lead_seconds_for(item, lead_seconds).max(0);
         let Some(series) = MeetingSeries::from_item(item) else {
             continue;
         };
@@ -185,9 +204,9 @@ pub(super) fn skip_past_meetings(
     fired: &mut FiredSet,
     today: NaiveDate,
 ) {
-    let (from_date, to_date) = scan_date_range(today, lead_seconds);
-    let lead = lead_seconds.max(0);
+    let (from_date, to_date) = scan_date_range(today, max_meeting_lead(meetings, lead_seconds));
     for item in meetings {
+        let lead = meeting_lead_seconds_for(item, lead_seconds).max(0);
         let Some(series) = MeetingSeries::from_item(item) else {
             continue;
         };
@@ -213,9 +232,9 @@ pub(super) fn next_meeting_wake_with<W: WallClock + ?Sized>(
     wall: &W,
     today: NaiveDate,
 ) -> Option<i64> {
-    let lead = lead_seconds.max(0);
     let mut soonest: Option<i64> = None;
     for item in meetings {
+        let lead = meeting_lead_seconds_for(item, lead_seconds).max(0);
         let Some(series) = MeetingSeries::from_item(item) else {
             continue;
         };

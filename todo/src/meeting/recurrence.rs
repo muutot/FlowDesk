@@ -132,6 +132,7 @@ impl MeetingSeries {
             &item.date,
             &item.start_time,
             item.duration_minutes,
+            item.reminder_lead_seconds,
             &item.repeat,
             item.repeat_interval,
             &item.repeat_weekdays,

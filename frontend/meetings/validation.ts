@@ -1,4 +1,9 @@
 import { dateKey, isValidDateKey } from "../lib";
+import {
+  leadToSeconds,
+  validateLeadDraft,
+  validateReminderLeadSeconds,
+} from "../leadTime";
 import type {
   MeetingInput,
   MeetingOccurrenceInput,
@@ -52,6 +57,8 @@ export function emptyMeetingDraft(now: Date = new Date()): MeetingDraft {
     occurrence_date: "",
     start_time: "10:00",
     duration_minutes: "60",
+    lead: "",
+    lead_unit: "second",
     location: "",
     notes: "",
     summary: "",
@@ -136,6 +143,10 @@ export function validateMeetingInput(input: MeetingInput): MeetingDraftResult {
     duration > MEETING_DURATION_MAX
   )
     return { ok: false, error: ERR_BAD_DURATION };
+
+  const reminderLead = input.reminder_lead_seconds ?? null;
+  const reminderLeadError = validateReminderLeadSeconds(reminderLead);
+  if (reminderLeadError) return { ok: false, error: reminderLeadError };
 
   const rawRepeat = (input.repeat ?? "none").trim();
   let repeat: MeetingRepeat;
@@ -227,6 +238,7 @@ export function validateMeetingInput(input: MeetingInput): MeetingDraftResult {
       date,
       start_time: startTime,
       duration_minutes: duration,
+      reminder_lead_seconds: reminderLead,
       repeat,
       repeat_interval: repeatInterval,
       repeat_weekdays: repeatWeekdays,
@@ -245,11 +257,14 @@ function parseDraftInteger(raw: string): number {
 /** Validate the editor draft and normalize it to the same wire contract as
  *  `src/meeting.rs`. */
 export function draftToMeetingInput(draft: MeetingDraft): MeetingDraftResult {
+  const leadError = validateLeadDraft(draft.lead, draft.lead_unit);
+  if (leadError) return { ok: false, error: leadError };
   return validateMeetingInput({
     title: draft.title,
     date: draft.date,
     start_time: draft.start_time,
     duration_minutes: parseDraftInteger(draft.duration_minutes),
+    reminder_lead_seconds: leadToSeconds(draft.lead, draft.lead_unit),
     repeat: draft.repeat,
     repeat_interval: parseDraftInteger(draft.repeat_interval),
     repeat_weekdays: draft.repeat_weekdays,

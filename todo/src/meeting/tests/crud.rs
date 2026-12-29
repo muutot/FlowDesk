@@ -17,7 +17,7 @@ fn create_trims_normalizes_and_persists() {
     assert_eq!(data.summary, "本周结论");
     assert!(data.todo_ids.is_empty());
     let text = fs::read_to_string(dir.file()).unwrap();
-    assert!(text.contains("\"version\": 3"));
+    assert!(text.contains("\"version\": 4"));
     let written: serde_json::Value = serde_json::from_str(&text).unwrap();
     let row = &written["items"][0];
     assert!(row.get("location").is_none());
@@ -96,6 +96,53 @@ fn validation_rejects_bad_fields() {
             .count(),
         MAX_SUMMARY_CHARS
     );
+}
+
+#[test]
+fn reminder_lead_is_validated_persisted_and_cleared() {
+    let dir = TempDir::new("reminder-lead");
+    let s = store(&dir);
+
+    let mut with_lead = input("带提前提醒");
+    with_lead.reminder_lead_seconds = Some(1800);
+    let created = s.create(with_lead).unwrap();
+    assert_eq!(created.reminder_lead_seconds, Some(1800));
+    let text = fs::read_to_string(dir.file()).unwrap();
+    let written: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(written["items"][0]["reminder_lead_seconds"], 1800);
+    assert_eq!(store(&dir).list(), vec![created.clone()]);
+
+    // 0 is a valid override meaning "remind at the meeting start".
+    let mut at_start = input("开始时提醒");
+    at_start.reminder_lead_seconds = Some(0);
+    assert_eq!(s.create(at_start).unwrap().reminder_lead_seconds, Some(0));
+
+    // The one-day cap is inclusive; anything larger is rejected on create and update.
+    let mut at_max = input("最长提前");
+    at_max.reminder_lead_seconds = Some(MAX_REMINDER_LEAD_SECONDS);
+    assert_eq!(
+        s.create(at_max).unwrap().reminder_lead_seconds,
+        Some(MAX_REMINDER_LEAD_SECONDS)
+    );
+    let mut too_long = input("过长");
+    too_long.reminder_lead_seconds = Some(MAX_REMINDER_LEAD_SECONDS + 1);
+    assert_eq!(s.create(too_long).unwrap_err(), ERR_REMINDER_LEAD_TOO_LONG);
+    let mut bad_update = input("过长更新");
+    bad_update.reminder_lead_seconds = Some(MAX_REMINDER_LEAD_SECONDS + 1);
+    assert_eq!(
+        s.update(&created.id, bad_update).unwrap_err(),
+        ERR_REMINDER_LEAD_TOO_LONG
+    );
+
+    // The update payload is complete state: omitting the field clears the override.
+    let cleared = s.update(&created.id, input("带提前提醒")).unwrap();
+    assert_eq!(cleared.reminder_lead_seconds, None);
+    let reloaded = store(&dir).list();
+    let persisted = reloaded
+        .iter()
+        .find(|item| item.id == created.id)
+        .expect("updated meeting is persisted");
+    assert_eq!(persisted.reminder_lead_seconds, None);
 }
 
 #[test]
@@ -569,6 +616,7 @@ fn cap_is_enforced() {
             date: "2026-12-21".into(),
             start_time: "10:00".into(),
             duration_minutes: 60,
+            reminder_lead_seconds: None,
             repeat: "none".into(),
             repeat_interval: 1,
             repeat_weekdays: Vec::new(),

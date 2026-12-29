@@ -1,4 +1,5 @@
 import { isValidDateKey } from "../lib";
+import { leadDraftFor } from "../leadTime";
 import type { MeetingInput, MeetingItem } from "../types";
 import { meetingOccurrenceData } from "./occurrence";
 import { firstOccurrenceDate } from "./recurrence";
@@ -46,6 +47,7 @@ export function meetingToDraft(
     occurrence_date: item.repeat === "none" ? "" : date,
     start_time: item.start_time,
     duration_minutes: String(item.duration_minutes),
+    ...leadDraftFor(item.reminder_lead_seconds),
     location: content.location,
     notes: content.notes,
     summary: content.summary,
@@ -74,6 +76,7 @@ export function meetingToInput(
     date: item.date,
     start_time: item.start_time,
     duration_minutes: item.duration_minutes,
+    reminder_lead_seconds: item.reminder_lead_seconds ?? null,
     repeat: item.repeat,
     repeat_interval: item.repeat_interval,
     repeat_weekdays: [...item.repeat_weekdays],

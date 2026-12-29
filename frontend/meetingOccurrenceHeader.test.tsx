@@ -19,6 +19,7 @@ const meeting = (extra: Partial<MeetingItem> = {}): MeetingItem => ({
   date: "2026-12-21",
   start_time: "09:30",
   duration_minutes: 15,
+  reminder_lead_seconds: null,
   repeat: "daily",
   repeat_interval: 1,
   repeat_weekdays: [],
@@ -69,6 +70,17 @@ describe("周期会议编辑弹窗的日程上下文", () => {
     expect(html).not.toContain("meeting-occurrence-hint");
     expect(html).not.toContain("不会与其他周期共享");
     expect(html).not.toContain("作用于整个系列");
+  });
+
+  it("基本信息页展示会议级提前提醒并按单位回填", () => {
+    const html = renderEditor(meeting({ reminder_lead_seconds: 900 }));
+    expect(html).toContain("提前提醒（留空用全局）");
+    expect(html).toContain('aria-label="提前提醒"');
+    expect(html).toContain('aria-label="提前提醒单位"');
+    expect(html).toMatch(/aria-label="提前提醒"[^>]*value="15"/);
+    const empty = renderEditor(meeting());
+    expect(empty).toMatch(/aria-label="提前提醒"[^>]*value=""/);
+    expect(empty).toContain("作用于整个会议系列");
   });
 
   it("一次性会议不显示日程标签与说明按钮", () => {

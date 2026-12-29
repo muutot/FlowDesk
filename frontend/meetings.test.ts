@@ -65,6 +65,7 @@ function meeting(overrides: Partial<MeetingItem> = {}): MeetingItem {
     date: "2026-12-17",
     start_time: "10:00",
     duration_minutes: 60,
+    reminder_lead_seconds: null,
     repeat: "none",
     repeat_interval: 1,
     repeat_weekdays: [],
@@ -83,6 +84,8 @@ function draft(overrides: Partial<MeetingDraft> = {}): MeetingDraft {
     occurrence_date: "",
     start_time: "10:00",
     duration_minutes: "60",
+    lead: "",
+    lead_unit: "second",
     location: "",
     notes: "",
     summary: "",
@@ -109,6 +112,8 @@ describe("会议表单校验与规范化", () => {
     expect(result.occurrence_date).toBe("");
     expect(result.start_time).toBe("10:00");
     expect(result.duration_minutes).toBe("60");
+    expect(result.lead).toBe("");
+    expect(result.lead_unit).toBe("second");
     expect(result.repeat).toBe("none");
     expect(result.repeat_interval).toBe("1");
     expect(result.repeat_weekdays).toEqual([4]);
@@ -137,6 +142,7 @@ describe("会议表单校验与规范化", () => {
         date: "2026-12-17",
         start_time: "10:00",
         duration_minutes: 60,
+        reminder_lead_seconds: null,
         repeat: "none",
         repeat_interval: 1,
         repeat_weekdays: [],
@@ -333,6 +339,8 @@ describe("会议表单校验与规范化", () => {
       occurrence_date: "2026-12-17",
       start_time: "10:00",
       duration_minutes: "90",
+      lead: "",
+      lead_unit: "second",
       location: "3F",
       notes: "备注",
       summary: "总结",
@@ -413,6 +421,54 @@ describe("会议表单校验与规范化", () => {
     });
   });
 
+  it("会议级提前提醒留空跟随全局，支持秒/分钟/小时/天并限制 1 天", () => {
+    const empty = draftToMeetingInput(draft());
+    expect(empty).toMatchObject({
+      ok: true,
+      input: { reminder_lead_seconds: null },
+    });
+
+    const cases = [
+      ["0", "second", 0],
+      ["30", "second", 30],
+      ["15", "minute", 900],
+      ["2", "hour", 7200],
+      ["1", "day", 86400],
+      [" 30 ", "minute", 1800],
+      ["1.5", "hour", 5400],
+    ] as const;
+    for (const [lead, lead_unit, seconds] of cases) {
+      expect(draftToMeetingInput(draft({ lead, lead_unit }))).toMatchObject({
+        ok: true,
+        input: { reminder_lead_seconds: seconds },
+      });
+    }
+    for (const [lead, lead_unit] of [
+      ["-1", "second"],
+      ["abc", "second"],
+      ["86401", "second"],
+      ["2", "day"],
+    ] as const) {
+      expect(draftToMeetingInput(draft({ lead, lead_unit }))).toEqual({
+        ok: false,
+        error: "提前提醒不能超过 1 天",
+      });
+    }
+  });
+
+  it("meetingToDraft / meetingToInput 往返保留会议级提前提醒", () => {
+    for (const [seconds, lead, lead_unit] of [
+      [null, "", "second"],
+      [0, "0", "second"],
+      [900, "15", "minute"],
+      [86400, "1", "day"],
+    ] as const) {
+      const item = meeting({ reminder_lead_seconds: seconds });
+      expect(meetingToDraft(item)).toMatchObject({ lead, lead_unit });
+      expect(meetingToInput(item).reminder_lead_seconds).toBe(seconds);
+    }
+  });
+
   it("校验并清理关联待办 ID，限制最多 50 条", () => {
     const cleaned = draftToMeetingInput(
       draft({ todo_ids: [" t1 ", "t2", "t1", "t2"] }),
@@ -454,6 +510,7 @@ describe("待办与会议双向关联", () => {
   it("meetingToInput 保留全部字段并复制数组", () => {
     const item = meeting({
       title: "评审",
+      reminder_lead_seconds: 900,
       repeat: "weekly",
       repeat_interval: 2,
       repeat_weekdays: [1, 4],
@@ -468,6 +525,7 @@ describe("待办与会议双向关联", () => {
       date: "2026-12-17",
       start_time: "10:00",
       duration_minutes: 60,
+      reminder_lead_seconds: 900,
       repeat: "weekly",
       repeat_interval: 2,
       repeat_weekdays: [1, 4],
@@ -494,16 +552,22 @@ describe("待办与会议双向关联", () => {
 
     const item = meeting({
       id: "m1",
+      reminder_lead_seconds: 600,
       occurrences: { "2026-12-17": occurrence("A", "N", "S", ["t1"]) },
     });
     const linked = setMeetingTodoLink(item, "2026-12-17", "t2", true);
     expect(linked.occurrence_date).toBeNull();
+    expect(linked.reminder_lead_seconds).toBe(600);
     expect(linked.occurrence).toEqual(occurrence("A", "N", "S", ["t1", "t2"]));
     const unlinked = setMeetingTodoLink(item, "2026-12-17", "t1", false);
     expect(unlinked.occurrence?.todo_ids).toEqual([]);
     expect(unlinked.occurrence?.summary).toBe("S");
+    expect(unlinked.reminder_lead_seconds).toBe(600);
     expect(unlinked.title).toBe(item.title);
     expect(unlinked.date).toBe(item.date);
+    const cleaned = cleanMeetingTodoLinks(item, "2026-12-17", ["t1"]);
+    expect(cleaned.reminder_lead_seconds).toBe(600);
+    expect(cleaned.occurrence?.todo_ids).toEqual(["t1"]);
   });
 
   it("setMeetingTodoLink 只修改指定周期日期的关联，不影响同系列其他日期", () => {

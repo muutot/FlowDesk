@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn v1_file_loads_and_is_upgraded_to_v3_on_next_write() {
+fn v1_file_loads_and_is_upgraded_to_v4_on_next_write() {
     let dir = TempDir::new("v1-migrate");
     let original = r#"{"version":1,"items":[{"id":"m1","title":"旧会议","date":"2026-12-17","start_time":"10:00","duration_minutes":60,"created_at":"x","updated_at":"x"}]}"#;
     fs::write(dir.file(), original).unwrap();
@@ -20,7 +20,7 @@ fn v1_file_loads_and_is_upgraded_to_v3_on_next_write() {
     let updated = s.update("m1", replacement).unwrap();
     assert_eq!(occurrence_at(&updated, "2026-12-21").todo_ids, vec!["t1"]);
     let text = fs::read_to_string(dir.file()).unwrap();
-    assert!(text.contains("\"version\": 3"));
+    assert!(text.contains("\"version\": 4"));
     assert_eq!(store(&dir).list(), vec![updated]);
 }
 
@@ -103,7 +103,7 @@ fn v2_file_migrates_series_content_to_next_or_last_occurrence() {
     // Loading migrates in memory only; the file is untouched.
     assert_eq!(fs::read_to_string(dir.file()).unwrap(), original);
 
-    // The next write promotes the file to v3 with per-occurrence content.
+    // The next write promotes the file to v4 with per-occurrence content.
     let mut rename = input("组会");
     rename.date = active_anchor.into();
     rename.start_time = "09:30".into();
@@ -112,7 +112,7 @@ fn v2_file_migrates_series_content_to_next_or_last_occurrence() {
     let updated = s.update("weekly", rename).unwrap();
     assert_eq!(occurrence_at(&updated, "2026-12-21").summary, "");
     let text = fs::read_to_string(dir.file()).unwrap();
-    assert!(text.contains("\"version\": 3"));
+    assert!(text.contains("\"version\": 4"));
     let written: serde_json::Value = serde_json::from_str(&text).unwrap();
     let row = written["items"]
         .as_array()
@@ -336,6 +336,62 @@ fn migration_target_prefers_next_occurrence_then_last() {
         migration_occurrence_date(&once, NaiveDate::from_ymd_opt(2027, 6, 1).unwrap()).unwrap(),
         "2026-12-18"
     );
+}
+
+#[test]
+fn v3_file_preserves_occurrences_and_defaults_reminder_lead() {
+    let dir = TempDir::new("v3-to-v4");
+    let raw = serde_json::json!({
+        "version": 3,
+        "items": [{
+            "id": "m1",
+            "title": "会议",
+            "date": "2026-12-17",
+            "start_time": "10:00",
+            "duration_minutes": 60,
+            "repeat": "weekly",
+            "repeat_interval": 1,
+            "repeat_weekdays": [4],
+            "occurrences": {
+                "2026-12-17": {
+                    "location": "3F",
+                    "notes": "备注",
+                    "summary": "总结",
+                    "todo_ids": ["t1"]
+                }
+            },
+            "created_at": "x",
+            "updated_at": "x"
+        }]
+    })
+    .to_string();
+    fs::write(dir.file(), &raw).unwrap();
+
+    let s = store(&dir);
+    let items = s.list();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].reminder_lead_seconds, None);
+    let data = occurrence_at(&items[0], "2026-12-17");
+    assert_eq!(data.location, "3F");
+    assert_eq!(data.notes, "备注");
+    assert_eq!(data.summary, "总结");
+    assert_eq!(data.todo_ids, vec!["t1"]);
+    // Loading a v3 file is read-only in memory until the next write.
+    assert_eq!(fs::read_to_string(dir.file()).unwrap(), raw);
+
+    let mut update = input("会议");
+    update.date = "2026-12-17".into();
+    update.repeat = Some("weekly".into());
+    update.repeat_weekdays = Some(vec![4]);
+    update.reminder_lead_seconds = Some(600);
+    let updated = s.update("m1", update).unwrap();
+    assert_eq!(updated.reminder_lead_seconds, Some(600));
+    assert_eq!(occurrence_at(&updated, "2026-12-17").summary, "总结");
+    let text = fs::read_to_string(dir.file()).unwrap();
+    assert!(text.contains("\"version\": 4"));
+    let written: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(written["items"][0]["reminder_lead_seconds"], 600);
+    assert_eq!(store(&dir).list(), vec![updated]);
 }
 
 #[test]

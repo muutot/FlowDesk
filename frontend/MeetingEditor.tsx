@@ -315,6 +315,10 @@ export function MeetingEditor({
       title: draft.title.trim() || "预览",
       summary: "",
       todo_ids: [],
+      // Lead only affects reminders, never the schedule; an in-progress
+      // invalid lead value must not hide the occurrence preview.
+      lead: "",
+      lead_unit: "second",
     });
     if (!result.ok) return null;
     const input = result.input;

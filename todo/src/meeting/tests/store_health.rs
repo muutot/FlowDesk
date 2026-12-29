@@ -87,6 +87,32 @@ fn stored_todo_links_are_normalized_on_load() {
 }
 
 #[test]
+fn invalid_stored_reminder_lead_is_quarantined() {
+    let dir = TempDir::new("invalid-lead");
+    let raw = serde_json::json!({
+        "version": 4,
+        "items": [{
+            "id": "m1",
+            "title": "会议",
+            "date": "2026-12-17",
+            "start_time": "10:00",
+            "duration_minutes": 60,
+            "reminder_lead_seconds": MAX_REMINDER_LEAD_SECONDS + 1,
+            "created_at": "x",
+            "updated_at": "x"
+        }]
+    })
+    .to_string();
+    fs::write(dir.file(), &raw).unwrap();
+    let s = store(&dir);
+    assert!(s.list().is_empty());
+    assert_eq!(
+        fs::read_to_string(dir.0.join("meetings.json.bad")).unwrap(),
+        raw
+    );
+}
+
+#[test]
 fn stored_occurrence_records_are_capped() {
     let dir = TempDir::new("occurrence-cap");
     let mut occurrences = serde_json::Map::new();
@@ -137,7 +163,7 @@ fn newer_schema_is_read_only_and_untouched() {
 #[test]
 fn newer_schema_is_not_quarantined() {
     let dir = TempDir::new("newer-no-quarantine");
-    let original = r#"{"version":4,"items":[{"id":"m1","format":"changed"}]}"#;
+    let original = r#"{"version":5,"items":[{"id":"m1","format":"changed"}]}"#;
     fs::write(dir.file(), original).unwrap();
     let s = store(&dir);
     assert!(s.list().is_empty());
@@ -234,8 +260,10 @@ fn stored_items_are_normalized_on_load() {
     assert_eq!(items[0].repeat_interval, 1);
     assert!(items[0].repeat_weekdays.is_empty());
     assert_eq!(items[0].repeat_until, None);
+    assert_eq!(items[0].reminder_lead_seconds, None);
     assert_eq!(items[1].repeat_weekdays, vec![1, 5]);
     assert_eq!(items[1].repeat_until, None);
+    assert_eq!(items[1].reminder_lead_seconds, None);
     assert!(items[1].occurrences.is_empty());
     // Loading normalizes the in-memory copy only; the file is untouched.
     assert_eq!(fs::read_to_string(dir.file()).unwrap(), raw);
@@ -278,7 +306,7 @@ fn write_failure_leaves_memory_and_file_unchanged() {
 fn load_health_exposes_read_only_and_quarantine() {
     // A newer schema stays untouched and read-only with its version reason.
     let future = TempDir::new("health-future");
-    let original = r#"{"version":4,"items":[{"id":"m1","format":"changed"}]}"#;
+    let original = r#"{"version":5,"items":[{"id":"m1","format":"changed"}]}"#;
     fs::write(future.file(), original).unwrap();
     let s = store(&future);
     let health = s.health();
@@ -287,7 +315,7 @@ fn load_health_exposes_read_only_and_quarantine() {
     assert!(health
         .load_error
         .as_deref()
-        .is_some_and(|error| error.contains("版本 4") && error.contains("不受支持")));
+        .is_some_and(|error| error.contains("版本 5") && error.contains("不受支持")));
     assert_eq!(health.quarantined_to, None);
     assert_eq!(fs::read_to_string(future.file()).unwrap(), original);
     assert!(!future.0.join("meetings.json.bad").exists());

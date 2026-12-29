@@ -739,6 +739,15 @@ describe("演示模式：待办与会议演示数据", () => {
     await expect(create({ duration_minutes: 1441 })).rejects.toThrow(
       "会议时长必须是 1 到 1440 分钟的整数",
     );
+    await expect(create({ reminder_lead_seconds: 86401 })).rejects.toThrow(
+      "提前提醒不能超过 1 天",
+    );
+    await expect(create({ reminder_lead_seconds: -1 })).rejects.toThrow(
+      "提前提醒不能超过 1 天",
+    );
+    await expect(create({ reminder_lead_seconds: 1.5 })).rejects.toThrow(
+      "提前提醒不能超过 1 天",
+    );
     await expect(create({ repeat: "yearly" })).rejects.toThrow(
       "重复规则只能是每天/每周/每月/不重复",
     );
@@ -818,6 +827,40 @@ describe("演示模式：待办与会议演示数据", () => {
     await expect(
       service.updateMeeting(blankUntil.id, meetingInput({ title: "" })),
     ).rejects.toThrow("会议主题不能为空");
+  }, 30000);
+
+  it("演示会议保留会议级提前提醒，支持创建、修改与清空", async () => {
+    const service = await loadService("?demo=1");
+    const fixtures = await service.listMeetings();
+    const weekly = fixtures.find((item) => item.id === "demo-meeting-weekly");
+    expect(weekly?.reminder_lead_seconds).toBe(900);
+    expect(
+      fixtures
+        .filter((item) => item.id !== "demo-meeting-weekly")
+        .every((item) => item.reminder_lead_seconds === null),
+    ).toBe(true);
+    const roundtrip = draftToMeetingInput(meetingToDraft(weekly!));
+    expect(roundtrip).toMatchObject({
+      ok: true,
+      input: { reminder_lead_seconds: 900 },
+    });
+
+    const created = await service.createMeeting(
+      meetingInput({ reminder_lead_seconds: 1800 }),
+    );
+    expect(created.reminder_lead_seconds).toBe(1800);
+    const updated = await service.updateMeeting(
+      created.id,
+      meetingInput({ reminder_lead_seconds: 0 }),
+    );
+    expect(updated.reminder_lead_seconds).toBe(0);
+    const cleared = await service.updateMeeting(
+      created.id,
+      meetingInput({ reminder_lead_seconds: null }),
+    );
+    expect(cleared.reminder_lead_seconds).toBeNull();
+    const omitted = await service.updateMeeting(created.id, meetingInput());
+    expect(omitted.reminder_lead_seconds).toBeNull();
   }, 30000);
 
   it("演示会议达到 500 条上限后拒绝创建", async () => {

@@ -34,6 +34,10 @@ pub struct MeetingItem {
     pub start_time: String,
     /// Planned duration in minutes, 1–1440.
     pub duration_minutes: u32,
+    /// Per-meeting early reminder in seconds. None uses the global setting;
+    /// 0 reminds only at the meeting start.
+    #[serde(default)]
+    pub reminder_lead_seconds: Option<u32>,
     /// `none` | `daily` | `weekly` | `monthly`.
     #[serde(default = "default_repeat")]
     pub repeat: String,
@@ -87,6 +91,9 @@ pub struct MeetingInput {
     pub date: String,
     pub start_time: String,
     pub duration_minutes: u32,
+    /// Per-meeting early reminder in seconds; omitted means follow global.
+    #[serde(default)]
+    pub reminder_lead_seconds: Option<u32>,
     /// Omitted means `none`.
     #[serde(default)]
     pub repeat: Option<String>,
@@ -121,7 +128,8 @@ pub(super) struct MeetingFileIn {
 }
 
 /// Stored row as read from disk. Legacy versions carry `location`, `notes` and
-/// `todo_ids` at the top level; version 3 carries `occurrences` instead.
+/// `todo_ids` at the top level; version 3 carries `occurrences` instead;
+/// version 4 adds the optional per-meeting `reminder_lead_seconds`.
 #[derive(Deserialize)]
 pub(super) struct MeetingItemIn {
     pub(super) id: String,
@@ -129,6 +137,8 @@ pub(super) struct MeetingItemIn {
     pub(super) date: String,
     pub(super) start_time: String,
     pub(super) duration_minutes: u32,
+    #[serde(default)]
+    pub(super) reminder_lead_seconds: Option<u32>,
     #[serde(default)]
     pub(super) location: String,
     #[serde(default)]

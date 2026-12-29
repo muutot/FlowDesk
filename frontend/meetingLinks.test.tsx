@@ -28,6 +28,7 @@ const MEETING: MeetingItem = {
   date: "2026-12-03",
   start_time: "17:00",
   duration_minutes: 45,
+  reminder_lead_seconds: null,
   repeat: "weekly",
   repeat_interval: 1,
   repeat_weekdays: [4],

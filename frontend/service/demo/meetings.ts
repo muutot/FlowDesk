@@ -73,6 +73,7 @@ export function demoMeetingFixtures(): MeetingItem[] {
       date: today,
       start_time: "10:00",
       duration_minutes: 60,
+      reminder_lead_seconds: 900,
       repeat: "weekly",
       repeat_interval: 1,
       repeat_weekdays: [weekday],
@@ -95,6 +96,7 @@ export function demoMeetingFixtures(): MeetingItem[] {
       date: onceDate,
       start_time: "14:30",
       duration_minutes: 90,
+      reminder_lead_seconds: null,
       repeat: "none",
       repeat_interval: 1,
       repeat_weekdays: [],
@@ -116,6 +118,7 @@ export function demoMeetingFixtures(): MeetingItem[] {
       date: today,
       start_time: "09:30",
       duration_minutes: 15,
+      reminder_lead_seconds: null,
       repeat: "daily",
       repeat_interval: 1,
       repeat_weekdays: [],
@@ -137,6 +140,7 @@ export function demoMeetingFixtures(): MeetingItem[] {
       date: weekStart,
       start_time: "11:00",
       duration_minutes: 60,
+      reminder_lead_seconds: null,
       repeat: "weekly",
       repeat_interval: 2,
       repeat_weekdays: [1, 3, 5],
@@ -158,6 +162,7 @@ export function demoMeetingFixtures(): MeetingItem[] {
       date: monthStart,
       start_time: "16:00",
       duration_minutes: 120,
+      reminder_lead_seconds: null,
       repeat: "monthly",
       repeat_interval: 1,
       repeat_weekdays: [],
@@ -177,6 +182,7 @@ export function demoMeetingFixtures(): MeetingItem[] {
       date: forumDate,
       start_time: "19:00",
       duration_minutes: 90,
+      reminder_lead_seconds: null,
       repeat: "monthly",
       repeat_interval: 2,
       repeat_weekdays: [],
@@ -193,6 +199,7 @@ export function demoMeetingFixtures(): MeetingItem[] {
       date: endedStart,
       start_time: "17:00",
       duration_minutes: 45,
+      reminder_lead_seconds: null,
       repeat: "weekly",
       repeat_interval: 1,
       repeat_weekdays: [endedWeekday],
@@ -212,6 +219,7 @@ export function demoMeetingFixtures(): MeetingItem[] {
       date: demoDate,
       start_time: "15:00",
       duration_minutes: 120,
+      reminder_lead_seconds: null,
       repeat: "none",
       repeat_interval: 1,
       repeat_weekdays: [],
@@ -234,6 +242,7 @@ type DemoMeetingFields = {
   date: string;
   start_time: string;
   duration_minutes: number;
+  reminder_lead_seconds: number | null;
   repeat: MeetingRepeat;
   repeat_interval: number;
   repeat_weekdays: number[];
@@ -252,6 +261,7 @@ export function demoMeetingFields(input: MeetingInput): DemoMeetingFields {
     date: next.date,
     start_time: next.start_time,
     duration_minutes: next.duration_minutes,
+    reminder_lead_seconds: next.reminder_lead_seconds ?? null,
     repeat: next.repeat ?? "none",
     repeat_interval: next.repeat_interval ?? 1,
     repeat_weekdays: next.repeat_weekdays ?? [],
@@ -342,6 +352,7 @@ export function demoMeetingFromInput(
     date: fields.date,
     start_time: fields.start_time,
     duration_minutes: fields.duration_minutes,
+    reminder_lead_seconds: fields.reminder_lead_seconds,
     repeat: fields.repeat,
     repeat_interval: fields.repeat_interval,
     repeat_weekdays: fields.repeat_weekdays,
@@ -439,6 +450,7 @@ export function demoUpdateMeeting(
   item.date = fields.date;
   item.start_time = fields.start_time;
   item.duration_minutes = fields.duration_minutes;
+  item.reminder_lead_seconds = fields.reminder_lead_seconds;
   item.repeat = fields.repeat;
   item.repeat_interval = fields.repeat_interval;
   item.repeat_weekdays = fields.repeat_weekdays;

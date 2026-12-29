@@ -282,6 +282,8 @@ export type MeetingItem = {
   start_time: string;
   /** Planned duration in minutes, 1–1440. */
   duration_minutes: number;
+  /** Per-meeting early reminder in seconds; null uses the global setting. */
+  reminder_lead_seconds: number | null;
   repeat: MeetingRepeat;
   repeat_interval: number;
   /** Monday=1 … Sunday=7; only present for weekly meetings. */
@@ -308,6 +310,8 @@ export type MeetingInput = {
   date: string;
   start_time: string;
   duration_minutes: number;
+  /** Per-meeting early reminder in seconds; omitted or null follows global. */
+  reminder_lead_seconds?: number | null;
   repeat?: MeetingRepeat;
   repeat_interval?: number;
   repeat_weekdays?: number[];

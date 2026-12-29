@@ -1,5 +1,7 @@
 import type { RefObject } from "react";
+import { DropdownSelect } from "./components";
 import { DateTimeFields } from "./DateTimeFields";
+import type { LeadUnit } from "./leadTime";
 import {
   MEETING_LOCATION_MAX,
   MEETING_NOTES_MAX,
@@ -100,6 +102,36 @@ export function MeetingEditorBasicsTab({
           />
         </label>
       </div>
+
+      <label className="todo-field">
+        <span>提前提醒（留空用全局）</span>
+        <div className="todo-lead-field">
+          <input
+            type="text"
+            inputMode="numeric"
+            aria-label="提前提醒"
+            placeholder="例如 30"
+            value={draft.lead}
+            onChange={(event) => updateDraft({ lead: event.target.value })}
+          />
+          <DropdownSelect
+            ariaLabel="提前提醒单位"
+            value={draft.lead_unit}
+            options={[
+              { value: "second", label: "秒" },
+              { value: "minute", label: "分钟" },
+              { value: "hour", label: "小时" },
+              { value: "day", label: "天" },
+            ]}
+            onChange={(next: string) =>
+              updateDraft({ lead_unit: next as LeadUnit })
+            }
+          />
+        </div>
+        <small className="meeting-field-hint">
+          作用于整个会议系列；留空使用全局提前分钟数，0 秒表示会议开始时提醒。
+        </small>
+      </label>
 
       <label className="todo-field">
         <span>

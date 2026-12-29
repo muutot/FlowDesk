@@ -321,6 +321,8 @@ describe("会议持久化与 IPC 接线", () => {
     expect(types).toContain("summary: string");
     expect(types).toContain("todo_ids: string[]");
     expect(types).toContain("todo_ids?: string[]");
+    expect(types).toContain("reminder_lead_seconds: number | null;");
+    expect(types).toContain("reminder_lead_seconds?: number | null;");
     // 会议系列本身不再有顶层地点/备注/待办关联字段。
     const meetingItemType =
       types.match(/export type MeetingItem = \{([\s\S]*?)\n\};/)?.[1] ?? "";
@@ -344,7 +346,7 @@ describe("会议持久化与 IPC 接线", () => {
     expect(mainRs).toContain("delete_meeting,");
     expect(mainRs).toContain('rt.data_dir.join("meetings.json")');
     expect(mainRs).toContain("MeetingStore::load(meeting_file)");
-    expect(meetingRs).toContain("pub const MEETING_SCHEMA_VERSION: u32 = 3;");
+    expect(meetingRs).toContain("pub const MEETING_SCHEMA_VERSION: u32 = 4;");
     expect(meetingRs).toContain("pub const MAX_MEETINGS: usize = 500;");
     expect(meetingRs).toContain("pub const MAX_LINKED_TODOS: usize = 50;");
     expect(meetingRs).toContain("pub const MAX_SUMMARY_CHARS: usize = 10000;");
@@ -361,6 +363,9 @@ describe("会议持久化与 IPC 接线", () => {
     const meetingItemStruct =
       meetingRs.match(/pub struct MeetingItem \{([\s\S]*?)\n\}/)?.[1] ?? "";
     expect(meetingItemStruct).toContain("pub occurrences:");
+    expect(meetingItemStruct).toContain(
+      "pub reminder_lead_seconds: Option<u32>,",
+    );
     expect(meetingItemStruct).not.toMatch(/\bpub location\s*:/);
     expect(meetingItemStruct).not.toMatch(/\bpub notes\s*:/);
     expect(meetingItemStruct).not.toMatch(/\bpub todo_ids\s*:/);
@@ -504,15 +509,16 @@ describe("待办与会议双向关联", () => {
     expect(meetingRs).toContain(
       "(1..=MEETING_SCHEMA_VERSION).contains(&header.version)",
     );
-    expect(meetingRs).toContain("pub const MEETING_SCHEMA_VERSION: u32 = 3;");
+    expect(meetingRs).toContain("pub const MEETING_SCHEMA_VERSION: u32 = 4;");
     expect(meetingRs).toContain("fn clean_todo_ids(");
     expect(meetingRs).toContain("MAX_LINKED_TODOS");
     expect(meetingRs).toContain(
-      "fn v1_file_loads_and_is_upgraded_to_v3_on_next_write",
+      "fn v1_file_loads_and_is_upgraded_to_v4_on_next_write",
     );
     expect(meetingRs).toContain(
       "fn v2_file_migrates_series_content_to_next_or_last_occurrence",
     );
+    expect(meetingRs).toContain("fn v3_file_preserves_occurrences_and_defaults_reminder_lead");
   });
 });
 

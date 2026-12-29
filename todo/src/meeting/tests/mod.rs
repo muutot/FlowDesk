@@ -71,7 +71,18 @@ fn clean_series_for_test(
     weekdays: &[u8],
     until: Option<&str>,
 ) -> CleanMeeting {
-    clean_series("会议", date, "10:00", 60, repeat, interval, weekdays, until).unwrap()
+    clean_series(
+        "会议",
+        date,
+        "10:00",
+        60,
+        None,
+        repeat,
+        interval,
+        weekdays,
+        until,
+    )
+    .unwrap()
 }
 
 fn weekly_input(title: &str) -> MeetingInput {

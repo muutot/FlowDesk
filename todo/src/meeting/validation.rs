@@ -18,6 +18,9 @@ pub const MAX_DURATION_MINUTES: u32 = 1440;
 
 pub const MAX_INTERVAL: u32 = 99;
 
+/// Largest per-meeting early reminder, in seconds (one day).
+pub const MAX_REMINDER_LEAD_SECONDS: u32 = 86_400;
+
 /// Hard caps on linked todo ids so one occurrence cannot grow without bound.
 pub const MAX_LINKED_TODOS: usize = 50;
 
@@ -38,6 +41,8 @@ pub(super) const ERR_BAD_OCCURRENCE_DATE: &str = "会议周期日期格式应为
 pub(super) const ERR_BAD_TIME: &str = "开始时间格式应为 HH:MM";
 
 pub(super) const ERR_BAD_DURATION: &str = "会议时长必须是 1 到 1440 分钟的整数";
+
+pub(super) const ERR_REMINDER_LEAD_TOO_LONG: &str = "提前提醒不能超过 1 天";
 
 pub(super) const ERR_LOCATION_TOO_LONG: &str = "地点最多 200 个字符";
 
@@ -75,6 +80,7 @@ pub(super) struct CleanMeeting {
     pub(super) date: String,
     pub(super) start_time: String,
     pub(super) duration_minutes: u32,
+    pub(super) reminder_lead_seconds: Option<u32>,
     pub(super) repeat: String,
     pub(super) repeat_interval: u32,
     pub(super) repeat_weekdays: Vec<u8>,
@@ -87,11 +93,21 @@ pub(super) fn clean_series_input(input: &MeetingInput) -> Result<CleanMeeting, S
         &input.date,
         &input.start_time,
         input.duration_minutes,
+        input.reminder_lead_seconds,
         input.repeat.as_deref().unwrap_or("none"),
         input.repeat_interval.unwrap_or(1),
         input.repeat_weekdays.as_deref().unwrap_or(&[]),
         input.repeat_until.as_deref(),
     )
+}
+
+pub(super) fn clean_reminder_lead(value: Option<u32>) -> Result<Option<u32>, String> {
+    match value {
+        Some(seconds) if seconds > MAX_REMINDER_LEAD_SECONDS => {
+            Err(ERR_REMINDER_LEAD_TOO_LONG.to_string())
+        }
+        other => Ok(other),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -100,6 +116,7 @@ pub(super) fn clean_series(
     date: &str,
     start_time: &str,
     duration_minutes: u32,
+    reminder_lead_seconds: Option<u32>,
     repeat: &str,
     repeat_interval: u32,
     repeat_weekdays: &[u8],
@@ -115,6 +132,7 @@ pub(super) fn clean_series(
     let date = clean_date(date, ERR_BAD_DATE)?;
     let start_time = clean_start_time(start_time)?;
     check_duration(duration_minutes)?;
+    let reminder_lead_seconds = clean_reminder_lead(reminder_lead_seconds)?;
     let repeat = match repeat.trim() {
         "" | "none" => "none",
         "daily" => "daily",
@@ -169,6 +187,7 @@ pub(super) fn clean_series(
         date,
         start_time,
         duration_minutes,
+        reminder_lead_seconds,
         repeat: repeat.to_string(),
         repeat_interval,
         repeat_weekdays: weekdays,
@@ -355,8 +374,9 @@ pub(super) fn check_duration(minutes: u32) -> Result<(), String> {
 /// Validate stored rows and return the normalized in-memory copy so a valid
 /// legacy file with stale repeat fields cannot confuse the frontend. Version
 /// 1/2 rows keep their series-level location/notes/todo ids on the next
-/// occurrence (or the last one for an ended series); version 3 rows normalize
-/// `occurrences` and drop records whose content is entirely empty.
+/// occurrence (or the last one for an ended series); version 3+ rows normalize
+/// `occurrences` and drop records whose content is entirely empty. Version 4
+/// adds the optional per-meeting `reminder_lead_seconds`.
 pub(super) fn normalize_stored_items(
     items: &[MeetingItemIn],
     version: u32,
@@ -379,6 +399,7 @@ pub(super) fn normalize_stored_items(
             &item.date,
             &item.start_time,
             item.duration_minutes,
+            item.reminder_lead_seconds,
             &item.repeat,
             item.repeat_interval,
             &item.repeat_weekdays,
@@ -388,7 +409,7 @@ pub(super) fn normalize_stored_items(
         let has_legacy_content = !item.location.trim().is_empty()
             || !item.notes.trim().is_empty()
             || !item.todo_ids.is_empty();
-        if version < MEETING_SCHEMA_VERSION || (item.occurrences.is_empty() && has_legacy_content) {
+        if version < 3 || (item.occurrences.is_empty() && has_legacy_content) {
             let content = clean_occurrence(&item.location, &item.notes, "", &item.todo_ids)?;
             if !content.is_empty() {
                 let target = migration_occurrence_date(&clean, today)?;
@@ -416,6 +437,7 @@ pub(super) fn normalize_stored_items(
             date: clean.date,
             start_time: clean.start_time,
             duration_minutes: clean.duration_minutes,
+            reminder_lead_seconds: clean.reminder_lead_seconds,
             repeat: clean.repeat,
             repeat_interval: clean.repeat_interval,
             repeat_weekdays: clean.repeat_weekdays,

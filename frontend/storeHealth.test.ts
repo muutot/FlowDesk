@@ -67,7 +67,7 @@ describe("storeHealthWarnings", () => {
       {
         path: meetingsPath,
         read_only: true,
-        load_error: "meetings.json 版本 4 不受支持（本程序支持 1–3）",
+        load_error: "meetings.json 版本 5 不受支持（本程序支持 1–4）",
         quarantined_to: null,
       },
     ]);
@@ -75,7 +75,7 @@ describe("storeHealthWarnings", () => {
     expect(warnings[0].label).toBe("会议数据");
     const text = formatStoreHealthWarning(warnings[0]);
     expect(text).toContain("版本不受支持");
-    expect(text).toContain("版本 4 不受支持");
+    expect(text).toContain("版本 5 不受支持");
     expect(text).toContain(meetingsPath);
     expect(text).toContain("升级");
     expect(text).not.toContain(".bad");

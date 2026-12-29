@@ -104,6 +104,7 @@ fn meeting(id: &str, date: &str, start: &str, repeat: &str) -> MeetingItem {
         date: date.to_string(),
         start_time: start.to_string(),
         duration_minutes: 60,
+        reminder_lead_seconds: None,
         repeat: repeat.to_string(),
         repeat_interval: 1,
         repeat_weekdays: Vec::new(),
@@ -427,6 +428,158 @@ fn meeting_reminders_fire_before_and_at_start() {
         due_meeting_reminders_with(&[item], start, 900, &mut fired, &Local, day).is_empty(),
         "同一时刻不应重复提醒"
     );
+}
+
+#[test]
+fn per_meeting_lead_overrides_global_window() {
+    let day = date(2026, 12, 10);
+    let mut target = meeting("m", "2026-12-10", "10:00", "none");
+    target.reminder_lead_seconds = Some(3600);
+    let start = meeting_start_at(&target, day).unwrap();
+
+    // Global 900s (15min) yields to the meeting's own 3600s (60min).
+    assert_eq!(
+        next_wake(
+            &[],
+            std::slice::from_ref(&target),
+            start - 7200,
+            900,
+            &FiredSet::default(),
+        ),
+        Some(start - 3600),
+        "会议级提前量应覆盖全局设置"
+    );
+    let mut fired = FiredSet::default();
+    assert!(
+        due_meeting_reminders_with(
+            std::slice::from_ref(&target),
+            start - 900,
+            900,
+            &mut fired,
+            &Local,
+            day,
+        )
+        .is_empty(),
+        "覆盖后不应再在全局提前时刻提醒"
+    );
+    let early = due_meeting_reminders_with(
+        std::slice::from_ref(&target),
+        start - 3600,
+        900,
+        &mut fired,
+        &Local,
+        day,
+    );
+    assert_eq!(early.len(), 1);
+    assert_eq!(
+        early[0].body,
+        "还有 1 小时开始（2026-12-10 10:00–11:00）"
+    );
+    let on_time = due_meeting_reminders_with(
+        std::slice::from_ref(&target),
+        start,
+        900,
+        &mut fired,
+        &Local,
+        day,
+    );
+    assert_eq!(on_time.len(), 1);
+    assert!(on_time[0].body.starts_with("会议已开始"));
+
+    // A meeting without an override still follows the global lead.
+    let plain = meeting("plain", "2026-12-10", "12:00", "none");
+    let plain_start = meeting_start_at(&plain, day).unwrap();
+    assert_eq!(
+        next_wake(
+            &[],
+            std::slice::from_ref(&plain),
+            plain_start - 7200,
+            900,
+            &FiredSet::default(),
+        ),
+        Some(plain_start - 900),
+        "未设提前量的会议沿用全局设置"
+    );
+
+    // An explicit 0 reminder means "at the start only".
+    let mut zero = meeting("zero", "2026-12-10", "14:00", "none");
+    zero.reminder_lead_seconds = Some(0);
+    let zero_start = meeting_start_at(&zero, day).unwrap();
+    assert_eq!(
+        next_wake(
+            &[],
+            std::slice::from_ref(&zero),
+            zero_start - 3600,
+            900,
+            &FiredSet::default(),
+        ),
+        Some(zero_start),
+        "0 秒覆盖只安排开始时提醒"
+    );
+    let mut zero_fired = FiredSet::default();
+    assert!(due_meeting_reminders_with(
+        std::slice::from_ref(&zero),
+        zero_start - 900,
+        900,
+        &mut zero_fired,
+        &Local,
+        day,
+    )
+    .is_empty());
+    let at_start = due_meeting_reminders_with(
+        std::slice::from_ref(&zero),
+        zero_start,
+        900,
+        &mut zero_fired,
+        &Local,
+        day,
+    );
+    assert_eq!(at_start.len(), 1);
+    assert!(at_start[0].body.starts_with("会议已开始"));
+}
+
+#[test]
+fn per_meeting_lead_is_used_when_skipping_past_moments_on_re_enable() {
+    let day = date(2026, 12, 10);
+    let mut target = meeting("m", "2026-12-10", "10:00", "none");
+    target.reminder_lead_seconds = Some(3600);
+    let start = meeting_start_at(&target, day).unwrap();
+    let mut fired = FiredSet::default();
+    let mut was_enabled = true;
+
+    // Disabled when the early moment arrives.
+    assert!(pass(
+        &[],
+        std::slice::from_ref(&target),
+        settings(false, 15),
+        start - 3600,
+        &mut was_enabled,
+        &mut fired,
+    )
+    .is_empty());
+    // Re-enabled one second later: skip-past must spend the meeting's 3600s
+    // early moment (not only the global 900s one), so it stays silent.
+    assert!(pass(
+        &[],
+        std::slice::from_ref(&target),
+        settings(true, 15),
+        start - 3599,
+        &mut was_enabled,
+        &mut fired,
+    )
+    .is_empty());
+    assert!(fired.contains(&meeting_key(&target.id, day), start - 3600));
+    // The start moment is still in the future and fires normally.
+    let on_time = pass(
+        &[],
+        std::slice::from_ref(&target),
+        settings(true, 15),
+        start,
+        &mut was_enabled,
+        &mut fired,
+    );
+    assert_eq!(on_time.len(), 1);
+    assert!(on_time[0].body.starts_with("会议已开始"));
 }
 
 #[test]

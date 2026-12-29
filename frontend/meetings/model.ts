@@ -1,3 +1,4 @@
+import type { LeadUnit } from "../leadTime";
 import type { MeetingInput, MeetingItem, MeetingRepeat } from "../types";
 
 export const MEETING_TITLE_MAX = 200;
@@ -55,6 +56,9 @@ export type MeetingDraft = {
   occurrence_date: string;
   start_time: string;
   duration_minutes: string;
+  /** Per-series early reminder; empty follows the global setting. */
+  lead: string;
+  lead_unit: LeadUnit;
   location: string;
   notes: string;
   summary: string;

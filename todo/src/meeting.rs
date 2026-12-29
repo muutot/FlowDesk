@@ -48,15 +48,18 @@ pub use model::{MeetingInput, MeetingItem, MeetingOccurrenceData, MeetingOccurre
 pub(crate) use recurrence::MeetingSeries;
 pub use validation::{
     MAX_DURATION_MINUTES, MAX_INTERVAL, MAX_LINKED_TODOS, MAX_LOCATION_CHARS, MAX_MEETINGS,
-    MAX_NOTES_CHARS, MAX_OCCURRENCE_RECORDS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, MAX_TODO_ID_CHARS,
+    MAX_NOTES_CHARS, MAX_OCCURRENCE_RECORDS, MAX_REMINDER_LEAD_SECONDS, MAX_SUMMARY_CHARS,
+    MAX_TITLE_CHARS, MAX_TODO_ID_CHARS,
 };
 
 /// Schema version this build writes. Version 1/2 files (series-level location,
 /// notes and todo ids) are still read: their content is attached in memory to
 /// the next occurrence on or after today (or the last occurrence for a series
 /// that has already ended; a one-off keeps its own date) and the file is
-/// upgraded the next time it is written.
-pub const MEETING_SCHEMA_VERSION: u32 = 3;
+/// upgraded the next time it is written. Version 3 added per-occurrence content
+/// and version 4 adds the optional series-level `reminder_lead_seconds`
+/// (older files default to following the global reminder lead).
+pub const MEETING_SCHEMA_VERSION: u32 = 4;
 
 /// Persisted meeting schedule. All mutations happen under one mutex, and every
 /// successful mutation rewrites the file atomically before publishing the new
