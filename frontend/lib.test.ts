@@ -12,6 +12,7 @@ import {
   sessionHours,
   heatRgb,
   isValidDateKey,
+  isValidCustomRange,
   startOfWeek,
   startOfMonth,
   presetRange,
@@ -56,6 +57,39 @@ describe("统计口径", () => {
     expect(isValidDateKey("9999-12-31")).toBe(true);
     expect(isValidDateKey("10000-01-01")).toBe(false);
   });
+  it("自定义时段不限跨度，校验日期、顺序、今天上限与前一时段", () => {
+    expect(isValidCustomRange("2020-01-01", "2026-11-01", "2026-11-01")).toBe(
+      true,
+    );
+    expect(isValidCustomRange("1014-01-01", "2026-12-29", "2026-12-29")).toBe(
+      true,
+    );
+    expect(isValidCustomRange("5001-01-01", "9999-12-31", "9999-12-31")).toBe(
+      true,
+    );
+    expect(isValidCustomRange("0001-01-02", "0001-01-02", "0001-01-02")).toBe(
+      true,
+    );
+    expect(isValidCustomRange("1013-12-31", "2026-12-29", "2026-12-29")).toBe(
+      false,
+    );
+    expect(isValidCustomRange("0001-01-01", "2026-12-29", "2026-12-29")).toBe(
+      false,
+    );
+    expect(isValidCustomRange("0001-01-01", "0001-01-01", "0001-01-01")).toBe(
+      false,
+    );
+    expect(isValidCustomRange("2026-11-02", "2026-11-01", "2026-11-01")).toBe(
+      false,
+    );
+    expect(isValidCustomRange("2026-11-01", "2026-11-02", "2026-11-01")).toBe(
+      false,
+    );
+    expect(isValidCustomRange("2026-02-31", "2026-03-01", "2026-03-01")).toBe(
+      false,
+    );
+    expect(isValidCustomRange("bad", "2026-11-01", "2026-11-01")).toBe(false);
+  });
   it("日期跨月跨年正确", () => {
     expect(shiftDate("2026-01-01", -1)).toBe("2025-12-31");
     expect(shiftDate("2024-03-01", -1)).toBe("2024-02-29");
@@ -70,6 +104,24 @@ describe("统计口径", () => {
     expect(r.current.daily.reduce((s, d) => s + d.total, 0)).toBe(
       r.current.totals.total,
     );
+  });
+  it("演示报表支持超过一年的时段与等长前一时段", () => {
+    const r = demoReport("2024-01-01", "2025-12-31");
+    expect(r.current.daily).toHaveLength(731);
+    expect(r.current.daily[0].date).toBe("2024-01-01");
+    expect(r.current.daily[730].date).toBe("2025-12-31");
+    expect(r.previous_start).toBe("2021-12-31");
+    expect(r.previous_end).toBe("2023-12-31");
+    expect(r.previous.daily).toHaveLength(731);
+  });
+  it("演示报表不把早于 0001-01-01 的前一时段变成 NaN", () => {
+    const r = demoReport("0001-01-01", "0001-01-01");
+    expect(r.previous.daily).toEqual([]);
+    expect(r.previous.totals.total).toBe(0);
+    expect(r.previous.activity.keys_per_active_minute).toBe(0);
+    expect(
+      r.previous.activity.apps.every((a) => Number.isFinite(a.active_seconds)),
+    ).toBe(true);
   });
   it("导出保留 CSV BOM 与键位", () => {
     const csv = reportCSV(demoReport("2026-11-28", "2026-11-28"));

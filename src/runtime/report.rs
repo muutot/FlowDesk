@@ -126,7 +126,7 @@ impl Runtime {
             }
         }
         self.db.lock().reset_read_degraded();
-        let (a, b) = analytics::validate_range(start, end)?;
+        let (a, b) = analytics::validate_comparable_range(start, end)?;
         let days = (b - a).num_days() + 1;
         let previous_start = (a - Duration::days(days)).to_string();
         let previous_end = (a - Duration::days(1)).to_string();

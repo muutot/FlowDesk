@@ -1,4 +1,4 @@
-import { shiftDate } from "./lib";
+import { isValidDateKey, shiftDate } from "./lib";
 import type {
   NetworkDaily,
   NetworkInterfaceInfo,
@@ -51,16 +51,19 @@ export function fillNetworkDays(
   end: string,
   days: NetworkDaily[],
 ): NetworkDaily[] {
-  if (start > end) return [];
+  if (!isValidDateKey(start) || !isValidDateKey(end) || start > end) return [];
   const byDate = new Map(days.map((row) => [row.date, row]));
   const out: NetworkDaily[] = [];
   let cursor = start;
-  // The workbench range picker caps ranges at 366 days; this guard only
-  // prevents an unbounded loop if a malformed range ever reaches the chart.
-  for (let guard = 0; guard < 4000 && cursor <= end; guard += 1) {
+  // Ranges are unbounded; stop if a malformed date or the 9999-12-31
+  // boundary would make `shiftDate` stop advancing.
+  while (cursor <= end) {
     const row = byDate.get(cursor);
     out.push(row ? { ...row } : { date: cursor, up_bytes: 0, down_bytes: 0 });
-    cursor = shiftDate(cursor, 1);
+    if (cursor >= end) break;
+    const next = shiftDate(cursor, 1);
+    if (next <= cursor) break;
+    cursor = next;
   }
   return out;
 }

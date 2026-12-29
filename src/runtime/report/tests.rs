@@ -436,3 +436,50 @@ fn release_ui_memory_clears_decoded_archive_cache() {
     assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 2);
     assert_eq!(rt.activity.lock().archive_cache_len_for_test(), 1);
 }
+
+#[test]
+fn report_accepts_ranges_longer_than_a_year_with_equal_length_previous_period() {
+    let rt = runtime();
+    seed(&rt);
+    let today = Local::now().date_naive();
+    let start = (today - Duration::days(400)).to_string();
+    let end = today.to_string();
+    let previous_start = (today - Duration::days(801)).to_string();
+    let previous_end = (today - Duration::days(401)).to_string();
+    let previous_day = (today - Duration::days(500)).to_string();
+    rt.db
+        .lock()
+        .upsert_day_snapshot(
+            &previous_day,
+            &HashMap::from([("a".to_string(), 5u64)]),
+            (0, 0),
+            &HashMap::new(),
+        )
+        .unwrap();
+    let report = rt.report(&start, &end).unwrap();
+    assert_eq!(report["previous_start"], previous_start);
+    assert_eq!(report["previous_end"], previous_end);
+    let current_daily = report["current"]["daily"].as_array().unwrap();
+    let previous_daily = report["previous"]["daily"].as_array().unwrap();
+    assert_eq!(current_daily.len(), 401);
+    assert_eq!(previous_daily.len(), 401);
+    assert_eq!(current_daily[0]["date"], start);
+    assert_eq!(current_daily[400]["date"], end);
+    assert_eq!(previous_daily[0]["date"], previous_start);
+    assert_eq!(previous_daily[400]["date"], previous_end);
+    assert_eq!(report["current"]["totals"]["total"], 11);
+    assert_eq!(report["previous"]["totals"]["total"], 5);
+}
+
+#[test]
+fn report_rejects_ranges_whose_previous_period_predates_year_one() {
+    let rt = runtime();
+    for (start, end) in [
+        ("0001-01-01", "9999-12-31"),
+        ("0001-01-01", "0001-01-01"),
+        ("1013-12-31", "2026-12-29"),
+    ] {
+        let err = rt.report(start, end).unwrap_err();
+        assert!(err.contains("0001-01-01"), "{start}..{end}: {err}");
+    }
+}

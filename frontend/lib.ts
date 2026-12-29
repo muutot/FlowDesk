@@ -22,6 +22,24 @@ export const isValidDateKey = (value: string): boolean => {
     date.getUTCDate() === d
   );
 };
+const MIN_DATE_KEY = "0001-01-01";
+const rangeDayCount = (start: string, end: string) =>
+  Math.round(
+    (new Date(end + "T12:00:00").getTime() -
+      new Date(start + "T12:00:00").getTime()) /
+      86400000,
+  ) + 1;
+/** 自定义统计时段：合法日期、开始不晚于结束、结束不晚于今天，且等长前一时段不早于 0001-01-01；跨度不限。 */
+export const isValidCustomRange = (
+  start: string,
+  end: string,
+  today: string,
+): boolean =>
+  isValidDateKey(start) &&
+  isValidDateKey(end) &&
+  start <= end &&
+  end <= today &&
+  shiftDate(start, -rangeDayCount(start, end)) >= MIN_DATE_KEY;
 export const shiftDate = (date: string, days: number) => {
   const d = new Date(date + "T12:00:00");
   d.setDate(d.getDate() + days);
@@ -389,11 +407,16 @@ function demoPeriod(start: string, end: string): Period {
     ["explorer.exe", 0.04],
   ] as const;
   let total = 0;
-  for (let date = start; date <= end; date = shiftDate(date, 1)) {
+  let date = start;
+  while (date <= end && isValidDateKey(date)) {
     const seed = new Date(date + "T12:00:00").getDate();
     const n = Math.round(4800 + Math.sin(seed * 1.8) * 1800 + seed * 31);
     daily.push({ date, total: n });
     total += n;
+    const next = shiftDate(date, 1);
+    // Stop if a malformed date or the 9999-12-31 boundary stops advancing.
+    if (next <= date) break;
+    date = next;
   }
   const keyTotal = Math.round(total * 0.79),
     clicks = Math.round(total * 0.17);
@@ -491,6 +514,7 @@ function demoPeriod(start: string, end: string): Period {
     });
   });
   const sessions = allSessions.slice(-30);
+  const inputTotal = keyTotal + clicks;
   return {
     totals: classify(counts),
     counts,
@@ -510,12 +534,16 @@ function demoPeriod(start: string, end: string): Period {
       })),
       apps: apps.map((a) => ({
         ...a,
-        active_seconds: Math.round((seconds * a.total) / (keyTotal + clicks)),
+        active_seconds: inputTotal
+          ? Math.round((seconds * a.total) / inputTotal)
+          : 0,
         scrolls: 0,
       })),
       active_seconds: seconds,
       active_minutes: daily.length * 126,
-      keys_per_active_minute: keyTotal / (daily.length * 126),
+      keys_per_active_minute: daily.length
+        ? keyTotal / (daily.length * 126)
+        : 0,
       sessions,
       session_count: daily.length * 3,
       longest_session_seconds: sessions.reduce(
@@ -527,12 +555,7 @@ function demoPeriod(start: string, end: string): Period {
   };
 }
 export function demoReport(start: string, end: string): Report {
-  const days =
-    Math.round(
-      (new Date(end + "T12:00:00").getTime() -
-        new Date(start + "T12:00:00").getTime()) /
-        86400000,
-    ) + 1;
+  const days = rangeDayCount(start, end);
   const previous_start = shiftDate(start, -days),
     previous_end = shiftDate(start, -1);
   return {

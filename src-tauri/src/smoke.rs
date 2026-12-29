@@ -82,7 +82,7 @@ pub(crate) async fn smoke_desktop_actions(
     actions.request(DesktopAction::CloseOverview).await?;
     let rt = state.0.clone();
     let network_report = tauri::async_runtime::spawn_blocking(move || {
-        // Stay inside the 366-day report range accepted by validate_range.
+        // An empty historical range still returns a valid report shape.
         rt.network_report("2000-01-01", "2000-12-31")
             .map(|report| report["days"].is_array() && report["selection"]["mode"] == "auto")
     })

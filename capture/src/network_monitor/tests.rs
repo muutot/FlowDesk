@@ -496,6 +496,12 @@ fn monitor_report_merges_range_month_total_and_imports() {
     assert!(!report.sampling);
     assert!(!report.paused);
 
+    // Ranges longer than a year are accepted and still return every row.
+    let long = monitor.report("2019-01-01", &today).unwrap();
+    assert_eq!(long.days.len(), 3);
+    assert_eq!(long.range_up_bytes, 1_040);
+    assert_eq!(long.range_down_bytes, 2_060);
+
     // Merge adds to the existing day and keeps other days intact.
     monitor
         .import_backup(

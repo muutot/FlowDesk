@@ -103,7 +103,7 @@ WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免�
 - **输入活跃时长**：分钟内用 60 位秒位图记录有输入的秒；跨应用去重。不把无输入的阅读/观看时间视作活跃，也不称为专注时间。
 - **平均速率**：按键数 / 有输入的分钟数，不是按键数 / 全部经过时间。
 - **会话**：约五分钟无输入后分成新会话。边界显示到分钟，时长是活跃秒数，而非会话跨度。
-- **对比**：与前一个等长日期区间比较。基期为零时不生成虚假百分比。
+- **对比**：与前一个等长日期区间比较，查询天数不限。基期为零时不生成虚假百分比。
 - **历史覆盖**：旧库只有日统计，无法回填分钟时段与活跃时长。界面显示分钟明细开始记录的日期。
 
 ### 本地数据与兼容
@@ -303,7 +303,7 @@ The `rawinput` backend captures keyboard and mouse through the same hidden top-l
 | `POST` | `/api/import?mode=overwrite\|merge`                                            | Import JSON data from export format                                                                    |
 | `GET`  | `/api/version`                                                                 | `{"version": "3.8.0", "name": "flowdesk"}`                                                             |
 
-The server binds to `127.0.0.1` by default. Every request passes a header guard: the `Host` header must match the configured `host` (or a loopback alias, or any IP literal when bound to a wildcard address) on the configured `port`; any `Origin` header must be the same plain-HTTP origin, and `Sec-Fetch-Site: cross-site` / `same-site` requests are rejected with 403. Set `api_token` in `config.json` to require `Authorization: Bearer <token>` or `X-API-Token` on sensitive routes (`/api/export`, `/api/import`, `/events`, `/keycounts`, `/history`, `/api/daily-totals`, `/api/daily-summary`, `/api/daily-app-stats`, `/api/network` and export progress); missing or wrong tokens return 401. Binding to a non-loopback `host` is still allowed but prints a startup warning because the API becomes reachable from other machines; set `api_token` when doing so. `/api/import` accepts up to 100 MB; date-range routes validate `YYYY-MM-DD` parameters and reject ranges longer than 366 days.
+The server binds to `127.0.0.1` by default. Every request passes a header guard: the `Host` header must match the configured `host` (or a loopback alias, or any IP literal when bound to a wildcard address) on the configured `port`; any `Origin` header must be the same plain-HTTP origin, and `Sec-Fetch-Site: cross-site` / `same-site` requests are rejected with 403. Set `api_token` in `config.json` to require `Authorization: Bearer <token>` or `X-API-Token` on sensitive routes (`/api/export`, `/api/import`, `/events`, `/keycounts`, `/history`, `/api/daily-totals`, `/api/daily-summary`, `/api/daily-app-stats`, `/api/network` and export progress); missing or wrong tokens return 401. Binding to a non-loopback `host` is still allowed but prints a startup warning because the API becomes reachable from other machines; set `api_token` when doing so. `/api/import` accepts up to 100 MB; date-range routes validate `YYYY-MM-DD` parameters.
 
 ### SSE format (`/events`)
 

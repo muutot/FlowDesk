@@ -135,15 +135,15 @@ export function demoNetworkReport(
   const days: NetworkDaily[] = [];
   let rangeUp = 0;
   let rangeDown = 0;
-  for (
-    let cursor = start, guard = 0;
-    cursor <= end && guard < 800;
-    cursor = shiftDate(cursor, 1), guard += 1
-  ) {
+  let cursor = start;
+  while (cursor <= end) {
     const row = demoNetworkDay(cursor);
     days.push(row);
     rangeUp += row.up_bytes;
     rangeDown += row.down_bytes;
+    const next = shiftDate(cursor, 1);
+    if (next <= cursor) break;
+    cursor = next;
   }
 
   const monthPrefix = todayKey.slice(0, 7);

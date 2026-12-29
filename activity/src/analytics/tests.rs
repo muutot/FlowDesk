@@ -69,7 +69,29 @@ fn pending_flush_is_atomic_and_masks_union() {
 fn invalid_ranges_are_rejected() {
     assert!(validate_range("2026-12-01", "2026-11-01").is_err());
     assert!(validate_range("bad", "2026-11-01").is_err());
-    assert!(validate_range("2020-01-01", "2026-11-01").is_err());
+    assert!(validate_range("+2026-01-01", "2026-01-02").is_err());
+    assert!(validate_range("-0001-01-01", "0001-01-01").is_err());
+    assert!(validate_range("10000-01-01", "10000-01-02").is_err());
+    assert!(validate_range("2026-02-31", "2026-03-01").is_err());
+}
+#[test]
+fn ranges_longer_than_a_year_are_accepted() {
+    let (a, b) = validate_range("2020-01-01", "2026-11-01").unwrap();
+    assert_eq!((b - a).num_days(), 2496);
+    let (a, b) = validate_range("0001-01-01", "9999-12-31").unwrap();
+    assert_eq!(a.to_string(), "0001-01-01");
+    assert_eq!(b.to_string(), "9999-12-31");
+}
+#[test]
+fn comparable_ranges_keep_previous_period_inside_the_calendar() {
+    assert!(validate_comparable_range("1014-01-01", "2026-12-29").is_ok());
+    assert!(validate_comparable_range("5001-01-01", "9999-12-31").is_ok());
+    assert!(validate_comparable_range("0001-01-02", "0001-01-02").is_ok());
+    let err = validate_comparable_range("0001-01-01", "9999-12-31").unwrap_err();
+    assert!(err.contains("0001-01-01"), "{err}");
+    let err = validate_comparable_range("1013-12-31", "2026-12-29").unwrap_err();
+    assert!(err.contains("0001-01-01"), "{err}");
+    assert!(validate_comparable_range("0001-01-01", "0001-01-01").is_err());
 }
 #[test]
 fn pending_merges_without_double_counting() {

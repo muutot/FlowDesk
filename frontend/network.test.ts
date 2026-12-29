@@ -174,6 +174,15 @@ describe("网络流量日期序列", () => {
     ]);
   });
 
+  it("不限跨度：超过 4000 天仍逐日补齐，非法日期返回空数组", () => {
+    const filled = fillNetworkDays("2010-01-01", "2025-12-31", []);
+    expect(filled).toHaveLength(5844);
+    expect(filled[0].date).toBe("2010-01-01");
+    expect(filled[filled.length - 1].date).toBe("2025-12-31");
+    expect(fillNetworkDays("bad", "2025-12-31", [])).toEqual([]);
+    expect(fillNetworkDays("2025-12-31", "bad", [])).toEqual([]);
+  });
+
   it("汇总上传与下载字节数", () => {
     expect(
       sumTraffic([
@@ -476,6 +485,16 @@ describe("网络演示数据", () => {
     expect(report.interfaces.some((item) => !item.is_up)).toBe(true);
     expect(report.interfaces.some((item) => !item.is_hardware)).toBe(true);
     expect(demoNetworkReport(start, end)).toEqual(report);
+  });
+
+  it("演示报表不再按固定天数截断长时段", () => {
+    const report = demoNetworkReport("2010-01-01", "2025-12-31");
+    expect(report.days).toHaveLength(5844);
+    expect(report.days[0].date).toBe("2010-01-01");
+    expect(report.days[report.days.length - 1].date).toBe("2025-12-31");
+    const sums = sumTraffic(report.days);
+    expect(report.range_up_bytes).toBe(sums.up_bytes);
+    expect(report.range_down_bytes).toBe(sums.down_bytes);
   });
 
   it("演示网卡选择改变实时速率与回显策略", () => {

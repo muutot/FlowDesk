@@ -110,16 +110,19 @@ export default function NetworkPage({
     () => (shown ? networkChartDays(shown, live) : []),
     [shown, live],
   );
-  const chartData = useMemo(
-    () =>
-      chartDays.map((row) => ({
-        date: row.date,
-        label: row.date.slice(5).replace("-", "/"),
-        down: row.down_bytes,
-        up: row.up_bytes,
-      })),
-    [chartDays],
-  );
+  const chartData = useMemo(() => {
+    const firstDate = chartDays[0]?.date ?? "";
+    const lastDate = chartDays[chartDays.length - 1]?.date ?? "";
+    const multiYear = firstDate.slice(0, 4) !== lastDate.slice(0, 4);
+    return chartDays.map((row) => ({
+      date: row.date,
+      label: multiYear
+        ? row.date.slice(0, 7)
+        : row.date.slice(5).replace("-", "/"),
+      down: row.down_bytes,
+      up: row.up_bytes,
+    }));
+  }, [chartDays]);
   const rangeTotals = useMemo(() => sumTraffic(chartDays), [chartDays]);
   const tableRows = useMemo(
     () =>

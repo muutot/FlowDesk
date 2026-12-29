@@ -43,7 +43,13 @@ function TrendChartImpl({
   daily?: boolean;
 }) {
   const id = useId().replaceAll(":", "");
+  const firstDate = report.current.daily[0]?.date ?? "";
+  const lastDate =
+    report.current.daily[report.current.daily.length - 1]?.date ?? "";
+  // Multi-year ranges need the year in ticks; tooltips always show the full date.
+  const multiYear = firstDate.slice(0, 4) !== lastDate.slice(0, 4);
   const data: {
+    date?: string;
     label: string;
     current?: number;
     previous?: number;
@@ -51,7 +57,10 @@ function TrendChartImpl({
     clicks?: number;
   }[] = daily
     ? report.current.daily.map((d, i) => ({
-        label: d.date.slice(5).replace("-", "/"),
+        date: d.date,
+        label: multiYear
+          ? d.date.slice(0, 7)
+          : d.date.slice(5).replace("-", "/"),
         current: d.total,
         previous: report.previous.daily[i]?.total ?? 0,
       }))
@@ -96,6 +105,9 @@ function TrendChartImpl({
                 contentStyle={chartTooltipContentStyle}
                 labelStyle={chartTooltipLabelStyle}
                 itemStyle={chartTooltipItemStyle}
+                labelFormatter={(label, payload) =>
+                  payload?.[0]?.payload?.date ?? String(label)
+                }
               />
               <Line
                 name="本时段"

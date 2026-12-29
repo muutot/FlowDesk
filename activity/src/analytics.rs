@@ -29,6 +29,7 @@ pub use model::AppActivity;
 pub use model::Session;
 pub use model::ActivityReport;
 pub use model::validate_range;
+pub use model::validate_comparable_range;
 pub use model::merge_pending;
 pub use model::summarize;
 pub use model::ActivityBase;

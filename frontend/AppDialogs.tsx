@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import Dialog from "./Dialog";
 import { DateField } from "./DateField";
 import { Note } from "./components";
-import { isValidDateKey } from "./lib";
+import { isValidCustomRange, isValidDateKey } from "./lib";
 import * as service from "./service";
 import { TrafficMonitorImportDialog } from "./TrafficMonitorImportDialog";
 import type { Report, TrafficMonitorImportSummary } from "./types";
@@ -75,23 +75,15 @@ export default function AppDialogs({
     <>
       {modal === "date" && (
         <Dialog title="选择统计时段" onClose={onClose}>
-          <p>最多查询 366 天，与前一等长时段自动比较。</p>
+          <p>查询时段长度不限，与前一等长时段自动比较。</p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
               const data = new FormData(e.currentTarget);
               const start = String(data.get("start")),
                 end = String(data.get("end"));
-              if (
-                !isValidDateKey(start) ||
-                !isValidDateKey(end) ||
-                start > end ||
-                end > today ||
-                (new Date(end).getTime() - new Date(start).getTime()) /
-                  86400000 >
-                  365
-              ) {
-                onToast("请选择有效日期范围，且不要超过 366 天。");
+              if (!isValidCustomRange(start, end, today)) {
+                onToast("请选择有效的日期范围。");
                 return;
               }
               onApplyCustomRange(start, end);
