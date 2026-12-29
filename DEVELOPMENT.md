@@ -25,7 +25,7 @@
 ## 3. 命名与版本
 
 - 产品显示名统一为「FlowDesk 流迹」；新代码标识符使用 `flowdesk`/`FlowDesk`，不再引入 `keymouse`、`input_desktop` 等旧品牌。兼容旧值只在读取/迁移路径中保留。
-- 版本号目前为 `3.7.0`，发布时需同步 `version`、`package.json`、`package-lock.json`、`Cargo.toml`（workspace 与 `src-tauri/`）、`Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md` 示例/结构说明、`DEVELOPMENT.md` 本节版本号、`CHANGELOG.md` 与 `static/icon/app.rc`（由 `scripts/build.rs` 生成的 `FILEVERSION`）；`scripts/check-release-version.mjs` 与 `scripts/docs-consistency.test.mjs` 会校验这些锚点。提交信息常用 `feat:`、`fix:`、`refactor:`、`style:`、`chore:`、`release:` 前缀，例如 `feat(todos): add Markdown export`。
+- 版本号目前为 `3.8.0`，发布时需同步 `version`、`package.json`、`package-lock.json`、`Cargo.toml`（workspace 与 `src-tauri/`）、`Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md` 示例/结构说明、`DEVELOPMENT.md` 本节版本号、`CHANGELOG.md` 与 `static/icon/app.rc`（由 `scripts/build.rs` 生成的 `FILEVERSION`）；`scripts/check-release-version.mjs` 与 `scripts/docs-consistency.test.mjs` 会校验这些锚点。提交信息常用 `feat:`、`fix:`、`refactor:`、`style:`、`chore:`、`release:` 前缀，例如 `feat(todos): add Markdown export`。
 - `CHANGELOG.md` 顶部按版本记录用户可见变更并附 commit 短哈希；功能性提交要顺手更新对应版本的条目，发布提交再统一 bump 版本。CI 在推送 `version` 文件时读取该版本并抽取 changelog 作为 release notes。
 
 ## 4. 前端（React + TypeScript）

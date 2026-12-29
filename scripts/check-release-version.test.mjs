@@ -15,7 +15,7 @@ const script = fileURLToPath(
   new URL("./check-release-version.mjs", import.meta.url),
 );
 const repoRoot = path.resolve(path.dirname(script), "..");
-const VERSION = "3.7.0";
+const VERSION = "3.8.0";
 const tempRoots = [];
 
 function tempRoot() {
@@ -216,7 +216,7 @@ describe("repository release version", () => {
     const rootA = tempRoot();
     writeFixture(rootA, {
       "Cargo.lock": lock.replace(
-        'name = "flowdesk"\nversion = "3.7.0"',
+        `name = "flowdesk"\nversion = "${VERSION}"`,
         'name = "flowdesk"\nversion = "3.6.0"',
       ),
     });
@@ -227,7 +227,7 @@ describe("repository release version", () => {
     const rootB = tempRoot();
     writeFixture(rootB, {
       "Cargo.lock": lock.replace(
-        'name = "flowdesk-desktop"\nversion = "3.7.0"',
+        `name = "flowdesk-desktop"\nversion = "${VERSION}"`,
         'name = "flowdesk-desktop"\nversion = "3.6.0"',
       ),
     });
@@ -252,7 +252,7 @@ describe("repository release version", () => {
     const root = tempRoot();
     writeFixture(root, {
       "README.md": fixtureFiles()["README.md"].replace(
-        '"version": "3.7.0"',
+        `"version": "${VERSION}"`,
         '"version": "3.6.0"',
       ),
     });
@@ -264,7 +264,7 @@ describe("repository release version", () => {
   it("fails when the README structure version drifts", () => {
     const root = tempRoot();
     writeFixture(root, {
-      "README.md": fixtureFiles()["README.md"].replace("# 3.7.0", "# 3.6.0"),
+      "README.md": fixtureFiles()["README.md"].replace(`# ${VERSION}`, "# 3.6.0"),
     });
     const run = runGuard(root);
     expect(run.status).toBe(1);
@@ -275,7 +275,7 @@ describe("repository release version", () => {
     const root = tempRoot();
     writeFixture(root, {
       "DEVELOPMENT.md": fixtureFiles()["DEVELOPMENT.md"].replace(
-        "版本号目前为 `3.7.0`",
+        `版本号目前为 \`${VERSION}\``,
         "版本号目前为 `3.6.0`",
       ),
     });
@@ -288,7 +288,7 @@ describe("repository release version", () => {
     const root = tempRoot();
     writeFixture(root, {
       "static/icon/app.rc": fixtureFiles()["static/icon/app.rc"].replace(
-        "FILEVERSION 3,7,0,0",
+        `FILEVERSION ${versionCsv(VERSION)}`,
         "FILEVERSION 3,6,0,0",
       ),
     });
