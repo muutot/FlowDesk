@@ -829,7 +829,7 @@ impl UsageStore {
         Ok(())
     }
 
-    pub(crate) fn validate_backup_rows(
+    pub fn validate_backup_rows(
         rows: &[UsageBackupRow],
         mode: crate::database::ImportMode,
     ) -> Result<(), String> {
@@ -1040,13 +1040,13 @@ impl Sampler {
         result
     }
 
-    pub(crate) fn last_error(&self) -> Option<String> {
+    pub fn last_error(&self) -> Option<String> {
         self.last_error.lock().clone()
     }
 
     /// Record the currently open session for assertions without sealing it.
-    #[cfg(test)]
-    pub(crate) fn open_session_for_test(&self) -> Option<(String, i64)> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_session_for_test(&self) -> Option<(String, i64)> {
         let open = self.open.lock();
         if open.app.is_empty() {
             None
@@ -1055,8 +1055,8 @@ impl Sampler {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn block_writes_for_test(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn block_writes_for_test(&self) {
         self.store
             .conn
             .lock()
@@ -1064,8 +1064,8 @@ impl Sampler {
             .unwrap();
     }
 
-    #[cfg(test)]
-    pub(crate) fn unblock_writes_for_test(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unblock_writes_for_test(&self) {
         self.store
             .conn
             .lock()

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import fs from "node:fs";
+import { readRustModule } from "./rustModule.mjs";
 
 const source = readFileSync(
   new URL("./DateField.tsx", import.meta.url),
@@ -291,10 +292,7 @@ describe("导出导入与快捷键接线", () => {
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
-  const todoRs = readFileSync(
-    new URL("../src/todo.rs", import.meta.url),
-    "utf8",
-  );
+  const todoRs = readRustModule(new URL("../todo/src/todo.rs", import.meta.url));
   const mainRs = readFileSync(
     new URL("../src-tauri/src/main.rs", import.meta.url),
     "utf8",

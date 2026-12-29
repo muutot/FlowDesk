@@ -8,11 +8,12 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::config::{DatabaseConfig, FallbackConfig, MongoConfig, SqliteConfig};
-use crate::{terror, tinfo, twarn};
+use flowdesk_common::config::{DatabaseConfig, FallbackConfig, MongoConfig, SqliteConfig};
+use flowdesk_log::{terror, tinfo, twarn};
 
 mod mongodb;
 mod sqlite;
+pub mod storage;
 
 use self::mongodb::MongoBackend;
 use self::sqlite::SqliteBackend;
@@ -817,8 +818,8 @@ impl Database {
         self.health_guard().revision
     }
 
-    #[cfg(test)]
-    pub(crate) fn clear_remote_backoff_for_test(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn clear_remote_backoff_for_test(&self) {
         self.mark_remote_success();
     }
 
@@ -2410,8 +2411,10 @@ impl Database {
     }
 }
 
-#[cfg(test)]
-pub(crate) mod tests {
+#[cfg(any(test, feature = "test-support"))]
+pub mod tests {
+    #![allow(dead_code)]
+
     use super::*;
 
     #[test]
@@ -2705,13 +2708,13 @@ pub(crate) mod tests {
     }
 
     #[derive(Clone)]
-    pub(crate) struct FakeBackend {
+    pub struct FakeBackend {
         kind: BackendType,
         identity: String,
         state: std::sync::Arc<std::sync::Mutex<FakeState>>,
     }
 
-    pub(crate) fn database_with_fake_backends(
+    pub fn database_with_fake_backends(
         primary: FakeBackend,
         fallback: FakeBackend,
     ) -> Database {
@@ -2730,7 +2733,7 @@ pub(crate) mod tests {
     }
 
     impl FakeBackend {
-        pub(crate) fn new(kind: BackendType) -> Self {
+        pub fn new(kind: BackendType) -> Self {
             let state = FakeState {
                 ping_ok: true,
                 ..Default::default()
@@ -2745,7 +2748,7 @@ pub(crate) mod tests {
                 state: std::sync::Arc::new(std::sync::Mutex::new(state)),
             }
         }
-        pub(crate) fn seed_day(
+        pub fn seed_day(
             &self,
             date: &str,
             counts: HashMap<String, u64>,
@@ -2781,7 +2784,7 @@ pub(crate) mod tests {
         fn set_fail_all_writes(&self, fail: bool) {
             self.state.lock().unwrap().fail_all_writes = fail;
         }
-        pub(crate) fn set_fail_reads(&self, fail: bool) {
+        pub fn set_fail_reads(&self, fail: bool) {
             self.state.lock().unwrap().fail_reads = fail;
         }
         fn set_ping_ok(&self, ok: bool) {

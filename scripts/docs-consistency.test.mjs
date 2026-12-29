@@ -34,11 +34,11 @@ function schemaVersion(source, constant, name) {
  */
 export function checkDocsText({ readme, development, todoSource, meetingSource }) {
   const errors = [];
-  const todoSchema = schemaVersion(todoSource, "TODO_SCHEMA_VERSION", "src/todo.rs");
+  const todoSchema = schemaVersion(todoSource, "TODO_SCHEMA_VERSION", "todo/src/todo.rs");
   const meetingSchema = schemaVersion(
     meetingSource,
     "MEETING_SCHEMA_VERSION",
-    "src/meeting.rs",
+    "todo/src/meeting.rs",
   );
 
   const devSchema = development.match(/TODO_SCHEMA_VERSION\s*=\s*(\d+)/)?.[1];
@@ -132,8 +132,8 @@ export function checkDocs(root = DEFAULT_ROOT) {
   const errors = checkDocsText({
     readme: read("README.md"),
     development: read("DEVELOPMENT.md"),
-    todoSource: read("src/todo.rs"),
-    meetingSource: read("src/meeting.rs"),
+    todoSource: read("todo/src/todo.rs"),
+    meetingSource: read("todo/src/meeting.rs"),
   });
   return { errors };
 }
@@ -145,8 +145,8 @@ describe("documentation consistency", () => {
   const base = {
     readme: read("README.md"),
     development: read("DEVELOPMENT.md"),
-    todoSource: read("src/todo.rs"),
-    meetingSource: read("src/meeting.rs"),
+    todoSource: read("todo/src/todo.rs"),
+    meetingSource: read("todo/src/meeting.rs"),
   };
 
   it("matches the current README, DEVELOPMENT.md and source constants", () => {

@@ -5,7 +5,8 @@ use std::time::Instant;
 
 use rusqlite::Connection;
 
-use crate::{config::SqliteConfig, tdebug, terror, tinfo, twarn};
+use flowdesk_common::config::SqliteConfig;
+use flowdesk_log::{tdebug, terror, tinfo, twarn};
 use flowdesk_common::slots::{column_to_label, is_data_column, label_to_column};
 
 use super::{
@@ -1787,7 +1788,7 @@ impl DatabaseBackend for SqliteBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::SqliteConfig;
+    use flowdesk_common::config::SqliteConfig;
 
     fn test_cfg(path: &str) -> SqliteConfig {
         SqliteConfig {

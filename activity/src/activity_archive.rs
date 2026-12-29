@@ -19,14 +19,14 @@ const MAX_APP_BYTES: usize = 4096;
 const MAX_ACTIVE_MASK: u64 = (1_u64 << 60) - 1;
 
 #[derive(Debug)]
-pub(crate) struct ArchiveOutcome {
+pub struct ArchiveOutcome {
     pub utc_day: i64,
     pub rows: usize,
     pub compressed_bytes: usize,
     pub uncompressed_bytes: usize,
 }
 
-pub(crate) fn utc_day(minute: i64) -> i64 {
+pub fn utc_day(minute: i64) -> i64 {
     minute.div_euclid(SECONDS_PER_DAY)
 }
 

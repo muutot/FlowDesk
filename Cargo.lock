@@ -1409,15 +1409,17 @@ dependencies = [
  "axum",
  "chrono",
  "embed-resource 2.5.2",
- "flate2",
+ "flowdesk-activity",
+ "flowdesk-capture",
  "flowdesk-common",
- "flowdesk-rawinput",
+ "flowdesk-db",
+ "flowdesk-log",
+ "flowdesk-todo",
  "futures",
  "ico 0.3.0",
  "image",
  "mongodb",
  "parking_lot",
- "rdev",
  "resvg",
  "rusqlite",
  "serde",
@@ -1426,7 +1428,40 @@ dependencies = [
  "tower",
  "tower-http 0.7.0",
  "tracing",
- "tracing-subscriber",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "flowdesk-activity"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "flowdesk-db",
+ "flowdesk-log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
+name = "flowdesk-capture"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flowdesk-activity",
+ "flowdesk-common",
+ "flowdesk-db",
+ "flowdesk-log",
+ "flowdesk-rawinput",
+ "parking_lot",
+ "rdev",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -1437,6 +1472,22 @@ dependencies = [
  "rdev",
  "serde",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "flowdesk-db"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flowdesk-common",
+ "flowdesk-log",
+ "futures",
+ "mongodb",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -1459,10 +1510,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "flowdesk-log"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "serde",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "flowdesk-rawinput"
 version = "0.1.0"
 dependencies = [
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "flowdesk-todo"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flowdesk-log",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

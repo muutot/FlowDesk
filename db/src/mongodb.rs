@@ -11,7 +11,8 @@ use mongodb::bson::{doc, oid::ObjectId, Document};
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
 
-use crate::{config::MongoConfig, tdebug, tinfo, twarn};
+use flowdesk_common::config::MongoConfig;
+use flowdesk_log::{tdebug, tinfo, twarn};
 use flowdesk_common::crypto;
 use flowdesk_common::database::{build_uri, redact_credentials};
 use flowdesk_common::slots::{column_to_label, is_data_column, label_to_column};
@@ -3110,7 +3111,7 @@ mod import_validation_tests {
     //! Offline validation tests: MongoBackend::new does not need a live server;
     //! import_from_json validates JSON before touching the collection.
     use super::*;
-    use crate::config::MongoConfig;
+    use flowdesk_common::config::MongoConfig;
 
     fn cfg() -> MongoConfig {
         MongoConfig {
@@ -3770,7 +3771,7 @@ mod integration_tests {
     //! aggregation against a real server, including the multi-device case
     //! (one document per device per date) that unit tests cannot cover.
     use super::*;
-    use crate::config::MongoConfig;
+    use flowdesk_common::config::MongoConfig;
 
     fn live_uri() -> Option<String> {
         match std::env::var("MONGO_TEST_URI") {

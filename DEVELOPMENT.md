@@ -8,7 +8,8 @@
 - 主要目录：
   - `frontend/`：React + TypeScript 工作台，包含统计、悬浮总览和待办；通过 `@tauri-apps/api/core` 的 `invoke`/事件与桌面层通信。
   - `src-tauri/`：Tauri 窗口、托盘、单实例、命令与事件分发；`#[tauri::command]` 注册在 `main.rs` 的 `generate_handler!` 中。
-  - `src/`：可复用 Rust 采集与数据库核心（`runtime.rs`、`data.rs`、`database/`、`analytics.rs`、`foreground_time.rs`、`todo.rs`、`todo_reminder.rs`、`listener/`）。
+  - `src/`：核心编排 crate `flowdesk`（`runtime`、`api`、`config`、`security` 与 `flowdesk-service` 入口），并通过 `lib.rs` 重导出各领域 crate 的模块。
+  - `logging/`、`db/`、`todo/`、`activity/`、`capture/`：按领域拆分的 Rust crate（日志、数据库、待办/会议/提醒、活动分析、采集与采样）。
   - `common/`：键位映射、配置、加密等共享代码；`rawinput/`：Windows Raw Input 后端；`tools/`：命令行验证工具。
   - `scripts/smoke-desktop.mjs`：真实 WebView2 → IPC → Rust → SQLite 冒烟测试，使用隔离数据库。
 - 新功能先判断归属：纯展示/交互放 `frontend/`；窗口、托盘、权限等桌面集成放 `src-tauri/`；采集、统计、存储、导入导出放 `src/`，让桌面层只做薄封装。不要让 `src-tauri` 直接堆积业务算法，也不要让前端绕过命令直接访问数据库。
@@ -36,7 +37,7 @@
 - 新增 UI 保持无障碍：`aria-label`、`role`、`aria-pressed`/`role="switch"`、键盘可达操作；尊重系统「减少动态效果」偏好（`prefers-reduced-motion`）。窗口拖动使用专门的 `WindowDragRegion`，不要覆盖可交互控件。
 - 前端必须兼容浏览器预览与桌面两种运行方式：`service.ts` 中 `desktop = isTauri()`，非桌面时用 demo 数据或 fixture。桌面专属 `invoke` 要用 `if (service.desktop)` 或同样方式守卫，不要在浏览器路径直接调用 Tauri API。
 - IPC 命令名与 Rust `#[tauri::command]` 函数一一对应，参数用 camelCase 对象传入；事件用 Tauri `listen()`，effect 清理时必须取消监听（参见 `App.tsx` 对 listen promise 竞态的注释）。前端不假设报表立刻到达，使用版本号/基线防止慢报表回退。
-- 待办数据模型有版本化 JSON schema（当前 `TODO_SCHEMA_VERSION = 9`，见 `src/todo.rs`）；前端字段、导出/导入格式与 Rust 结构必须一起更新，并为旧文件迁移补测试。
+- 待办数据模型有版本化 JSON schema（当前 `TODO_SCHEMA_VERSION = 9`，见 `todo/src/todo.rs`）；前端字段、导出/导入格式与 Rust 结构必须一起更新，并为旧文件迁移补测试。
 
 ## 5. 桌面层（Tauri + Rust）
 
@@ -49,7 +50,7 @@
 
 ## 6. Rust 核心、数据与兼容性
 
-- Rust workspace 包含 `flowdesk` 核心、`flowdesk-desktop`、`flowdesk-common`、`flowdesk-rawinput` 和工具 crate；默认构建目标是 `src-tauri`。release profile 使用 `panic = "unwind"`，让 `spawn_blocking` 能捕获保存/DDL 错误并完成最终保存，不要改成 `abort`。
+- Rust workspace 按领域拆分为 `flowdesk-log`（日志宏与轮转）、`flowdesk-db`（SQLite/MongoDB 后端与同步日志）、`flowdesk-todo`（待办/会议/提醒）、`flowdesk-activity`（活动模型、分析与归档）、`flowdesk-capture`（键鼠监听、前台时长、分类与网络采样），根 crate `flowdesk` 只保留配置、安全、运行时与兼容 API 并以 `flowdesk::*` 重导出各领域模块；另有 `flowdesk-desktop`、`flowdesk-common`、`flowdesk-rawinput` 和工具 crate。默认构建目标是 `src-tauri`。release profile 使用 `panic = "unwind"`，让 `spawn_blocking` 能捕获保存/DDL 错误并完成最终保存，不要改成 `abort`。
 - 采集与存储分离：`listener/` 负责事件与计数，`data.rs`/`runtime.rs` 负责聚合、保存、报表与备份；DB 层同时支持 SQLite 宽表/旧格式和可选 MongoDB。新增字段要兼容旧表：`PRAGMA table_info` 检测后用 `ALTER TABLE ... ADD COLUMN`，不要在事务内执行脆弱的 DDL。
 - 禁止采集或持久化输入文本、窗口标题等隐私数据；分钟活动只记录聚合计数（`analytics.rs` 顶部约定）。
 - 备份/恢复按日期与分钟-应用覆盖，重复恢复不累加；两个数据库的恢复不是跨库原子事务，失败要可重试并在备份中标注 `unflushed_snapshot` / `save_error`。

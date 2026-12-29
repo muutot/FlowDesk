@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { readRustModule } from "./rustModule.mjs";
 
 const read = (name) =>
   fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
@@ -7,7 +8,7 @@ const service = read("service.ts");
 const app = read("App.tsx");
 const helper = read("todoImport.ts");
 const main = read("../src-tauri/src/main.rs");
-const todo = read("../src/todo.rs");
+const todo = readRustModule(new URL("../todo/src/todo.rs", import.meta.url));
 
 describe("待办导入安全接线", () => {
   it("先读取并预览，确认后才提交", () => {

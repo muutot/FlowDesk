@@ -62,9 +62,9 @@ pub struct ActivityStore {
     /// with a header/payload-size fingerprint; store mutations invalidate the
     /// affected days explicitly.
     archive_cache: std::sync::Mutex<HashMap<i64, CachedArchiveDay>>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     archive_decode_count: std::sync::atomic::AtomicU64,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     persisted_base_calls: std::sync::atomic::AtomicU64,
 }
 
@@ -72,7 +72,7 @@ struct CachedArchiveDay {
     fingerprint: u64,
     fragments: Vec<(String, Arc<ActivitySummary>)>,
 }
-pub(crate) struct ActivitySnapshot<'a> {
+pub struct ActivitySnapshot<'a> {
     store: &'a ActivityStore,
     pending: &'a BTreeMap<(i64, Arc<str>), Bucket>,
 }
@@ -155,9 +155,9 @@ impl ActivityStore {
         Ok(Self {
             conn,
             archive_cache: std::sync::Mutex::new(HashMap::new()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             archive_decode_count: std::sync::atomic::AtomicU64::new(0),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             persisted_base_calls: std::sync::atomic::AtomicU64::new(0),
         })
     }
@@ -176,7 +176,7 @@ impl ActivityStore {
         self.invalidate_archive_days(days);
         Ok(())
     }
-    pub(crate) fn archive_one_day(
+    pub fn archive_one_day(
         &mut self,
         cutoff_utc_day: i64,
     ) -> Result<Option<crate::activity_archive::ArchiveOutcome>, String> {
@@ -228,7 +228,7 @@ impl ActivityStore {
             }
         }
         let rows = crate::activity_archive::decode_archive_day(&self.conn, header)?;
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.archive_decode_count
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let fragments = build_archive_fragments(rows);
@@ -250,12 +250,12 @@ impl ActivityStore {
     /// event or an unrelated save never decompresses history again. The raw
     /// cursor is merged in minute order with those rollups and at most keeps
     /// the latest minute open for the live overlay.
-    pub(crate) fn persisted_base(
+    pub fn persisted_base(
         &self,
         start: &str,
         end: &str,
     ) -> Result<ActivityBase, String> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         self.persisted_base_calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let has_archive = crate::activity_archive::table_exists(&self.conn)?;
@@ -412,7 +412,7 @@ impl ActivityStore {
         Ok(summary.finish(coverage))
     }
     /// Use a previously built persisted rollup and overlay only live rows.
-    pub(crate) fn report_with_base(
+    pub fn report_with_base(
         &self,
         base: &ActivityBase,
         start: &str,
@@ -467,7 +467,7 @@ impl ActivityStore {
         Ok(())
     }
     /// Database plus in-memory deltas, for backup even when saving is blocked.
-    pub(crate) fn snapshot_rows<'a>(
+    pub fn snapshot_rows<'a>(
         &'a self,
         pending: &'a BTreeMap<(i64, Arc<str>), Bucket>,
     ) -> ActivitySnapshot<'a> {
@@ -487,28 +487,28 @@ impl ActivityStore {
         })?;
         Ok(rows)
     }
-    #[cfg(test)]
-    pub(crate) fn block_writes_for_test(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn block_writes_for_test(&self) {
         self.conn.execute_batch("PRAGMA query_only=ON").unwrap();
     }
-    #[cfg(test)]
-    pub(crate) fn unblock_writes_for_test(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unblock_writes_for_test(&self) {
         self.conn.execute_batch("PRAGMA query_only=OFF").unwrap();
     }
-    #[cfg(test)]
-    pub(crate) fn archive_decode_count_for_test(&self) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn archive_decode_count_for_test(&self) -> u64 {
         self.archive_decode_count
             .load(std::sync::atomic::Ordering::Relaxed)
     }
-    #[cfg(test)]
-    pub(crate) fn archive_cache_len_for_test(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn archive_cache_len_for_test(&self) -> usize {
         self.archive_cache
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .len()
     }
-    #[cfg(test)]
-    pub(crate) fn persisted_base_calls_for_test(&self) -> u64 {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn persisted_base_calls_for_test(&self) -> u64 {
         self.persisted_base_calls
             .load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -696,7 +696,7 @@ pub fn summarize(rows: &[Bucket], coverage_start: Option<String>) -> ActivityRep
     summary.finish(coverage_start)
 }
 
-pub(crate) struct ActivityBase {
+pub struct ActivityBase {
     summary: ActivitySummary,
     coverage: Option<String>,
 }

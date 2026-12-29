@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { readRustModule } from "./rustModule.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -7,7 +8,7 @@ const page = read("./TodoPage.tsx");
 const service = read("./service.ts");
 const archive = read("./TodoArchive.tsx");
 const mainRs = read("../src-tauri/src/main.rs");
-const todoRs = read("../src/todo.rs");
+const todoRs = readRustModule(new URL("../todo/src/todo.rs", import.meta.url));
 
 describe("已完成与归档独立管理接线", () => {
   it("后端拆出活动/已完成/归档列表、摘要、显式归档与按需子树命令并注册", () => {

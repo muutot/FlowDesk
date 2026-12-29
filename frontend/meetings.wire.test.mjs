@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { readRustModule } from "./rustModule.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -16,10 +17,7 @@ const mainRs = fs.readFileSync(
   new URL("../src-tauri/src/main.rs", import.meta.url),
   "utf8",
 );
-const meetingRs = fs.readFileSync(
-  new URL("../src/meeting.rs", import.meta.url),
-  "utf8",
-);
+const meetingRs = readRustModule(new URL("../todo/src/meeting.rs", import.meta.url));
 
 describe("会议页签与日历视图接线", () => {
   it("在「清单」后增加第五个「会议」页签并加载会议数据", () => {

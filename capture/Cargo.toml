@@ -1,0 +1,36 @@
+[package]
+name = "flowdesk-capture"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+test-support = []
+
+[dependencies]
+flowdesk-activity = { path = "../activity" }
+flowdesk-common = { path = "../common" }
+flowdesk-db = { path = "../db" }
+flowdesk-log = { path = "../logging" }
+chrono = "0.4"
+parking_lot = "0.12"
+rdev = "0.5"
+rusqlite = { version = "0.40", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["sync"] }
+tracing = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+flowdesk-rawinput = { path = "../rawinput" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }

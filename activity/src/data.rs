@@ -89,11 +89,11 @@ pub struct MonitorData {
     /// the report layer cache results without watching every HashMap. The
     /// handle is shared across `MonitorData` replacements so a fresh snapshot
     /// can never reuse a stale cached report at revision 0.
-    pub(crate) revision: Arc<AtomicU64>,
+    pub revision: Arc<AtomicU64>,
     /// Bumped only when *persisted* data changes (flush / import / day roll).
     /// Historical "previous period" reports depend only on persisted data, so
     /// they stay valid across the live events that bump `revision`.
-    pub(crate) persist_revision: Arc<AtomicU64>,
+    pub persist_revision: Arc<AtomicU64>,
 }
 
 /// Truncated unix seconds; used to bucket events into 1-second windows for
@@ -271,7 +271,7 @@ impl MonitorData {
     /// Dates whose persisted base must be loaded for the current in-memory
     /// state. Returned without holding any lock so callers can perform DB I/O
     /// outside the data lock and apply the results afterward.
-    pub(crate) fn needed_day_bases(&self) -> Vec<String> {
+    pub fn needed_day_bases(&self) -> Vec<String> {
         let mut needed = Vec::new();
         if self.current_need_base {
             needed.push(self.today.clone());
@@ -289,7 +289,7 @@ impl MonitorData {
 
     /// Advance the wall-clock date, then report the dates whose persisted base
     /// must be loaded. Used by flush/snapshot paths that may rotate first.
-    pub(crate) fn sync_date_and_needed_bases(&mut self) -> Vec<String> {
+    pub fn sync_date_and_needed_bases(&mut self) -> Vec<String> {
         self.sync_local_date();
         self.needed_day_bases()
     }
@@ -297,7 +297,7 @@ impl MonitorData {
     /// Apply a base loaded without holding the data lock. Merges additively
     /// into whatever increments accumulated meanwhile, and ignores dates whose
     /// need was already satisfied or changed by a concurrent rotation.
-    pub(crate) fn apply_loaded_day_base(&mut self, date: &str, base: DayBase) {
+    pub fn apply_loaded_day_base(&mut self, date: &str, base: DayBase) {
         let DayBase {
             counts,
             peaks,
@@ -630,7 +630,7 @@ impl MonitorData {
     /// Sync the local date and build a flush batch only once no day still needs
     /// its persisted base loaded. The runtime loads missing bases outside the
     /// data lock and calls this in a short critical section.
-    pub(crate) fn prepare_flush_if_ready(&mut self) -> Option<FlushBatch> {
+    pub fn prepare_flush_if_ready(&mut self) -> Option<FlushBatch> {
         self.sync_local_date();
         if self.needs_base() {
             None
@@ -726,14 +726,14 @@ impl MonitorData {
         total
     }
 
-    #[cfg(test)]
-    pub(crate) fn rotate_day_for_test(&mut self, date: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn rotate_day_for_test(&mut self, date: &str) {
         self.rotate_day(date);
         self.today_minute = now_secs_i64().div_euclid(60);
     }
 
-    #[cfg(test)]
-    pub(crate) fn force_current_need_base_for_test(&mut self, date: &str) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn force_current_need_base_for_test(&mut self, date: &str) {
         self.today = date.to_string();
         self.today_minute = now_secs_i64().div_euclid(60);
         self.base_counts.clear();
@@ -750,8 +750,8 @@ impl MonitorData {
         self.current_need_base = true;
     }
 
-    #[cfg(test)]
-    pub(crate) fn record_event_on_day_for_test(
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn record_event_on_day_for_test(
         &mut self,
         date: &str,
         sec: i64,

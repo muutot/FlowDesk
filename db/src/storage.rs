@@ -8,7 +8,7 @@
 /// and can replay old frames over a newer main file on the next open. Opening
 /// the source read-only and using `VACUUM INTO` folds any committed WAL content
 /// into one static image with no sidecars, and never modifies the source.
-pub(crate) fn copy_database_consistently(
+pub fn copy_database_consistently(
     source: &std::path::Path,
     target: &std::path::Path,
 ) -> Result<(), String> {
@@ -24,7 +24,7 @@ pub(crate) fn copy_database_consistently(
     Ok(())
 }
 
-pub(crate) fn verify_writable(conn: &rusqlite::Connection, path: &str) -> Result<(), String> {
+pub fn verify_writable(conn: &rusqlite::Connection, path: &str) -> Result<(), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(|e| format!("数据库 {path} 无法读取版本：{e}"))?;

@@ -6,6 +6,11 @@ members = [
     "src-tauri",
     "common",
     "rawinput",
+    "logging",
+    "db",
+    "todo",
+    "activity",
+    "capture",
     "tools/key_viewer",
     "tools/mouse_bench",
     "tools/db_check",
@@ -34,12 +39,14 @@ strip = true
 panic = "unwind"
 
 [target.'cfg(windows)'.dependencies]
-flowdesk-rawinput = { path = "rawinput" }
 windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Accessibility", "Win32_Graphics_Gdi", "Win32_UI_Input", "Win32_System_LibraryLoader", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 tokio = { version = "1", features = ["test-util"] }
+flowdesk-db = { path = "db", features = ["test-support"] }
+flowdesk-activity = { path = "activity", features = ["test-support"] }
+flowdesk-capture = { path = "capture", features = ["test-support"] }
 
 [build-dependencies]
 embed-resource = "2"
@@ -49,17 +56,19 @@ ico = "0.3"
 
 [dependencies]
 flowdesk-common = { path = "common" }
+flowdesk-log = { path = "logging" }
+flowdesk-db = { path = "db" }
+flowdesk-todo = { path = "todo" }
+flowdesk-activity = { path = "activity" }
+flowdesk-capture = { path = "capture" }
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
 rusqlite = { version = "0.40", features = ["bundled"] }
 mongodb = "3"
-rdev = "0.5"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 chrono = "0.4"
 tower-http = { version = "0.7", features = ["cors", "fs"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 parking_lot = "0.12"
 futures = "0.3"
-flate2 = "1"

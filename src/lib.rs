@@ -1,19 +1,23 @@
-pub mod analytics;
-pub(crate) mod activity_archive;
-pub mod api;
-pub mod app_monitor;
-pub mod categories;
-pub mod config;
-pub mod data;
-pub mod database;
-pub mod foreground_time;
-pub mod listener;
-pub mod log;
-pub mod meeting;
-pub mod network_monitor;
-pub mod runtime;
+//! FlowDesk core facade.
+//!
+//! Domain logic lives in workspace crates (`flowdesk-log`, `flowdesk-db`,
+//! `flowdesk-todo`, `flowdesk-activity`, `flowdesk-capture`); this crate owns
+//! configuration, security, the collector runtime and the HTTP API, and
+//! re-exports the domain modules under their historical `flowdesk::*` paths.
 
+pub mod api;
+pub mod config;
+pub mod runtime;
 pub mod security;
-mod storage;
-pub mod todo;
-pub mod todo_reminder;
+
+pub use flowdesk_activity::{analytics, data};
+#[cfg(test)]
+pub(crate) use flowdesk_activity::activity_archive;
+pub use flowdesk_capture::{
+    app_monitor, categories, foreground_time, listener, network_monitor,
+};
+pub use flowdesk_db as database;
+pub(crate) use flowdesk_db::storage;
+pub use flowdesk_log as log;
+pub use flowdesk_log::{tdebug, terror, tinfo, ttrace, twarn};
+pub use flowdesk_todo::{meeting, todo, todo_reminder};

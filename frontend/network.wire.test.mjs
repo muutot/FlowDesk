@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { readRustModule } from "./rustModule.mjs";
 
 const read = (relative) =>
   fs.readFileSync(new URL(relative, import.meta.url), "utf8");
@@ -8,7 +9,7 @@ const main = read("../src-tauri/src/main.rs");
 const uiEvents = read("../src-tauri/src/ui_events.rs");
 const runtime = read("../src/" + "run" + "time.rs");
 const api = read("../src/api.rs");
-const monitor = read("../src/network_monitor.rs");
+const monitor = readRustModule(new URL("../capture/src/network_monitor.rs", import.meta.url));
 const config = read("../src/config.rs");
 const lib = read("../src/lib.rs");
 const service = read("./service.ts");
@@ -97,7 +98,7 @@ describe("网络流量 IPC 与事件接线", () => {
 
 describe("网络流量桌面接线", () => {
   it("runtime 启动采样、恢复/暂停唤醒、退出收尾并纳入备份导入", () => {
-    expect(lib).toContain("pub mod network_monitor;");
+    expect(lib).toMatch(/pub use flowdesk_capture::\{[\s\S]*\bnetwork_monitor\b/);
     expect(runtime).toContain("NetworkMonitor::new(");
     expect(runtime).toContain('db_dir.join("network.sqlite")');
     expect(runtime).toContain('data_dir.join("network-settings.json")');
