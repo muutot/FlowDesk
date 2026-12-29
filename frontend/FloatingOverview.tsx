@@ -76,6 +76,15 @@ export default function FloatingOverview({
         .slice(5)
         .replace("-", ".")}`
     : presetLabel(rangePreset);
+  const rangeWord =
+    rangePreset === "day"
+      ? "今日"
+      : rangePreset === "custom"
+        ? "所选时段"
+        : presetLabel(rangePreset);
+  const networkRangeTotal = network
+    ? network.range_down_bytes + network.range_up_bytes
+    : 0;
   const stateLabel = demo
     ? "演示数据"
     : !status
@@ -248,20 +257,16 @@ export default function FloatingOverview({
                   {network ? (
                     <div className="floating-net-totals">
                       <span>
-                        今日下载
-                        <b>{formatBytes(network.today.down_bytes)}</b>
+                        {rangeWord}下载
+                        <b>{formatBytes(network.range_down_bytes)}</b>
                       </span>
                       <span>
-                        今日上传
-                        <b>{formatBytes(network.today.up_bytes)}</b>
+                        {rangeWord}上传
+                        <b>{formatBytes(network.range_up_bytes)}</b>
                       </span>
                       <span>
-                        本月
-                        <b>
-                          {formatBytes(
-                            network.month.down_bytes + network.month.up_bytes,
-                          )}
-                        </b>
+                        {rangeWord}合计
+                        <b>{formatBytes(networkRangeTotal)}</b>
                       </span>
                     </div>
                   ) : (

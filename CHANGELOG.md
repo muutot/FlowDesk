@@ -1,5 +1,6 @@
 ## [3.8.0]
 
+- (ui) 悬浮总览网络流量区块与其他分区对齐：去掉残留的卡片内边距并补齐顶部分隔线；下载、上传与合计改为跟随顶部今天/本周/本月/近 7 天/近 30 天时段显示所选区间流量，当日尚未落库时实时流量也计入区间合计。
 - (refactor) 前端 `TodoPage.tsx` 进一步收敛为约 450 行的组合根：页签栏、演示提示与存储健康/错误横幅移入 `TodoPageHeader.tsx`，清单面板与工具栏移入 `TodoListPanel.tsx`，嵌套树与列表行渲染移入 `TodoListTree.tsx`，根层弹窗挂载移入 `TodoPageDialogs.tsx`，子项显示偏好与展开状态移入 `useTodoChildView.ts`，行内编辑与完成/我的今天/删除动作移入 `useTodoRowActions.tsx`；状态归属、弹窗挂载顺序与交互行为保持不变，源码断言测试同步 `todoPageSource` 组合顺序与所属模块。
 - (refactor) 前端纯逻辑模块 `todos.ts` 与 `meetings.ts` 变为统一重导出出口，实现按职责移入 `frontend/todos/`（模型、校验、日期、列表、树、父项、统计、格式化、草稿、周回顾）与 `frontend/meetings/`（模型、日期、校验、单次内容、草稿、关联、周期、日历、格式化）；导出名与行为保持不变，源码断言测试改读模块合并文本。
 - (refactor) 前端 `TodoMeetings.tsx` 收敛为约 540 行的会议日历编排器：会议编辑弹窗移入 `MeetingEditor.tsx`（草稿、待办选择与页签状态仍由编辑层持有），编辑模型与纯草稿更新移入 `meetingEditorModel.ts`，类型图标移入 `MeetingKindIcon.tsx`，单次上下文与提醒、基本信息/关联待办/会议总结/周期与预览四个页签面板以及待办选择弹窗移入独立组件；源码断言测试改读 `todoMeetingsSource` 组合源或所属模块。

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import NetworkPage, { NetworkOverviewCard } from "./NetworkPage";
 import FloatingOverview from "./FloatingOverview";
+import { formatBytes } from "./network";
 import { demoNetworkReport } from "./networkDemo";
 import type { NetworkReport, Period, Report } from "./types";
 
@@ -240,7 +241,7 @@ function inputReport(): Report {
 }
 
 describe("悬浮总览网络流量区块", () => {
-  it("传入网络报表后显示实时速度与今日/本月合计", () => {
+  it("传入网络报表后显示实时速度与所选时段流量合计", () => {
     const report = demoReport();
     const html = renderToStaticMarkup(
       <FloatingOverview
@@ -261,9 +262,59 @@ describe("悬浮总览网络流量区块", () => {
     expect(html).toContain("网络流量");
     expect(html).toContain("1.41 MB/s");
     expect(html).toContain("93.8 KB/s");
-    expect(html).toContain("今日下载");
-    expect(html).toContain("今日上传");
-    expect(html).toContain("本月");
+    const totals = html.match(
+      /<div class="floating-net-totals">([\s\S]*?)<\/div>/,
+    )?.[1];
+    expect(totals).toContain("近 7 天下载");
+    expect(totals).toContain(formatBytes(report.range_down_bytes));
+    expect(totals).toContain("近 7 天上传");
+    expect(totals).toContain(formatBytes(report.range_up_bytes));
+    expect(totals).toContain("近 7 天合计");
+    expect(totals).toContain(
+      formatBytes(report.range_down_bytes + report.range_up_bytes),
+    );
+    expect(totals).not.toContain("今日下载");
+    expect(totals).not.toContain("本月");
+  });
+
+  it("切换时段后网络流量合计改用对应区间统计与标签", () => {
+    const render = (preset: "day" | "week") =>
+      renderToStaticMarkup(
+        <FloatingOverview
+          report={inputReport()}
+          status={null}
+          loading={false}
+          error=""
+          demo
+          rangePreset={preset}
+          onRangeChange={() => {}}
+          onClose={() => {}}
+          onOpenMain={() => {}}
+          networkReport={emptyReport({
+            start: preset === "day" ? "2026-12-26" : "2026-12-20",
+            end: "2026-12-26",
+            range_down_bytes: preset === "day" ? 1024 : 4096,
+            range_up_bytes: preset === "day" ? 512 : 2048,
+            today: { date: "2026-12-26", up_bytes: 0, down_bytes: 0 },
+            month: { month: "2026-12", up_bytes: 3, down_bytes: 4 },
+          })}
+        />,
+      );
+    const day = render("day");
+    expect(day).toContain("今日下载");
+    expect(day).toContain("1.00 KB");
+    expect(day).toContain("今日上传");
+    expect(day).toContain("512 B");
+    expect(day).toContain("今日合计");
+    expect(day).toContain("1.50 KB");
+
+    const week = render("week");
+    expect(week).toContain("本周下载");
+    expect(week).toContain("4.00 KB");
+    expect(week).toContain("本周上传");
+    expect(week).toContain("2.00 KB");
+    expect(week).toContain("本周合计");
+    expect(week).toContain("6.00 KB");
   });
 
   it("没有网络数据且不在加载时不占位", () => {

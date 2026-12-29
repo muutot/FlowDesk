@@ -184,6 +184,8 @@ describe("网络流量界面接线", () => {
     expect(floating).toContain("useNetworkLive(!demo)");
     expect(floating).toContain("withLiveToday(networkReport, networkLive)");
     expect(floating).toContain("floating-net-section");
+    expect(floating).toContain("network.range_down_bytes");
+    expect(floating).toContain("network.range_up_bytes");
     expect(floating).toContain("formatRate(");
     expect(floating).toContain("formatBytes(");
     expect(page).toContain("useNetworkLive(!demo)");
@@ -192,6 +194,19 @@ describe("网络流量界面接线", () => {
     expect(page).toContain("networkStatusLabel(");
     expect(page).toContain("service.setNetworkSelection(");
     expect(page).toContain("network-settings.json");
+  });
+
+  it("悬浮总览网络区块沿用其他区块的无卡片分隔布局", () => {
+    const styles = read("./styles.css");
+    const rules = [...styles.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+    const hasRule = (selector, declaration) =>
+      rules.some(
+        ([, selectors, body]) =>
+          selectors.includes(selector) && body.includes(declaration),
+      );
+    expect(hasRule(".floating-net-section", "border: 0 !important")).toBe(true);
+    expect(hasRule(".floating-net-section", "padding: 9px 1px 0")).toBe(true);
+    expect(hasRule(".floating-net-section", "border-top:")).toBe(true);
   });
 
   it("网络样式所有字号不小于 12px 且动画走 reduced-motion 兼容写法", () => {

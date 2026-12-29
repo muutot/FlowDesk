@@ -3072,6 +3072,7 @@ html.panel-window #root { background: transparent !important; }
 .floating-metric::after { display: none; }
 .floating-section,
 .floating-trend,
+.floating-net-section,
 .floating-keymap-section,
 .floating-apps-section {
   border: 0 !important;
@@ -3080,6 +3081,7 @@ html.panel-window #root { background: transparent !important; }
   box-shadow: none !important;
 }
 .floating-trend,
+.floating-net-section,
 .floating-keymap-section,
 .floating-apps-section {
   margin-top: 7px;

@@ -156,6 +156,7 @@ export function withLiveToday(
   const deltaUp = today.up_bytes - old.up_bytes;
   const deltaDown = today.down_bytes - old.down_bytes;
   const hasRow = report.days.some((row) => row.date === today.date);
+  const inRange = today.date >= report.start && today.date <= report.end;
   const days = hasRow
     ? report.days.map((row) => (row.date === today.date ? today : row))
     : report.days;
@@ -164,10 +165,13 @@ export function withLiveToday(
     ...report,
     days,
     today,
-    range_up_bytes: Math.max(0, report.range_up_bytes + (hasRow ? deltaUp : 0)),
+    range_up_bytes: Math.max(
+      0,
+      report.range_up_bytes + (inRange ? deltaUp : 0),
+    ),
     range_down_bytes: Math.max(
       0,
-      report.range_down_bytes + (hasRow ? deltaDown : 0),
+      report.range_down_bytes + (inRange ? deltaDown : 0),
     ),
     month: {
       ...report.month,

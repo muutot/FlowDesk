@@ -279,6 +279,33 @@ describe("实时数据叠加", () => {
     expect(shown.start).toBe(report.start);
   });
 
+  it("今日在时段内但尚未落库时，实时流量仍计入时段合计", () => {
+    const report = makeReport({
+      start: "2026-12-27",
+      end: "2026-12-27",
+      days: [],
+      range_up_bytes: 0,
+      range_down_bytes: 0,
+      today: { date: "2026-12-27", up_bytes: 0, down_bytes: 0 },
+      month: { month: "2026-12", up_bytes: 0, down_bytes: 0 },
+    });
+    const live = makeLive({ today_up_bytes: 65, today_down_bytes: 90 });
+    const shown = withLiveToday(report, live);
+    expect(shown.days).toBe(report.days);
+    expect(shown.today).toEqual({
+      date: "2026-12-27",
+      up_bytes: 65,
+      down_bytes: 90,
+    });
+    expect(shown.range_up_bytes).toBe(65);
+    expect(shown.range_down_bytes).toBe(90);
+    expect(shown.month).toEqual({
+      month: "2026-12",
+      up_bytes: 65,
+      down_bytes: 90,
+    });
+  });
+
   it("时段不包含今天时只更新本月/累计，不改动 days 与时段合计", () => {
     const report = makeReport({
       start: "2026-12-25",
