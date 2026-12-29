@@ -1,0 +1,157 @@
+use super::*;
+
+pub(super) fn load(file: PathBuf) -> TodoStore {
+    let (items, read_only, load_error, quarantined_to) =
+        match fs::read_to_string(&file) {
+            Ok(text) => match serde_json::from_str::<TodoFileIn>(&text) {
+                Ok(mut parsed) if version_supported(parsed.version) => {
+                    repair_loaded_items(&mut parsed.items);
+                    (parsed.items, false, None, None)
+                }
+                Ok(parsed) => {
+                    let message = format!(
+                        "todos.json 版本 {} 不受支持（本程序支持 1–{}）",
+                        parsed.version,
+                        TODO_SCHEMA_VERSION
+                    );
+                    crate::twarn!(
+                        "todo",
+                        "{}（原路径 {}），已跳过读取且暂停写入",
+                        message,
+                        file.display()
+                    );
+                    (Vec::new(), true, Some(message), None)
+                }
+                Err(error) => match quarantine(&file) {
+                    Some(bad) => {
+                        let message = format!(
+                            "待办文件内容无法解析（{}），损坏内容已改名保留",
+                            error
+                        );
+                        crate::twarn!(
+                            "todo",
+                            "todos.json 解析失败（{}），原路径 {} 已隔离到 {}",
+                            error,
+                            file.display(),
+                            bad.display()
+                        );
+                        (
+                            Vec::new(),
+                            false,
+                            Some(message),
+                            Some(bad.display().to_string()),
+                        )
+                    }
+                    None => {
+                        let message =
+                            "待办文件内容无法解析，且原文件无法改名保留，已暂停写入"
+                                .to_string();
+                        crate::twarn!(
+                            "todo",
+                            "todos.json 解析失败（{}），原路径 {} 无法改名保留，已暂停写入",
+                            error,
+                            file.display()
+                        );
+                        (Vec::new(), true, Some(message), None)
+                    }
+                },
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                (Vec::new(), false, None, None)
+            }
+            Err(error) => {
+                let message = format!(
+                    "待办文件无法读取（{}），已暂停写入以保护原文件",
+                    error
+                );
+                crate::twarn!(
+                    "todo",
+                    "todos.json 无法读取（{}），原路径 {}，已跳过读取且暂停写入",
+                    error,
+                    file.display()
+                );
+                (Vec::new(), true, Some(message), None)
+            }
+        };
+    let (changed, _) = watch::channel(0u64);
+    TodoStore {
+        file,
+        items: Mutex::new(items),
+        seq: AtomicU64::new(0),
+        changed,
+        read_only: AtomicBool::new(read_only),
+        load_error: Mutex::new(load_error),
+        quarantined_to: Mutex::new(quarantined_to),
+    }
+}
+
+pub(super) fn health(store: &TodoStore) -> StoreHealth {
+    StoreHealth {
+        path: store.file.display().to_string(),
+        read_only: store.read_only.load(std::sync::atomic::Ordering::Relaxed),
+        load_error: store.load_error.lock().clone(),
+        quarantined_to: store.quarantined_to.lock().clone(),
+    }
+}
+
+pub(super) fn clear_load_failure(store: &TodoStore) {
+    store.read_only
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    *store.load_error.lock() = None;
+    *store.quarantined_to.lock() = None;
+}
+
+pub(super) fn check_writable(store: &TodoStore) -> Result<(), String> {
+    if store.read_only.load(std::sync::atomic::Ordering::Relaxed) {
+        Err(ERR_READ_ONLY.to_string())
+    } else {
+        Ok(())
+    }
+}
+
+pub(super) fn check_import(_store: &TodoStore, text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("待办文件版本不支持".to_string());
+    }
+    Ok(())
+}
+
+pub(super) fn subscribe(store: &TodoStore) -> watch::Receiver<u64> {
+    store.changed.subscribe()
+}
+
+pub(super) fn commit(store: &TodoStore, items: &mut Vec<TodoItem>, next: Vec<TodoItem>) -> Result<(), String> {
+    persist(store, &next)?;
+    *items = next;
+    store.changed.send_modify(|revision| *revision += 1);
+    Ok(())
+}
+
+pub(super) fn persist(store: &TodoStore, items: &[TodoItem]) -> Result<(), String> {
+    if let Some(parent) = store.file.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = TodoFileOut { version: TODO_SCHEMA_VERSION, items }.to_compact_json()?;
+    let tmp = sibling(&store.file, ".tmp");
+    fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &store.file).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(super) fn write_snapshot_locked(store: &TodoStore, current: &[TodoItem]) -> Result<(), String> {
+    let text = match fs::read(&store.file) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            TodoFileOut { version: TODO_SCHEMA_VERSION, items: &current }.to_json()?.into_bytes()
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if let Some(parent) = store.file.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp = sibling(&store.file, ".import-snapshot.tmp");
+    fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, sibling(&store.file, ".import-snapshot"))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}

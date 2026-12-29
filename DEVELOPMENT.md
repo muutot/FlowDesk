@@ -7,12 +7,12 @@
 - 产品是 Windows 上的 Tauri 2 + React 19 + Rust 桌面应用「FlowDesk 流迹」，私密的本地键鼠输入洞察工作台；同时保留兼容 HTTP/SSE 的 `flowdesk-service` 命令行程序。默认启动原生桌面窗口，不打开 localhost 网页。
 - 主要目录：
   - `frontend/`：React + TypeScript 工作台，包含统计、悬浮总览和待办；通过 `@tauri-apps/api/core` 的 `invoke`/事件与桌面层通信。
-  - `src-tauri/`：Tauri 窗口、托盘、单实例、命令与事件分发；`#[tauri::command]` 注册在 `main.rs` 的 `generate_handler!` 中。
-  - `src/`：核心编排 crate `flowdesk`（`runtime`、`api`、`config`、`security` 与 `flowdesk-service` 入口），并通过 `lib.rs` 重导出各领域 crate 的模块。
+  - `src-tauri/`：Tauri 窗口、托盘、单实例、命令与事件分发；`main.rs` 只保留模块声明与 `app::run()`，启动与 `#[tauri::command]` 的 `generate_handler!` 注册在 `app.rs`，命令按领域拆分在 `commands/`。
+  - `src/`：核心编排 crate `flowdesk`（`runtime/`、`api/`、`config`、`security` 与 `flowdesk-service` 入口），`runtime.rs`/`api.rs` 是薄门面，子模块按职责放在同名目录；`lib.rs` 重导出各领域 crate 的模块。
   - `logging/`、`db/`、`todo/`、`activity/`、`capture/`：按领域拆分的 Rust crate（日志、数据库、待办/会议/提醒、活动分析、采集与采样）。
   - `common/`：键位映射、配置、加密等共享代码；`rawinput/`：Windows Raw Input 后端；`tools/`：命令行验证工具。
   - `scripts/smoke-desktop.mjs`：真实 WebView2 → IPC → Rust → SQLite 冒烟测试，使用隔离数据库。
-- 新功能先判断归属：纯展示/交互放 `frontend/`；窗口、托盘、权限等桌面集成放 `src-tauri/`；采集、统计、存储、导入导出放 `src/`，让桌面层只做薄封装。不要让 `src-tauri` 直接堆积业务算法，也不要让前端绕过命令直接访问数据库。
+- 新功能先判断归属：纯展示/交互放 `frontend/`（通用组件放 `frontend/components/`，由 `components.tsx` 统一导出）；窗口、托盘、权限等桌面集成放 `src-tauri/`；采集、统计、存储、导入导出放 `src/`，让桌面层只做薄封装。不要让 `src-tauri` 直接堆积业务算法，也不要让前端绕过命令直接访问数据库。
 
 ## 2. 工作区安全规则
 
@@ -51,8 +51,8 @@
 ## 6. Rust 核心、数据与兼容性
 
 - Rust workspace 按领域拆分为 `flowdesk-log`（日志宏与轮转）、`flowdesk-db`（SQLite/MongoDB 后端与同步日志）、`flowdesk-todo`（待办/会议/提醒）、`flowdesk-activity`（活动模型、分析与归档）、`flowdesk-capture`（键鼠监听、前台时长、分类与网络采样），根 crate `flowdesk` 只保留配置、安全、运行时与兼容 API 并以 `flowdesk::*` 重导出各领域模块；另有 `flowdesk-desktop`、`flowdesk-common`、`flowdesk-rawinput` 和工具 crate。默认构建目标是 `src-tauri`。release profile 使用 `panic = "unwind"`，让 `spawn_blocking` 能捕获保存/DDL 错误并完成最终保存，不要改成 `abort`。
-- 采集与存储分离：`listener/` 负责事件与计数，`data.rs`/`runtime.rs` 负责聚合、保存、报表与备份；DB 层同时支持 SQLite 宽表/旧格式和可选 MongoDB。新增字段要兼容旧表：`PRAGMA table_info` 检测后用 `ALTER TABLE ... ADD COLUMN`，不要在事务内执行脆弱的 DDL。
-- 禁止采集或持久化输入文本、窗口标题等隐私数据；分钟活动只记录聚合计数（`analytics.rs` 顶部约定）。
+- 采集与存储分离：`capture/src/listener/` 负责事件与计数，`activity/src/data/` 与 `src/runtime/` 负责聚合、保存、报表与备份；`db/` 同时支持 SQLite 宽表/旧格式和可选 MongoDB。新增字段要兼容旧表：`PRAGMA table_info` 检测后用 `ALTER TABLE ... ADD COLUMN`，不要在事务内执行脆弱的 DDL。
+- 禁止采集或持久化输入文本、窗口标题等隐私数据；分钟活动只记录聚合计数（`activity/src/analytics.rs` 顶部约定）。
 - 备份/恢复按日期与分钟-应用覆盖，重复恢复不累加；两个数据库的恢复不是跨库原子事务，失败要可重试并在备份中标注 `unflushed_snapshot` / `save_error`。
 - 自动保存由首个待保存事件开启固定窗口，空闲时没有周期性定时器；保存失败重试并在退出前再保存。「保存并退出」失败时保留进程。
 - 权限不足时 fail closed 并给出诊断，不自动提权、不修改 ACL、不清空数据库、不删除 WAL/SHM。`--diagnose` 只输出权限信息，不打开界面、不启动监听、不写数据库。

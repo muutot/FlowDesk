@@ -1,0 +1,320 @@
+use super::*;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Default, Serialize)]
+pub(super) struct ArchiveStatus {
+    pub(super) last_utc_day: Option<i64>,
+    pub(super) rows: usize,
+    pub(super) compressed_bytes: usize,
+    pub(super) uncompressed_bytes: usize,
+    pub(super) error: Option<String>,
+}
+
+impl Runtime {
+    #[cfg(test)]
+pub(super)     fn invoke_day_base_load_hook(&self, date: &str) {
+        let hook = self.day_base_load_hook.lock().clone();
+        if let Some(hook) = hook {
+            hook(date);
+        }
+    }
+
+    #[cfg(not(test))]
+pub(super)     fn invoke_day_base_load_hook(&self, _date: &str) {}
+
+pub(super)     fn load_day_base_outside_data_lock(
+        &self,
+        db: &Database,
+        date: &str,
+    ) -> Result<crate::database::DayBase, String> {
+        self.invoke_day_base_load_hook(date);
+        db.load_day_base_checked(date)
+    }
+
+    /// Load any deferred persisted day bases while holding the database lock
+    /// but never holding the data write lock across DB I/O. A rotation during
+    /// the unlocked load changes the pending set; loop until it is stable.
+pub(super)     fn ensure_day_bases_for_db(
+        &self,
+        db: &Database,
+        sync_date: bool,
+    ) -> Result<(), String> {
+        loop {
+            let needed = {
+                let mut data = self.data.write();
+                if sync_date {
+                    data.sync_date_and_needed_bases()
+                } else {
+                    data.needed_day_bases()
+                }
+            };
+            if needed.is_empty() {
+                return Ok(());
+            }
+            let mut loaded = Vec::with_capacity(needed.len());
+            for date in needed {
+                let base = self
+                    .load_day_base_outside_data_lock(db, &date)
+                    .map_err(|e| format!("读取 {date} 基础统计失败：{e}"))?;
+                loaded.push((date, base));
+            }
+            let mut data = self.data.write();
+            for (date, base) in loaded {
+                data.apply_loaded_day_base(&date, base);
+            }
+            if !data.needs_base() {
+                return Ok(());
+            }
+        }
+    }
+    /// Load deferred persisted day bases (for example after a local day
+    /// rollback) without holding the data write lock across database reads.
+    /// The compat API calls this before emitting absolute counts so it never
+    /// serves counts that are missing their persisted base.
+    pub fn ensure_day_bases(&self) -> Result<(), String> {
+        if !self.data.read().needs_base() {
+            return Ok(());
+        }
+        let db = self.db.lock();
+        self.ensure_day_bases_for_db(&db, false)
+    }
+    pub fn flush(&self) -> Result<(), String> {
+        let _operation = self.operation.lock();
+        // Even a clean flush retries a degraded database connection so pending
+        // backup/fallback sync work is not stranded while no new input arrives.
+        self.db.lock().try_reconnect();
+        // No-op saves must not rewrite the full day or invalidate caches.
+        let data_dirty =
+            self.data.read().has_pending_changes() || self.last_save_error.lock().is_some();
+        let network_dirty = self.network.has_pending();
+        if !data_dirty && !network_dirty {
+            return Ok(());
+        }
+        let result: Result<(), String> = (|| {
+            if data_dirty {
+                let mut db = self.db.lock();
+                let batch = loop {
+                    self.ensure_day_bases_for_db(&db, true)?;
+                    let mut data = self.data.write();
+                    if let Some(batch) = data.prepare_flush_if_ready() {
+                        break batch;
+                    }
+                };
+                batch.persist(&mut db)?;
+                drop(db);
+                self.activity.lock().flush(&batch.activity)?;
+                self.data.write().acknowledge_flush(&batch);
+            }
+            self.network.flush()?;
+            Ok(())
+        })();
+        match &result {
+            Ok(()) => {
+                *self.last_saved.lock() = Some(Local::now().to_rfc3339());
+                *self.last_save_error.lock() = None;
+                self.archive_after_save();
+                self.change_tx.send_modify(|_| ());
+            }
+            Err(e) => {
+                *self.last_save_error.lock() = Some(e.clone());
+                // Notify so the UI can surface the error banner even when no
+                // further input events arrive (e.g. while paused).
+                self.change_tx.send_modify(|_| ());
+            }
+        };
+        result
+    }
+    /// One old UTC day per successful save, with no idle archive timer. Archive
+    /// failure must never replay an already committed activity delta.
+pub(super)     fn archive_after_save(&self) {
+        if !self.config.activity_archive.enabled {
+            return;
+        }
+        let keep_days = self.config.activity_archive.keep_days.clamp(1, 36_500) as i64;
+        let cutoff = Utc::now().timestamp().div_euclid(86_400) - keep_days;
+        let result = self.activity.lock().archive_one_day(cutoff);
+        let mut status = self.archive_status.lock();
+        match result {
+            Ok(Some(day)) => {
+                *status = ArchiveStatus {
+                    last_utc_day: Some(day.utc_day),
+                    rows: day.rows,
+                    compressed_bytes: day.compressed_bytes,
+                    uncompressed_bytes: day.uncompressed_bytes,
+                    error: None,
+                };
+            }
+            Ok(None) => status.error = None,
+            Err(error) => {
+                if status.error.as_deref() != Some(&error) {
+                    twarn!("runtime", "历史活动压缩归档失败（本次统计已保存）: {error}");
+                }
+                status.error = Some(error);
+            }
+        }
+    }
+    pub async fn stop(self: &Arc<Self>) -> Result<(), String> {
+        // Remember the previous state so a failed save can restore it: leaving
+        // the collector paused after a recoverable save error would silently
+        // stop capture while the user believes it is still running.
+        let previous_paused = {
+            let mut d = self.data.write();
+            let previous = d.paused;
+            d.paused = true;
+            previous
+        };
+
+        let rt = self.clone();
+        let first = tokio::task::spawn_blocking(move || rt.flush())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+        if let Err(e) = first {
+            // The app keeps running after a failed save (the UI offers a
+            // retry), so leave the save loop and foreground sampler alive and
+            // retrying instead of silently going dead.
+            self.data.write().paused = previous_paused;
+            return Err(e);
+        }
+
+        // The live data is persisted; now tear down the background loops.
+        let _ = self.shutdown.send(true);
+        // Stop the foreground sampler. The sampler thread may be mid-5s-sleep
+        // and is detached, so process exit will not wait for its own finish().
+        // Seal the open session synchronously here to avoid losing the tail
+        // segment (bounded to ROLL_AFTER_SECS); finish() is idempotent, so if
+        // the thread does run finish() afterwards it simply sees no open row.
+        if let Some(flag) = self.fg_stop.lock().take() {
+            flag.store(false, Ordering::Relaxed);
+        }
+        // finish() is a no-op when there is no open session (e.g. HTTP compat
+        // service that never started the sampler), so it is safe unconditionally.
+        if let Err(e) = self.foreground.finish() {
+            twarn!("runtime", "前台时长结算失败: {e}");
+        }
+        let timer = self.timer.lock().take();
+        if let Some(t) = timer {
+            let _ = t.await;
+        }
+        let rt = self.clone();
+        let second = tokio::task::spawn_blocking(move || rt.flush())
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r);
+
+        match second {
+            Ok(()) => {
+                // Stop the network sampler only after both saves succeeded so
+                // a recoverable failure leaves it running with the save loop.
+                if let Some(flag) = self.network_stop.lock().take() {
+                    flag.store(false, Ordering::Relaxed);
+                }
+                if let Err(e) = self.network.finish() {
+                    twarn!("runtime", "网络流量结算失败: {e}");
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.data.write().paused = previous_paused;
+                Err(e)
+            }
+        }
+    }
+    /// Synchronous, idempotent finalization for exits that bypass
+    /// [`Runtime::stop`] (OS shutdown/logoff emits `RunEvent::Exit` without
+    /// `ExitRequested`). Every step is attempted; a failure in one never
+    /// skips the others.
+    pub fn finalize_on_exit(&self) -> Result<(), String> {
+        let mut errors = Vec::new();
+        if let Err(e) = self.flush() {
+            errors.push(e);
+        }
+        if let Err(e) = self.foreground.finish() {
+            errors.push(e);
+        }
+        if let Err(e) = self.network.finish() {
+            errors.push(e);
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("; "))
+        }
+    }
+    /// Collector state the UI shows. Only fields something reads are built:
+    /// the per-key day counts used to be cloned into every response, on every
+    /// stats refresh, for no consumer.
+    pub fn status(&self) -> Value {
+        let paused = self.data.read().paused;
+        json!({"paused":paused,"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"log_path":self.config.log.file,"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs,"foreground_error":self.foreground.last_error(),
+            "activity_archive": {"enabled":self.config.activity_archive.enabled,"keep_days":self.config.activity_archive.keep_days,"status":*self.archive_status.lock()}})
+    }
+    pub fn change_receiver(&self) -> watch::Receiver<()> {
+        self.change_tx.subscribe()
+    }
+    pub fn set_paused(&self, paused: bool) -> Value {
+        self.data.write().paused = paused;
+        self.network.wake();
+        self.change_tx.send_modify(|_| ());
+        self.status()
+    }
+    /// Flip the paused flag in a single critical section. The tray menu uses
+    /// this to avoid a check-then-act race with the main window's pause button.
+    pub fn toggle_paused(&self) -> Value {
+        {
+            let mut d = self.data.write();
+            d.paused = !d.paused;
+        }
+        self.network.wake();
+        self.change_tx.send_modify(|_| ());
+        self.status()
+    }
+}
+
+/// Block on changes when clean; arm one fixed deadline only while dirty.
+pub(super) async fn save_loop(
+    rt: Arc<Runtime>,
+    interval: std::time::Duration,
+    mut stop: watch::Receiver<bool>,
+) {
+    let mut changes = rt.change_receiver();
+    loop {
+        if *stop.borrow() {
+            break;
+        }
+        if !rt.data.read().has_pending_changes()
+            && rt.last_save_error.lock().is_none()
+            && !rt.db.lock().needs_sync()
+        {
+            tokio::select! {
+                result = changes.changed() => { if result.is_err() { break; } },
+                _ = stop.changed() => break,
+            }
+            continue;
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(interval) => {},
+            _ = stop.changed() => break,
+        }
+        let save = rt.clone();
+        let result = tokio::task::spawn_blocking(move || save.flush()).await;
+        handle_save_task_result(rt.as_ref(), result);
+        let _ = changes.borrow_and_update();
+    }
+}
+
+/// Report a panicked blocking save task instead of discarding its JoinError.
+/// `flush()` records ordinary Err results itself; only a panic bypasses that.
+pub(super) fn handle_save_task_result(
+    rt: &Runtime,
+    result: Result<Result<(), String>, tokio::task::JoinError>,
+) {
+    if let Err(join_error) = result {
+        let message = format!("保存任务异常退出：{join_error}");
+        terror!("runtime", "{}", message);
+        *rt.last_save_error.lock() = Some(message);
+        rt.change_tx.send_modify(|_| ());
+    }
+}

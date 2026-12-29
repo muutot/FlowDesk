@@ -365,20 +365,26 @@ curl -X POST "http://localhost:5000/api/import?mode=merge" -d @backup.json -H "C
 
 ```text
 ├── frontend/                 # React + TypeScript 六页工作台、液态玻璃与图表
+│   └── components/           # 面板、下拉、图表与前台可视化组件（components.tsx 为统一出口）
 ├── public/                   # 前端静态资源
 ├── src-tauri/                # Tauri 窗口、托盘、单实例与受限 IPC
-├── src/
-│   ├── lib.rs                # 可复用 Rust 采集与数据库核心
-│   ├── runtime.rs            # 桌面运行时、保存、报表和备份恢复
-│   ├── analytics.rs          # 分钟活动库、秒位图、时段/应用/会话分析
+│   └── src/
+│       ├── main.rs           # 薄入口，声明模块并调用 app::run()
+│       ├── app.rs            # 启动流程与 generate_handler! 命令注册
+│       ├── commands/         # 按领域拆分的 #[tauri::command] 薄封装
+│       └── tray.rs / windows.rs / placement.rs / reminders.rs / smoke.rs / ...
+├── src/                      # 根 crate flowdesk：重导出各领域 crate 与兼容模块
+│   ├── lib.rs                # 可复用 Rust 采集与数据库核心的重导出入口
+│   ├── runtime.rs            # 桌面运行时门面；runtime/ 拆分启动、保存、报表、备份、导入、前台与网络
 │   ├── main.rs               # 显式兼容 flowdesk-service 入口
-│   ├── api.rs                # 旧 HTTP API（桌面端不启动）
-│   ├── data.rs               # 输入计数、跨日轮转与幂等保存快照
-│   ├── database/             # 旧 SQLite / MongoDB 后端
-│   ├── listener/             # Windows Hook / Raw Input / rdev
-│   ├── foreground_time.rs    # 前台应用时长采样与存储
-│   ├── network_monitor.rs    # 网卡计数器低频采样、每日流量存储与备份导入
-│   └── app_monitor.rs        # 前台应用归属跟踪
+│   ├── api.rs                # 旧 HTTP API 门面；api/ 拆分路由、查询、导出、SSE 与导入
+│   ├── config.rs             # 配置结构与默认值（LogConfig 来自 flowdesk-log）
+│   └── security.rs           # 本地 API 令牌与主机校验
+├── logging/                  # flowdesk-log：日志宏、轮转、初始化与 panic 钩子
+├── db/                       # flowdesk-db：Database 编排器（orchestrator/）与 sqlite/、mongodb/ 后端
+├── todo/                     # flowdesk-todo：todo/、meeting/、todo_reminder/ 模块与测试
+├── activity/                 # flowdesk-activity：analytics/、data/、activity_archive/
+├── capture/                  # flowdesk-capture：listener/、foreground_time/、network_monitor/、app_monitor、categories
 ├── common/                   # 共享配置、键名映射与加密支持
 ├── rawinput/                 # Windows Raw Input 辅助库
 ├── tools/                    # key_viewer / mouse_bench / db_check

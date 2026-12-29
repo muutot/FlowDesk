@@ -9,7 +9,9 @@ function collect(dir, out) {
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) collect(full, out);
-    else if (entry.name.endsWith(".rs")) out.push(full);
+    else if (entry.name.endsWith(".rs")) {
+      out.push(fs.readFileSync(full, "utf8"));
+    }
   }
 }
 
@@ -26,5 +28,13 @@ export function readRustModule(target) {
   if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
     collect(dir, out);
   }
+  return out.join("\n");
+}
+
+// Read every Rust source file under a crate's `src/` directory as one string.
+export function readRustTree(dir) {
+  const root = dir instanceof URL ? fileURLToPath(dir) : dir;
+  const out = [];
+  collect(root, out);
   return out.join("\n");
 }

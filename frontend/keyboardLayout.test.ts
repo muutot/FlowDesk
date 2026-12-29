@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import source from "./components.tsx?raw";
+import source from "./components/keyboardLayout.ts?raw";
 describe("完整主键盘布局", () => {
   it("右 Win、Menu、右 Ctrl 顺序一致，保留总行宽", () => {
     expect(source).toMatch(

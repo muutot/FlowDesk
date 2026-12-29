@@ -1,0 +1,388 @@
+use super::*;
+
+#[test]
+fn no_app_seals_open_and_starts_nothing() {
+    let s = session("chrome.exe", 100);
+    assert_eq!(decide(Some(&s), None, 105, 0), Decision::SealOnly);
+}
+
+#[test]
+fn focus_change_starts_new() {
+    let s = session("code.exe", 100);
+    assert_eq!(
+        decide(Some(&s), Some("chrome.exe"), 105, 0),
+        Decision::StartNew
+    );
+}
+
+#[test]
+fn thirty_seconds_rolls_same_app() {
+    let s = session("code.exe", 100);
+    assert_eq!(
+        decide(Some(&s), Some("code.exe"), 130, 0),
+        Decision::StartNew
+    );
+    assert_eq!(
+        decide(Some(&s), Some("code.exe"), 129, 0),
+        Decision::Continue
+    );
+}
+
+#[test]
+fn idle_seals_without_opening_new() {
+    let s = session("code.exe", 100);
+    assert_eq!(
+        decide(Some(&s), Some("code.exe"), 105, IDLE_AFTER_SECS),
+        Decision::SealOnly
+    );
+    assert_eq!(decide(None, Some("code.exe"), 105, IDLE_AFTER_SECS), Decision::Continue);
+}
+
+#[test]
+fn probe_same_app_focus_after_sleep_must_not_count_sleep_gap() {
+    let s = test_sampler();
+    // Session opens at t=100 on code.exe.
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    // Tick at t=110 establishes prev_tick=110 (no sleep yet).
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    // Simulate wake at t=1000 (>15s gap) with SAME app focus event.
+    s.on_focus_change(Arc::from("code.exe"), 0, 1000).unwrap();
+    s.finish_at(1000).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    // Expected: 100..110 = 10s (sealed at prev tick); sleep gap 110..1000 NOT counted.
+    // Buggy: 100..1000 = 900s.
+    assert!(
+        code.seconds <= 20,
+        "sleep gap must not be counted; got {}s",
+        code.seconds
+    );
+}
+
+#[test]
+fn probe_idle_then_recovery_reopens_and_counts() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    // Idle hits threshold: seal at last_active (100), no reopen.
+    s.tick(Some("code.exe"), IDLE_AFTER_SECS, 290).unwrap();
+    // Input recovers: idle low again, same app -> should reopen a new session.
+    s.on_focus_change(Arc::from("code.exe"), 0, 300).unwrap();
+    s.finish_at(320).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    // 100..100 -> 0s (dropped) + 300..320 -> 20s
+    assert_eq!(code.seconds, 20, "idle gap must not be counted, only recovery segment");
+}
+
+#[test]
+fn long_idle_between_five_second_ticks_is_not_counted() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    let mut now = 105;
+    while now <= 280 {
+        s.tick(Some("code.exe"), now - 100, now).unwrap();
+        now += 5;
+    }
+    s.finish_at(280).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code: u64 = rows
+        .iter()
+        .filter(|r| r.app == "code.exe")
+        .map(|r| r.seconds)
+        .sum();
+    assert_eq!(code, 0, "3 minutes of pure idle must not count as usage");
+}
+
+#[test]
+fn idle_grace_tail_is_discarded_at_idle_threshold() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 105).unwrap();
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    let mut now = 115;
+    while now <= 290 {
+        s.tick(Some("code.exe"), now - 110, now).unwrap();
+        now += 5;
+    }
+    s.finish_at(290).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code: u64 = rows
+        .iter()
+        .filter(|r| r.app == "code.exe")
+        .map(|r| r.seconds)
+        .sum();
+    assert_eq!(
+        code, 10,
+        "only active 100..110 counts; idle 110..290 is dropped"
+    );
+}
+
+#[test]
+fn idle_resume_before_threshold_commits_pending_tail() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 105).unwrap();
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    // Idle 110..280 (170s, still below the 180s threshold).
+    let mut now = 115;
+    while now <= 280 {
+        s.tick(Some("code.exe"), now - 110, now).unwrap();
+        now += 5;
+    }
+    // Input resumes: the uncommitted tail is now real usage.
+    s.tick(Some("code.exe"), 0, 280).unwrap();
+    s.tick(Some("code.exe"), 0, 290).unwrap();
+    s.finish_at(290).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code: u64 = rows
+        .iter()
+        .filter(|r| r.app == "code.exe")
+        .map(|r| r.seconds)
+        .sum();
+    assert_eq!(code, 10 + 170 + 10);
+}
+
+#[test]
+fn same_app_focus_uses_real_last_input_time() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 105).unwrap();
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    // 10s idle at t=120: the last real input was at 110, not 120.
+    s.on_focus_change(Arc::from("code.exe"), 10, 120).unwrap();
+    let mut now = 125;
+    while now <= 290 {
+        s.tick(Some("code.exe"), now - 110, now).unwrap();
+        now += 5;
+    }
+    s.finish_at(290).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code: u64 = rows
+        .iter()
+        .filter(|r| r.app == "code.exe")
+        .map(|r| r.seconds)
+        .sum();
+    assert_eq!(
+        code, 10,
+        "focus event must not push last_active past the last input"
+    );
+}
+
+#[test]
+fn focus_change_seals_old_and_opens_new_immediately() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    // A tick 10s later with the same app (idle low) must not re-seal.
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    s.on_focus_change(Arc::from("chrome.exe"), 0, 120).unwrap();
+    s.tick(Some("chrome.exe"), 0, 130).unwrap();
+    s.finish_at(130).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    assert_eq!(rows.len(), 2);
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    let chrome = rows.iter().find(|r| r.app == "chrome.exe").unwrap();
+    assert_eq!(code.seconds, 20); // 100..120
+    assert_eq!(chrome.seconds, 10); // 120..130
+}
+
+#[test]
+fn sealed_session_is_split_at_local_hour_boundaries() {
+    // Use the local timezone so the helper's boundary math matches the
+    // application's date/hour attribution exactly.
+    let naive = chrono::NaiveDate::from_ymd_opt(2026, 1, 15)
+        .unwrap()
+        .and_hms_opt(23, 55, 0)
+        .unwrap();
+    let start = Local
+        .from_local_datetime(&naive)
+        .single()
+        .expect("unambiguous local test time")
+        .timestamp();
+    let seal = start + 600; // crosses midnight into the next day
+    let segments = split_session_segments(start, seal);
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments.iter().map(|(_, s)| *s).sum::<i64>(), 600);
+    assert_ne!(date_of(segments[0].0), date_of(segments[1].0));
+    assert_eq!(date_of(segments[1].0), "2026-01-16");
+}
+
+#[test]
+fn clock_rollback_does_not_drop_an_accumulated_session() {
+    let s = test_sampler();
+    // Use a fixed, unambiguous local time near noon so the test never
+    // straddles an hour or day boundary.
+    let now = Local::now().timestamp();
+    s.on_focus_change(Arc::from("code.exe"), 0, now).unwrap();
+    s.on_focus_change(Arc::from("code.exe2"), 0, now + 10).unwrap();
+    // Backward jump after a forward-sealed segment; the earlier row stays.
+    s.on_focus_change(Arc::from("chrome.exe"), 0, now).unwrap();
+    let rows = s
+        .store()
+        .report("0001-01-01", "9999-12-31")
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].app, "code.exe");
+    assert_eq!(rows[0].seconds, 10);
+    s.finish_at(now).unwrap();
+}
+
+#[test]
+fn unknown_focus_does_not_create_a_row() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("unknown"), 0, 100).unwrap();
+    s.tick(Some("unknown"), 0, 110).unwrap();
+    s.finish().unwrap();
+    assert!(s.report("0001-01-01", "9999-12-31").unwrap().is_empty());
+}
+
+#[test]
+fn app_monitor_subscription_seals_on_focus_event() {
+    // Simulate the OS hook by calling set_current_at directly; a subscribed
+    // sampler must seal/open sessions immediately, using the event time.
+    let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
+    let sampler = Sampler::new(Path::new(":memory:"), monitor.clone()).unwrap();
+    // Wire the same subscription spawn() uses, but without the timer thread.
+    let s = sampler.clone();
+    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
+        let _ = s.on_focus_change(app, 0, at);
+    }));
+    monitor.set_current_at(Arc::from("code.exe"), 100);
+    monitor.set_current_at(Arc::from("chrome.exe"), 110);
+    sampler.finish_at(120).unwrap();
+    let rows = sampler.report("0001-01-01", "9999-12-31").unwrap();
+    // code.exe: 100..110 -> 10s; chrome.exe: 110..120 -> 10s.
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.seconds == 10));
+}
+
+#[test]
+fn blocked_import_does_not_hold_state_locks_or_block_focus_enqueue() {
+    let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
+    let sampler = Sampler::new(Path::new(":memory:"), monitor.clone()).unwrap();
+    let base = Local
+        .with_ymd_and_hms(2026, 1, 15, 10, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    let date = date_of(base);
+    sampler
+        .on_focus_change(Arc::from("code.exe"), 0, base)
+        .unwrap();
+    let focus_sampler = sampler.clone();
+    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
+        let _ = focus_sampler.on_focus_change(app, 0, at);
+    }));
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
+        let _ = seen_tx.send((app.to_string(), at));
+    }));
+    // Hold the store connection so import_at stalls inside its first write.
+    let conn_guard = sampler.store.conn.lock();
+    let import_sampler = sampler.clone();
+    let import_date = date.clone();
+    let import_thread = std::thread::spawn(move || {
+        let backup = vec![UsageBackupRow {
+            date: import_date,
+            app: "chrome.exe".into(),
+            seconds: 30,
+        }];
+        import_sampler.import_at(&backup, crate::database::ImportMode::Merge, base + 30)
+    });
+    // Wait until import_at has transitioned the in-memory state and is
+    // blocked on the store write.
+    let mut spins = 0;
+    while sampler.open_session_for_test().is_some() {
+        std::thread::yield_now();
+        spins += 1;
+        assert!(spins < 100_000_000, "import never reached the store write");
+    }
+    // The state locks are not held across database I/O: reading the open
+    // session must work while the import is blocked.
+    assert!(sampler.open_session_for_test().is_none());
+    let (resolved_tx, resolved_rx) = std::sync::mpsc::channel();
+    monitor.install_event_queue_for_test(Arc::new(move |hwnd| {
+        let _ = resolved_tx.send(hwnd);
+        format!("app{hwnd}.exe")
+    }));
+    // Hook-thread enqueue must return immediately even though the import
+    // holds the write lock and the worker is about to block on it.
+    let enqueue_start = std::time::Instant::now();
+    for hwnd in 1..=8usize {
+        monitor.submit_focus_event(hwnd, base + 40 + hwnd as i64);
+    }
+    assert!(enqueue_start.elapsed() < std::time::Duration::from_secs(1));
+    resolved_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("worker did not pick up the first queued event");
+    drop(conn_guard);
+    import_thread.join().unwrap().unwrap();
+    let mut events = Vec::new();
+    for _ in 0..8 {
+        events.push(
+            seen_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("worker dropped queued focus events"),
+        );
+    }
+    let expected: Vec<(String, i64)> = (1..=8usize)
+        .map(|hwnd| (format!("app{hwnd}.exe"), base + 40 + hwnd as i64))
+        .collect();
+    assert_eq!(events, expected);
+    sampler.finish_at(base + 60).unwrap();
+    let rows = sampler.report(&date, &date).unwrap();
+    let seconds = |app: &str| {
+        rows.iter()
+            .find(|row| row.app == app)
+            .map(|row| row.seconds)
+            .unwrap_or(0)
+    };
+    assert_eq!(seconds("code.exe"), 30);
+    assert_eq!(seconds("chrome.exe"), 30);
+    assert_eq!(seconds("app1.exe"), 1);
+    assert_eq!(seconds("app8.exe"), 12);
+}
+
+/// Hardware-cost benchmark on a throwaway temp DB (never the user's data).
+/// Run: cargo test -p flowdesk --lib hw_cost -- --ignored --nocapture
+#[test]
+#[ignore]
+fn hw_cost() {
+    use std::time::Instant;
+    let temp = TempDir::new("hw-audit");
+    let dir = temp.path().to_path_buf();
+    let path = dir.join("foreground.sqlite");
+    let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
+    let sampler = Sampler::new(&path, monitor).unwrap();
+
+    // 1) focus switch: seal old + insert new (the heaviest per-event path)
+    let n = 2000;
+    let t = Instant::now();
+    for i in 0..n {
+        sampler
+            .on_focus_change(Arc::from(if i % 2 == 0 { "code.exe" } else { "chrome.exe" }), 0, 1_700_000_000 + i as i64 * 30)
+            .unwrap();
+    }
+    let focus_us = t.elapsed().as_secs_f64() * 1e6 / n as f64;
+    sampler.finish().unwrap();
+
+    // 2) pure tick (Continue path: no DB write) — 30 days of 5s ticks
+    let t = Instant::now();
+    for i in 0..(30 * 24 * 720 / 5) {
+        sampler.tick(Some("code.exe"), 0, 1_700_000_000 + i as i64 * 5).unwrap();
+    }
+    let tick_us = t.elapsed().as_secs_f64() * 1e6 / (30 * 24 * 720 / 5) as f64;
+
+    // 3) report query over the accumulated rows
+    let t = Instant::now();
+    let _ = sampler.report("0001-01-01", "9999-12-31").unwrap();
+    let report_ms = t.elapsed().as_secs_f64() * 1e3;
+
+    drop(sampler);
+    let wal = dir.join("foreground.sqlite-wal");
+    let main = dir.join("foreground.sqlite");
+    let size = |p: &std::path::Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    println!(
+        "HW_COST focus_switch={:.1}us/op tick_continue={:.3}us/op report={:.2}ms rows={} db={}B wal={}B",
+        focus_us, tick_us, report_ms, n, size(&main), size(&wal)
+    );
+}

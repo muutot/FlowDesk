@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
-import { readRustModule } from "./rustModule.mjs";
+import { readRustModule, readRustTree } from "./rustModule.mjs";
 
 const read = (relative) =>
   fs.readFileSync(new URL(relative, import.meta.url), "utf8");
 
-const main = read("../src-tauri/src/main.rs");
+const main = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 const uiEvents = read("../src-tauri/src/ui_events.rs");
-const runtime = read("../src/" + "run" + "time.rs");
-const api = read("../src/api.rs");
+const runtime = readRustModule(new URL("../src/" + "run" + "time.rs", import.meta.url));
+const api = readRustModule(new URL("../src/api.rs", import.meta.url));
 const monitor = readRustModule(new URL("../capture/src/network_monitor.rs", import.meta.url));
 const config = read("../src/config.rs");
 const lib = read("../src/lib.rs");

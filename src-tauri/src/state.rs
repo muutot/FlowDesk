@@ -1,0 +1,127 @@
+use flowdesk::runtime::Runtime;
+use serde_json::Value;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+// Runtime, automatic smoke-test flag, native input capture enabled.
+pub(crate) struct DesktopState(
+    pub(crate) Arc<Runtime>,
+    pub(crate) bool,
+    pub(crate) bool,
+    pub(crate) AtomicBool,
+);
+
+/// Result of registering the toast AppUserModelID plus the most recent toast
+/// delivery/registration error, surfaced through `get_status`.
+#[derive(Default)]
+pub(crate) struct ToastStatus(std::sync::Mutex<ToastStatusData>);
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ToastStatusData {
+    registered: bool,
+    last_error: Option<String>,
+}
+
+impl ToastStatus {
+    pub(crate) fn set_registration(&self, result: &Result<(), String>) {
+        let mut status = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match result {
+            Ok(()) => {
+                status.registered = true;
+                status.last_error = None;
+            }
+            Err(error) => {
+                status.registered = false;
+                status.last_error = Some(error.clone());
+            }
+        }
+    }
+
+    pub(crate) fn record_error(&self, error: String) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .last_error = Some(error);
+    }
+
+    pub(crate) fn snapshot(&self) -> ToastStatusData {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl ToastStatusData {
+    pub(crate) fn to_value(&self) -> Value {
+        serde_json::json!({
+            "registered": self.registered,
+            "last_error": self.last_error.clone(),
+        })
+    }
+}
+
+/// Exit-save failure that may have been emitted before the main window (and
+/// its frontend listener) existed. Drained by `take_pending_save_error`.
+#[derive(Default)]
+pub(crate) struct PendingSaveError(std::sync::Mutex<Option<String>>);
+
+impl PendingSaveError {
+    pub(crate) fn store(&self, error: String) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+    }
+
+    pub(crate) fn take(&self) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_save_error_take_returns_once_and_latest_write_wins() {
+        let pending = PendingSaveError::default();
+        assert_eq!(pending.take(), None);
+        pending.store("first failure".to_string());
+        pending.store("second failure".to_string());
+        assert_eq!(pending.take().as_deref(), Some("second failure"));
+        assert_eq!(pending.take(), None);
+    }
+
+    #[test]
+    fn toast_status_records_registration_and_delivery_errors() {
+        let status = ToastStatus::default();
+        status.set_registration(&Err("register failed".to_string()));
+        let snapshot = status.snapshot();
+        assert!(!snapshot.registered);
+        assert_eq!(snapshot.last_error.as_deref(), Some("register failed"));
+        assert_eq!(
+            snapshot.to_value(),
+            serde_json::json!({"registered": false, "last_error": "register failed"})
+        );
+
+        status.set_registration(&Ok(()));
+        assert_eq!(
+            status.snapshot(),
+            ToastStatusData {
+                registered: true,
+                last_error: None,
+            }
+        );
+        status.record_error("toast failed".to_string());
+        let snapshot = status.snapshot();
+        assert!(snapshot.registered);
+        assert_eq!(snapshot.last_error.as_deref(), Some("toast failed"));
+    }
+}

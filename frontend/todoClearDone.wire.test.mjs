@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { readRustTree } from "./rustModule.mjs";
 
 const read = (name) =>
   fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 const service = read("service.ts");
 const page = read("TodoPage.tsx");
 const app = read("App.tsx");
-const main = read("../src-tauri/src/main.rs");
+const main = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 
 describe("清空已完成前确认并保存快照", () => {
   it("桌面命令保持原清空动作不变，另注册快照版本与归档清空命令", () => {

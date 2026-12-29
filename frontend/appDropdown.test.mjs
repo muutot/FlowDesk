@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { readModuleSources } from "./sourceFiles.mjs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
@@ -9,9 +10,8 @@ import {
 } from "./components.jsx";
 
 const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
-const componentSource = readFileSync(
+const componentSource = readModuleSources(
   new URL("./components.tsx", import.meta.url),
-  "utf8",
 );
 const styles = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
 

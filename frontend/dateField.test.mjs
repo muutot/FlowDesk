@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import fs from "node:fs";
+import { readRustTree } from "./rustModule.mjs";
 import { readRustModule } from "./rustModule.mjs";
 
 const source = readFileSync(
@@ -293,10 +294,7 @@ describe("导出导入与快捷键接线", () => {
     "utf8",
   );
   const todoRs = readRustModule(new URL("../todo/src/todo.rs", import.meta.url));
-  const mainRs = readFileSync(
-    new URL("../src-tauri/src/main.rs", import.meta.url),
-    "utf8",
-  );
+  const mainRs = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 
   it("后端有导出/导入命令并注册", () => {
     expect(svc).toContain('invoke<string>("export_todos")');

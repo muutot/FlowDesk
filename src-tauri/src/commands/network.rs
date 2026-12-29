@@ -1,0 +1,36 @@
+use crate::state::DesktopState;
+use crate::ui_events::UiEvents;
+use serde_json::Value;
+
+#[tauri::command]
+pub(crate) async fn get_network_report(
+    state: tauri::State<'_, DesktopState>,
+    start: String,
+    end: String,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.network_report(&start, &end))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub(crate) async fn set_network_selection(
+    state: tauri::State<'_, DesktopState>,
+    mode: String,
+    adapter: Option<String>,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.set_network_selection(&mode, adapter))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub(crate) async fn set_network_live(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, DesktopState>,
+    ui: tauri::State<'_, UiEvents>,
+    enabled: bool,
+) -> Result<(), String> {
+    ui.set_network_live(&window, state.0.clone(), enabled);
+    Ok(())
+}

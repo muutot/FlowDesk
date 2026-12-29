@@ -1,0 +1,185 @@
+use super::*;
+
+/// SQLite store for daily aggregate rows (`network.sqlite`, WAL mode).
+pub struct NetworkStore {
+    pub(super) conn: Mutex<Connection>,
+}
+
+impl NetworkStore {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let label = path.display().to_string();
+        let conn = Connection::open(path)
+            .map_err(|e| format!("无法打开网络流量数据库 {label}：{e}"))?;
+        crate::storage::verify_writable(&conn, &label)?;
+        conn.busy_timeout(Duration::from_secs(5))
+            .map_err(|e| e.to_string())?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS daily_traffic (
+                 date TEXT PRIMARY KEY,
+                 up_bytes INTEGER NOT NULL DEFAULT 0,
+                 down_bytes INTEGER NOT NULL DEFAULT 0,
+                 updated_at INTEGER NOT NULL DEFAULT 0
+             ) WITHOUT ROWID;",
+        )
+        .map_err(|e| format!("初始化网络流量数据库失败：{e}"))?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn upsert_days(&self, rows: &[DailyTraffic], updated_at: i64) -> Result<(), String> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for row in rows {
+            tx.execute(
+                "INSERT INTO daily_traffic(date, up_bytes, down_bytes, updated_at)
+                 VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(date) DO UPDATE SET
+                   up_bytes=excluded.up_bytes,
+                   down_bytes=excluded.down_bytes,
+                   updated_at=excluded.updated_at",
+                params![
+                    row.date,
+                    row.up_bytes.min(i64::MAX as u64) as i64,
+                    row.down_bytes.min(i64::MAX as u64) as i64,
+                    updated_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    pub fn day(&self, date: &str) -> Result<Option<DailyTraffic>, String> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT date, up_bytes, down_bytes FROM daily_traffic WHERE date=?1",
+            [date],
+            |r| {
+                Ok(DailyTraffic {
+                    date: r.get(0)?,
+                    up_bytes: r.get::<_, i64>(1)?.max(0) as u64,
+                    down_bytes: r.get::<_, i64>(2)?.max(0) as u64,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn all_days(&self) -> Result<Vec<DailyTraffic>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare("SELECT date, up_bytes, down_bytes FROM daily_traffic ORDER BY date")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(DailyTraffic {
+                    date: r.get(0)?,
+                    up_bytes: r.get::<_, i64>(1)?.max(0) as u64,
+                    down_bytes: r.get::<_, i64>(2)?.max(0) as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Merge import: add backup bytes into existing days.
+    pub fn merge_import(&self, rows: &[DailyTraffic]) -> Result<(), String> {
+        validate_backup_rows(rows)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let now = now_epoch_ms();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for row in rows {
+            let existing: Option<(i64, i64)> = tx
+                .query_row(
+                    "SELECT up_bytes, down_bytes FROM daily_traffic WHERE date=?1",
+                    [&row.date],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let (up, down) = existing.unwrap_or((0, 0));
+            let up = (up.max(0) as u64)
+                .saturating_add(row.up_bytes)
+                .min(i64::MAX as u64) as i64;
+            let down = (down.max(0) as u64)
+                .saturating_add(row.down_bytes)
+                .min(i64::MAX as u64) as i64;
+            tx.execute(
+                "INSERT INTO daily_traffic(date, up_bytes, down_bytes, updated_at)
+                 VALUES(?1,?2,?3,?4)
+                 ON CONFLICT(date) DO UPDATE SET
+                   up_bytes=excluded.up_bytes,
+                   down_bytes=excluded.down_bytes,
+                   updated_at=excluded.updated_at",
+                params![row.date, up, down, now],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Idempotent restore scoped to the dates present in the backup; other
+    /// dates are left untouched.
+    pub fn replace_import(&self, rows: &[DailyTraffic]) -> Result<(), String> {
+        validate_backup_rows(rows)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let now = now_epoch_ms();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for row in rows {
+            tx.execute("DELETE FROM daily_traffic WHERE date=?1", [&row.date])
+                .map_err(|e| e.to_string())?;
+            if row.up_bytes > 0 || row.down_bytes > 0 {
+                tx.execute(
+                    "INSERT INTO daily_traffic(date, up_bytes, down_bytes, updated_at)
+                     VALUES(?1,?2,?3,?4)",
+                    params![row.date, row.up_bytes as i64, row.down_bytes as i64, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct NetworkSettings {
+    #[serde(default)]
+    pub(super) selection: NetworkSelection,
+}
+
+pub(super) fn load_selection(path: &Path) -> SelectionMode {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return SelectionMode::Auto;
+    };
+    let Ok(settings) = serde_json::from_str::<NetworkSettings>(&text) else {
+        return SelectionMode::Auto;
+    };
+    SelectionMode::parse(&settings.selection.mode, settings.selection.adapter.as_deref())
+        .unwrap_or(SelectionMode::Auto)
+}
+
+pub(super) fn save_selection(path: &Path, selection: &NetworkSelection) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("无法创建网络流量设置目录：{e}"))?;
+        }
+    }
+    let text = serde_json::to_string_pretty(&NetworkSettings {
+        selection: selection.clone(),
+    })
+    .map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("无法保存网络流量设置：{e}"))
+}

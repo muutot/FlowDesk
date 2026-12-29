@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
-import { readRustModule } from "./rustModule.mjs";
+import { readRustModule, readRustTree } from "./rustModule.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
 const page = read("./TodoPage.tsx");
 const service = read("./service.ts");
 const archive = read("./TodoArchive.tsx");
-const mainRs = read("../src-tauri/src/main.rs");
+const mainRs = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 const todoRs = readRustModule(new URL("../todo/src/todo.rs", import.meta.url));
 
 describe("已完成与归档独立管理接线", () => {

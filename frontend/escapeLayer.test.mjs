@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { readModuleSources } from "./sourceFiles.mjs";
 import {
   consumeEscape,
   resolveDetailEscape,
@@ -163,7 +164,9 @@ describe("TodoDetail 的方向键导航判定", () => {
 });
 
 describe("弹层与详情页 Escape 接线", () => {
-  const components = read("components.tsx");
+  const components = readModuleSources(
+    new URL("./components.tsx", import.meta.url),
+  );
   const dateField = read("DateField.tsx");
   const dateTimeFields = read("DateTimeFields.tsx");
   const detail = read("TodoDetail.tsx");
@@ -171,7 +174,7 @@ describe("弹层与详情页 Escape 接线", () => {
   const page = read("TodoPage.tsx");
 
   it("下拉与日期弹层用共享 hook 消费 Escape 并归还焦点", () => {
-    expect(components).toContain('from "./escapeLayer"');
+    expect(components).toContain('from "../escapeLayer"');
     expect(components).toContain("useEscapeDismiss(open, () => {");
     expect(components).toContain("triggerRef.current?.focus();");
     expect(components).not.toContain(

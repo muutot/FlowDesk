@@ -1,0 +1,190 @@
+use crate::reminders::deliver_toast;
+use crate::startup;
+use crate::toast_identity;
+use std::sync::Arc;
+
+pub(crate) struct LaunchOptions {
+    pub(crate) interactive: bool,
+    pub(crate) resource_test: bool,
+    pub(crate) tray_only: bool,
+    pub(crate) smoke: bool,
+    pub(crate) isolated_root: Option<std::path::PathBuf>,
+}
+
+pub(crate) fn parse_launch_options() -> LaunchOptions {
+    let interactive = std::env::args().any(|a| a == "--interaction-test");
+    let resource_test = std::env::args().any(|a| a == "--resource-test");
+    let tray_only = resource_test || std::env::args().any(|a| a == "--tray");
+    let smoke = interactive || std::env::args().any(|a| a == "--smoke-test");
+    // Smoke/resource verification always runs under an isolated temp root and
+    // ignores user config, cwd databases and WebView profile env overrides.
+    let isolated_root = (smoke || resource_test)
+        .then(|| std::env::temp_dir().join(format!("flowdesk-smoke-{}", std::process::id())));
+    LaunchOptions {
+        interactive,
+        resource_test,
+        tray_only,
+        smoke,
+        isolated_root,
+    }
+}
+
+pub(crate) fn handle_diagnose() -> bool {
+    // Diagnostics reads only process permissions; no windows, input listeners,
+    // single-instance IPC, or database writes are started.
+    if std::env::args().any(|a| a == "--diagnose") {
+        let result = startup::diagnostics();
+        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+        if result["desktop_access"] != true {
+            std::process::exit(2);
+        }
+        return true;
+    }
+    false
+}
+
+pub(crate) fn handle_notify_test() -> bool {
+    // `--notify-test` proves the toast path end to end (app id registered,
+    // plugin wired, Windows actually showing it) and exits. A dropped toast is
+    // otherwise completely silent, which is indistinguishable from a bug in the
+    // reminder scheduler. `--dry-run` only verifies registration and prints the
+    // same notify_ok line without creating a window or showing a notification.
+    if !std::env::args().any(|a| a == "--notify-test") {
+        return false;
+    }
+    let context = tauri::generate_context!();
+    if std::env::args().any(|a| a == "--dry-run") {
+        let result = std::env::current_exe()
+            .map_err(|error| error.to_string())
+            .and_then(|exe| {
+                toast_identity::register(&context.config().identifier, "FlowDesk", &exe)
+            });
+        match &result {
+            Ok(()) => println!("notify_ok=true dry_run=true"),
+            Err(error) => {
+                flowdesk::log::log_error("toast", &format!("注册通知标识失败：{error}"));
+                eprintln!("注册通知标识失败：{error}");
+                println!("notify_ok=false dry_run=true error={error}");
+            }
+        }
+        std::process::exit(notify_exit_code(result.is_ok()));
+    }
+    let registration_error = Arc::new(std::sync::Mutex::new(None::<String>));
+    let setup_registration_error = registration_error.clone();
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .setup(move |app| {
+            if let Err(error) = std::env::current_exe()
+                .map_err(|error| error.to_string())
+                .and_then(|exe| {
+                    toast_identity::register(&app.config().identifier, "FlowDesk", &exe)
+                })
+            {
+                flowdesk::log::log_error("toast", &format!("注册通知标识失败：{error}"));
+                eprintln!("注册通知标识失败：{error}");
+                *setup_registration_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+            }
+            let handle = app.handle().clone();
+            let delivery_registration_error = registration_error.clone();
+            tauri::async_runtime::spawn(async move {
+                // Give Windows a moment to settle the app id before the toast.
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                let result = deliver_toast(
+                    &handle,
+                    "FlowDesk 提醒测试",
+                    "如果你看到这条通知，桌面提醒可以正常工作。",
+                );
+                let registration_error = delivery_registration_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                if let Err(error) = &result {
+                    println!("notify_ok=false error={error}");
+                }
+                if let Some(error) = &registration_error {
+                    println!("notify_ok=false registration_error={error}");
+                }
+                if result.is_ok() && registration_error.is_none() {
+                    println!("notify_ok=true");
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                handle.exit(notify_exit_code(
+                    result.is_ok() && registration_error.is_none(),
+                ));
+            });
+            Ok(())
+        })
+        .build(context);
+    match app {
+        Ok(app) => app.run(|_, _| {}),
+        Err(error) => {
+            eprintln!("无法启动通知测试：{error}");
+            std::process::exit(4);
+        }
+    }
+    true
+}
+
+/// Exit code for `--notify-test`: 0 when registration/toast succeeded, 3 when
+/// it failed. App startup failures still exit with code 4.
+fn notify_exit_code(ok: bool) -> i32 {
+    if ok {
+        0
+    } else {
+        3
+    }
+}
+
+/// Route a startup result to the normal user-facing error path and non-zero
+/// exit without ever returning `Err` to Tauri's setup hook (which would panic
+/// with "Failed to setup app").
+pub(crate) fn finish_setup(result: Result<(), String>, report: impl FnOnce(&str), exit: impl FnOnce(i32)) {
+    if let Err(error) = result {
+        report(&format!(
+            "启动 FlowDesk 失败：{error}\n请检查上面列出的数据库路径和进程权限。未删除或替换已有数据库。"
+        ));
+        exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notify_exit_code_is_zero_only_on_success() {
+        assert_eq!(notify_exit_code(true), 0);
+        assert_eq!(notify_exit_code(false), 3);
+    }
+
+    #[test]
+    fn finish_setup_reports_once_and_exits_nonzero_on_error() {
+        let reported = std::cell::RefCell::new(Vec::new());
+        let exited = std::cell::RefCell::new(Vec::new());
+        finish_setup(
+            Err("boom".to_string()),
+            |message| reported.borrow_mut().push(message.to_string()),
+            |code| exited.borrow_mut().push(code),
+        );
+        let reported = reported.into_inner();
+        assert_eq!(reported.len(), 1);
+        assert!(reported[0].contains("启动 FlowDesk 失败：boom"));
+        assert!(reported[0].contains("未删除或替换已有数据库"));
+        assert_eq!(exited.into_inner(), vec![1]);
+    }
+
+    #[test]
+    fn finish_setup_leaves_success_untouched() {
+        let mut reported = false;
+        let mut exited: Option<i32> = None;
+        finish_setup(
+            Ok(()),
+            |_| reported = true,
+            |code| exited = Some(code),
+        );
+        assert!(!reported);
+        assert_eq!(exited, None);
+    }
+}

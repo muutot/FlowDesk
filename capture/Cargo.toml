@@ -20,6 +20,9 @@ serde_json = "1"
 tokio = { version = "1", features = ["sync"] }
 tracing = "0.1"
 
+[dev-dependencies]
+flowdesk-activity = { path = "../activity", features = ["test-support"] }
+
 [target.'cfg(windows)'.dependencies]
 flowdesk-rawinput = { path = "../rawinput" }
 windows-sys = { version = "0.61", features = [

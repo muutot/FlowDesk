@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
-import { readRustModule } from "./rustModule.mjs";
+import { readRustModule, readRustTree } from "./rustModule.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -13,10 +13,7 @@ const meetings = read("./meetings.ts");
 const todosTs = read("./todos.ts");
 const dateTimeFields = read("./DateTimeFields.tsx");
 const css = read("./styles.css");
-const mainRs = fs.readFileSync(
-  new URL("../src-tauri/src/main.rs", import.meta.url),
-  "utf8",
-);
+const mainRs = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 const meetingRs = readRustModule(new URL("../todo/src/meeting.rs", import.meta.url));
 
 describe("会议页签与日历视图接线", () => {
