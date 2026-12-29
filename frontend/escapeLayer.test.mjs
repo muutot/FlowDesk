@@ -8,6 +8,7 @@ import {
 } from "./escapeLayer";
 import { todoPageSource } from "./todoPageSource.mjs";
 import { todoDetailSource } from "./todoDetailSource.mjs";
+import { todoMeetingsSource } from "./todoMeetingsSource.mjs";
 
 function makeEvent(key, options = {}) {
   const event = {
@@ -172,7 +173,7 @@ describe("弹层与详情页 Escape 接线", () => {
   const dateField = read("DateField.tsx");
   const dateTimeFields = read("DateTimeFields.tsx");
   const detail = todoDetailSource;
-  const meetings = read("TodoMeetings.tsx");
+  const meetings = todoMeetingsSource;
   const page = todoPageSource;
 
   it("下拉与日期弹层用共享 hook 消费 Escape 并归还焦点", () => {

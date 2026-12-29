@@ -4,11 +4,12 @@ import { readRustModule, readRustTree } from "./rustModule.mjs";
 import { readModuleSources } from "./sourceFiles.mjs";
 import { todoPageSource } from "./todoPageSource.mjs";
 import { todoDetailSource } from "./todoDetailSource.mjs";
+import { todoMeetingsSource } from "./todoMeetingsSource.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
 const page = todoPageSource;
-const component = read("./TodoMeetings.tsx");
+const component = todoMeetingsSource;
 const calendar = read("./TodoCalendar.tsx");
 const service = readModuleSources(new URL("./service.ts", import.meta.url));
 const types = read("./types.ts");
