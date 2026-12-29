@@ -1,2 +1,9 @@
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static", "-C", "target-cpu=x86-64"]
+
+# MSVC 19.44's /O2 auto-vectorizer emits AVX-512VL (EVEX) instructions such
+# as vpmullq even for the default x64 target; bundled SQLite would then crash
+# with STATUS_ILLEGAL_INSTRUCTION on CPUs without AVX-512. Favoring size keeps
+# scalar optimization on while avoiding that vectorizer path.
+[env]
+CFLAGS_x86_64_pc_windows_msvc = "/Os"

@@ -9,8 +9,12 @@ import { fileURLToPath } from "node:url";
 const AVX512_REGISTER =
   /\b(?:zmm(?:3[01]|2\d|1\d|\d)|(?:ymm|xmm)(?:3[01]|2\d|1[6-9])|k[0-7])\b/i;
 // In 64-bit mode 0x62 is the EVEX prefix, which can encode AVX-512VL
-// instructions that only use low-numbered xmm/ymm registers.
-const AVX512_EVEX = /^\s*(?:[0-9A-Fa-f]+:\s+)?62(?:\s|$)/i;
+// instructions that only use low-numbered xmm/ymm registers. Dumpbin wraps
+// long instructions so immediate bytes such as `62 64 65 74` can start an
+// unaddressed continuation line, and embedded data can decode as a bare `62`
+// byte; only address-prefixed lines with at least one following byte count.
+const AVX512_EVEX =
+  /^\s*[0-9A-Fa-f]+:\s+62(?:\s+[0-9A-Fa-f]{2})+\s/i;
 // Mnemonics that only exist in the AVX-512 (including VL/DQ/BW/VBMI) sets.
 const AVX512_MNEMONIC =
   /\b(?:vpternlog[qd]|vpopcnt[qdwb]|vpcompress[qdwb]|vpexpand[qdwb]|vpmullq|vpermb|vpermw|vpermt2(?:ps|pd|[bdwq])|vpermi2(?:ps|pd|[bdwq])|vpmov[bwdq]2m|vpmovm2[bwdq]|vpblendm[bdwq]|vblendmp[ds]|vshuf[fi](?:32x4|64x2)|valign[qd]|vprol(?:vd|vq|[dq])|vpror(?:vd|vq|[dq])|vpshld(?:vd|vq|[wdq])|vpshrd(?:vd|vq|[wdq])|vpconflict[qd]|vplzcnt[qd]|vp2intersect[qd]|vpcmpu?[bdwq]|vptest(?:n)?m[bdwq]|vmovdqu(?:8|16|32|64)|vmovdqa(?:32|64)|vpxor[qd]|vpand(?:n)?[dq]|vpor[qd]|vfpclass(?:ps|pd|ss|sd)|vgetmant(?:ps|pd|ss|sd)|vgetexp(?:ps|pd|ss|sd)|vfixupimm(?:ps|pd|ss|sd)|vrndscale(?:ps|pd|ss|sd)|vreduce(?:ps|pd|ss|sd)|vrange(?:ps|pd|ss|sd)|vscalef(?:ps|pd|ss|sd)|vrcp14(?:ps|pd|ss|sd)|vrsqrt14(?:ps|pd|ss|sd))\b/i;

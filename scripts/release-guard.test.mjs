@@ -100,6 +100,15 @@ describe("AVX-512 disassembly guard", () => {
       "  0000000140001030: vaddps ymm0, ymm1, ymm2",
       "  0000000140001040: 48 89 C1          mov rcx, rax",
       "  0000000140001050: 66 0F 6F C1       movdqa xmm0, xmm1",
+      // Dumpbin continuation lines hold only wrapped immediate bytes; a
+      // wrapped immediate starting with 0x62 is not an EVEX prefix.
+      "  00000001402030E1: 48 B8 73 65 74 79  mov         rax,7465646279746573h",
+      "                    62 64 65 74",
+      "  0000000140425695: F0 48 0F C1 05 F2  lock xadd   qword ptr [141C7B990h],rax",
+      "                    62 85 01",
+      // Embedded data in .text can decode as a lone 0x62 byte, not an EVEX
+      // instruction with an opcode.
+      "  0000000141566359: 62",
     ].join("\n");
     expect(findAvx512Hits(clean)).toEqual([]);
   });
