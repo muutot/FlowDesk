@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { readModuleSources } from "./sourceFiles.mjs";
 
 const read = (name) =>
   fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 const detail = read("TodoDetail.tsx");
-const service = read("service.ts");
+const service = readModuleSources(new URL("./service.ts", import.meta.url));
 const todos = read("todos.ts");
 
 describe("手动完成接线", () => {

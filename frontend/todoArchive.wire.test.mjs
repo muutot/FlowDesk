@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { readRustModule, readRustTree } from "./rustModule.mjs";
+import { readModuleSources } from "./sourceFiles.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
 const page = read("./TodoPage.tsx");
-const service = read("./service.ts");
+const service = readModuleSources(new URL("./service.ts", import.meta.url));
 const archive = read("./TodoArchive.tsx");
 const mainRs = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 const todoRs = readRustModule(new URL("../todo/src/todo.rs", import.meta.url));

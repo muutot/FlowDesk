@@ -5,7 +5,7 @@ import {
   storeHealthWarnings,
 } from "./storeHealth";
 import page from "./TodoPage.tsx?raw";
-import serviceSource from "./service.ts?raw";
+import serviceSource from "./service/storeHealth.ts?raw";
 import typesSource from "./types.ts?raw";
 
 const todosPath = "C:\\Users\\demo\\AppData\\Roaming\\flowdesk\\todos.json";

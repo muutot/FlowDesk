@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { readRustModule, readRustTree } from "./rustModule.mjs";
+import { readModuleSources } from "./sourceFiles.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
 const page = read("./TodoPage.tsx");
 const component = read("./TodoMeetings.tsx");
 const calendar = read("./TodoCalendar.tsx");
-const service = read("./service.ts");
+const service = readModuleSources(new URL("./service.ts", import.meta.url));
 const types = read("./types.ts");
 const meetings = read("./meetings.ts");
 const todosTs = read("./todos.ts");

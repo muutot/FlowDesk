@@ -1,12 +1,13 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { readModuleSources } from "./sourceFiles.mjs";
 
 const read = (name) =>
   fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 const page = read("TodoPage.tsx");
 const detail = read("TodoDetail.tsx");
 const todos = read("todos.ts");
-const service = read("service.ts");
+const service = readModuleSources(new URL("./service.ts", import.meta.url));
 const styles = read("styles.css");
 const calendar = read("TodoCalendar.tsx");
 const readme = read("../README.md");

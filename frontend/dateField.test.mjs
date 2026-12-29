@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import fs from "node:fs";
 import { readRustTree } from "./rustModule.mjs";
 import { readRustModule } from "./rustModule.mjs";
+import { readModuleSources } from "./sourceFiles.mjs";
 
 const source = readFileSync(
   new URL("./DateField.tsx", import.meta.url),
@@ -288,7 +289,7 @@ describe("日期时间六框与穿透修复", () => {
 
 describe("导出导入与快捷键接线", () => {
   const page = readFileSync(new URL("./TodoPage.tsx", import.meta.url), "utf8");
-  const svc = readFileSync(new URL("./service.ts", import.meta.url), "utf8");
+  const svc = readModuleSources(new URL("./service.ts", import.meta.url));
   const detail = readFileSync(
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
@@ -565,9 +566,8 @@ describe("进展支持修改", () => {
     new URL("./TodoDetail.tsx", import.meta.url),
     "utf8",
   );
-  const service = readFileSync(
+  const service = readModuleSources(
     new URL("./service.ts", import.meta.url),
-    "utf8",
   );
 
   it("点击文本内联编辑，回车保存、Esc 取消", () => {
