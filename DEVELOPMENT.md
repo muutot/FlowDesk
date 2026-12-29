@@ -31,7 +31,7 @@
 
 ## 4. 前端（React + TypeScript）
 
-- 使用严格 TypeScript（`tsconfig.json` 的 `strict: true`，ES2022/ESNext/bundler 模式）；公共 API 与持久化结构定义在 `frontend/types.ts`，复杂逻辑抽到纯函数模块（`todos.ts`、`lib.ts`、`appearance.ts`、`windowDrag.ts` 等）并配套测试。
+- 使用严格 TypeScript（`tsconfig.json` 的 `strict: true`，ES2022/ESNext/bundler 模式）；公共 API 与持久化结构定义在 `frontend/types.ts`，复杂逻辑抽到纯函数模块（`todos.ts`/`meetings.ts`、`lib.ts`、`appearance.ts`、`windowDrag.ts` 等，较大的模块由同名目录拆分并以 `todos.ts`/`meetings.ts` 统一重导出）并配套测试；`App.tsx`、`TodoPage.tsx`、`TodoDetail.tsx`、`TodoMeetings.tsx` 只做组合与状态编排，页面区块、弹窗与状态机放在同目录的组件和 `use*` hook 中，`service.ts` 与 `components.tsx` 是统一出口。
 - `npm run format` 使用 Prettier（双引号、两空格缩进），提交前格式化改过的 TS/TSX/CSS 文件；`npm run check` 跑 `tsc --noEmit` 与 Vitest。
 - 测试文件与被测文件同目录，命名 `*.test.ts` / `*.test.tsx` / `*.test.mjs`。纯算法优先写行为测试；确需验证组件布局或 CSS 时，现有仓库允许读取源码断言的轻量 `.mjs` 测试，但新逻辑仍以可导出的纯函数或渲染测试为主。
 - 新增 UI 保持无障碍：`aria-label`、`role`、`aria-pressed`/`role="switch"`、键盘可达操作；尊重系统「减少动态效果」偏好（`prefers-reduced-motion`）。窗口拖动使用专门的 `WindowDragRegion`，不要覆盖可交互控件。

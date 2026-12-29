@@ -365,7 +365,10 @@ curl -X POST "http://localhost:5000/api/import?mode=merge" -d @backup.json -H "C
 
 ```text
 ├── frontend/                 # React + TypeScript 六页工作台、液态玻璃与图表
-│   └── components/           # 面板、下拉、图表与前台可视化组件（components.tsx 为统一出口）
+│   ├── components/           # 面板、下拉、图表与前台可视化组件（components.tsx 为统一出口）
+│   ├── service/              # IPC、演示数据与文件传输（service.ts 为统一出口）
+│   ├── todos/ · meetings/    # 待办与会议的纯逻辑模块（todos.ts / meetings.ts 为统一出口）
+│   └── App.tsx / TodoPage.tsx / TodoDetail.tsx / TodoMeetings.tsx  # 组合根与页面编排器
 ├── public/                   # 前端静态资源
 ├── src-tauri/                # Tauri 窗口、托盘、单实例与受限 IPC
 │   └── src/
