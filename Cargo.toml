@@ -19,7 +19,7 @@ members = [
 
 [package]
 name = "flowdesk"
-version = "3.8.0"
+version = "4.0.0"
 edition = "2021"
 build = "scripts/build.rs"
 autobins = false
