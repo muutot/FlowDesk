@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fs from "node:fs";
-
-const app = fs.readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+import { appSource as app } from "./appSource.mjs";
 
 describe("退出保存失败提示接线", () => {
   it("注册 save-error 监听后再取走挂起错误并 toast", () => {

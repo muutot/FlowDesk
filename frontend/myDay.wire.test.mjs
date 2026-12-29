@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { appSource as app } from "./appSource.mjs";
 
 const page = fs.readFileSync(
   new URL("./TodoPage.tsx", import.meta.url),
@@ -14,7 +15,6 @@ const calendar = fs.readFileSync(
   "utf8",
 );
 const css = fs.readFileSync(new URL("./styles.css", import.meta.url), "utf8");
-const app = fs.readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 
 describe("我的今天接线", () => {
   it("本地选择只写入 localStorage，演示模式不写", () => {

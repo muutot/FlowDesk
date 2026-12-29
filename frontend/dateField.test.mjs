@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { readRustTree } from "./rustModule.mjs";
 import { readRustModule } from "./rustModule.mjs";
 import { readModuleSources } from "./sourceFiles.mjs";
+import { appSource } from "./appSource.mjs";
 
 const source = readFileSync(
   new URL("./DateField.tsx", import.meta.url),
@@ -330,7 +331,7 @@ describe("导出导入与快捷键接线", () => {
   });
 
   it("导出/导入按钮在设置页（待办提醒面板）", () => {
-    const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+    const app = appSource;
     expect(app).toContain("service.exportTodosFile()");
     expect(app).toContain(".exportTodosMarkdown({ start, end })");
     expect(app).toContain("service.exportTodosMarkdown(null)");

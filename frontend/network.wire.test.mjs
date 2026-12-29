@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { readRustModule, readRustTree } from "./rustModule.mjs";
+import { appSource as app } from "./appSource.mjs";
 
 const read = (relative) =>
   fs.readFileSync(new URL(relative, import.meta.url), "utf8");
@@ -15,7 +16,6 @@ const lib = read("../src/lib.rs");
 const service = read("./service/network.ts");
 const useLive = read("./useNetworkLive.ts");
 const useReport = read("./useNetworkReport.ts");
-const app = read("./App.tsx");
 const mainTsx = read("./main.tsx");
 const floating = read("./FloatingOverview.tsx");
 const page = read("./NetworkPage.tsx");
@@ -154,13 +154,16 @@ describe("网络流量界面接线", () => {
     expect(app).toContain(
       '{ id: "network", label: "网络流量", en: "Network traffic", icon: Network }',
     );
-    expect(app).toContain('import NetworkPage, { NetworkOverviewCard } from "./NetworkPage";');
+    expect(app).toContain('import NetworkPage from "./NetworkPage";');
+    expect(app).toContain('import { NetworkOverviewCard } from "./NetworkPage";');
     expect(app).toContain('import { useNetworkReport } from "./useNetworkReport";');
     expect(app).toContain("} = useNetworkReport(range, demo);");
     expect(app).toContain('<NetworkPage');
     expect(app).toContain("<NetworkOverviewCard");
-    expect(app).toContain('onOpen={() => setPage("network")}');
-    expect(app).toContain("onClick={refreshAll}");
+    expect(app).toContain('onOpenNetwork={() => setPage("network")}');
+    expect(app).toContain("onOpen={onOpenNetwork}");
+    expect(app).toContain("onRefresh={refreshAll}");
+    expect(app).toContain("onClick={onRefresh}");
     // 悬浮总览模式也携带网络报表并共享同一刷新入口。
     const networkHookAt = app.indexOf("useNetworkReport(range, demo)");
     const panelEarlyReturnAt = app.lastIndexOf("if (panelMode)");

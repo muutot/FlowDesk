@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { readModuleSources } from "./sourceFiles.mjs";
+import { appSource } from "./appSource.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -9,11 +10,11 @@ const tip = read("./tip.ts");
 const components = readModuleSources(
   new URL("./components.tsx", import.meta.url),
 );
-const app = read("./App.tsx");
 // The archive tab is part of the todo views; a missing file must fail loudly
 // rather than silently skipping its tooltip checks.
 const archive = read("./TodoArchive.tsx");
 
+const app = appSource;
 const TODO_VIEWS = [
   "TodoWorkbench.tsx",
   "TodoPage.tsx",

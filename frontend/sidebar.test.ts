@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import styles from "./styles.css?raw";
-import app from "./App.tsx?raw";
+import { appSource as app } from "./appSource.mjs";
 
 describe("sidebar", () => {
   it("keeps brand, navigation and settings without the removed info cards", () => {

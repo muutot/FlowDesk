@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { appSource } from "./appSource.mjs";
 
 const publicLogo = readFileSync(
   new URL("../public/static/svg/logo_monitor.svg", import.meta.url),
@@ -9,7 +10,6 @@ const bundledLogo = readFileSync(
   new URL("../static/svg/logo_monitor.svg", import.meta.url),
   "utf8",
 );
-const appSource = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 const floatingSource = readFileSync(
   new URL("./FloatingOverview.tsx", import.meta.url),
   "utf8",

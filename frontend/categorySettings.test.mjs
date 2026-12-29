@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { appSource as app } from "./appSource.mjs";
 
 const source = readFileSync(
   new URL("./CategorySettings.tsx", import.meta.url),
   "utf8",
 );
-const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
 const styles = readFileSync(
   new URL("./styles.css", import.meta.url),
   "utf8",

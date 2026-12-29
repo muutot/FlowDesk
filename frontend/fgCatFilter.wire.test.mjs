@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import fs from "node:fs";
-
-const read = (relative) =>
-  fs.readFileSync(new URL(relative, import.meta.url), "utf8");
-
-const app = read("./App.tsx");
+import { appSource as app } from "./appSource.mjs";
 
 describe("前台分类筛选跨周期失效清理", () => {
   it("切换周期或翻页时重置分类筛选", () => {

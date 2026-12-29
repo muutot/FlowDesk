@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { readRustTree } from "./rustModule.mjs";
 import { readModuleSources } from "./sourceFiles.mjs";
+import { appSource } from "./appSource.mjs";
 
 const read = (name) =>
   fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 const service = readModuleSources(new URL("./service.ts", import.meta.url));
 const page = read("TodoPage.tsx");
-const app = read("App.tsx");
+const app = appSource;
 const main = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 
 describe("清空已完成前确认并保存快照", () => {

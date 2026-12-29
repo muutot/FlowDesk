@@ -1,0 +1,110 @@
+import { Download, HardDrive, ListTodo, RefreshCw, Upload } from "lucide-react";
+import * as service from "./service";
+import { Panel } from "./components";
+import type { Report } from "./types";
+
+export type BackupSettingsProps = {
+  report: Report | null;
+  busy: boolean;
+  demo: boolean;
+  onOpenExportBackup: () => void;
+  onChooseImport: () => void;
+  onOpenTodoExport: () => void;
+  onExportTodoJson: () => void;
+  onOpenTodoImport: () => void;
+  onOpenTodoRestore: () => void;
+};
+
+export default function BackupSettings({
+  report,
+  busy,
+  demo,
+  onOpenExportBackup,
+  onChooseImport,
+  onOpenTodoExport,
+  onExportTodoJson,
+  onOpenTodoImport,
+  onOpenTodoRestore,
+}: BackupSettingsProps) {
+  return (
+    <Panel
+      title="数据备份"
+      eyebrow="YOUR DATA, YOUR CONTROL"
+      hint="分钟活动明细保存在 activity.sqlite，仅本机存储，暂不参与原有 MongoDB 同步。恢复前会再次确认覆盖范围。"
+      className="backup-panel"
+    >
+      <div className="backup-cards">
+        <div>
+          <h3 className="backup-card-title">
+            <HardDrive size={16} aria-hidden="true" />
+            键鼠统计备份
+          </h3>
+          <p className="backup-card-copy">
+            JSON
+            备份包含日统计、应用统计、分钟活动明细、前台时长、每日网络流量与尚未保存的内存数据，数据库保存失败时仍可导出；不包含待办清单、应用分类与偏好设置。CSV
+            导出当前所选时段的日总量与键位计数。
+          </p>
+          <div className="backup-card-actions">
+            <button
+              className="secondary-button"
+              disabled={
+                !report || busy || (!service.desktop && !demo)
+              }
+              onClick={onOpenExportBackup}
+            >
+              <Download size={15} />
+              导出备份
+            </button>
+            <button
+              className="secondary-button"
+              disabled={!service.desktop || busy}
+              onClick={onChooseImport}
+            >
+              <Upload size={15} />
+              导入 JSON
+            </button>
+          </div>
+        </div>
+        <div>
+          <h3 className="backup-card-title">
+            <ListTodo size={16} aria-hidden="true" />
+            待办清单
+          </h3>
+          <p className="backup-card-copy">
+            Markdown 按时间范围导出为可读清单；JSON
+            导出完整待办数据，导入前先预览条数，确认后整体替换。桌面端导入或“清空已完成”前会保存同一份本地快照，可用“恢复清单快照”撤销最后一次操作。
+          </p>
+          <div className="backup-card-actions">
+            <button
+              className="secondary-button"
+              onClick={onOpenTodoExport}
+            >
+              <Download size={15} />
+              导出 Markdown
+            </button>
+            <button className="secondary-button" onClick={onExportTodoJson}>
+              <Download size={15} />
+              导出 JSON
+            </button>
+            <button
+              className="secondary-button"
+              disabled={busy}
+              onClick={onOpenTodoImport}
+            >
+              <Upload size={15} />
+              导入 JSON
+            </button>
+            <button
+              className="secondary-button"
+              disabled={!service.desktop || busy}
+              onClick={onOpenTodoRestore}
+            >
+              <RefreshCw size={15} />
+              恢复清单快照
+            </button>
+          </div>
+        </div>
+      </div>
+    </Panel>
+  );
+}

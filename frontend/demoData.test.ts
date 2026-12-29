@@ -28,7 +28,7 @@ import {
   weekdayOfDate,
 } from "./meetings";
 import { demoReport, shiftDate } from "./lib";
-import appSource from "./App.tsx?raw";
+import { appSource } from "./appSource.mjs";
 
 async function loadService(search: string, fixture?: TodoItem[]) {
   vi.stubGlobal("location", new URL("http://127.0.0.1:1420/" + search));

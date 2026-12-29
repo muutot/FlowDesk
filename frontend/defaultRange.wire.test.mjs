@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
+import { appSource } from "./appSource.mjs";
 
-const app = fs.readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
+const app = appSource;
+const appearance = fs.readFileSync(
+  new URL("./AppearanceSettings.tsx", import.meta.url),
+  "utf8",
+);
 
 describe("默认统计时段设置", () => {
   it("启动时经 resolveDefaultRangePreset 决定默认时段，当前区间从默认时段初始化", () => {
@@ -43,7 +48,8 @@ describe("默认统计时段设置", () => {
     const startupStart = app.indexOf('{settingsTab === "startup" && (');
     expect(appearanceStart).toBeGreaterThan(-1);
     expect(startupStart).toBeGreaterThan(appearanceStart);
-    const chunk = app.slice(appearanceStart, startupStart);
+    // 外观面板内容拆分到 AppearanceSettings.tsx，仍按原断言检查其完整内容。
+    const chunk = appearance;
     expect(chunk).toContain("<b>默认统计时段</b>");
     expect(chunk).toContain('<p id="default-range-hint">');
     expect(chunk).toMatch(

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import hook from "./useDashboardData.ts?raw";
-import app from "./App.tsx?raw";
+import { appSource as app } from "./appSource.mjs";
 
 describe("dashboard foreground refresh wiring", () => {
   // Scheduling behavior is covered by foregroundFetch.test.ts with fake

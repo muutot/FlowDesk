@@ -4,7 +4,8 @@ import fs from "node:fs";
 const read = (relative) =>
   fs.readFileSync(new URL(relative, import.meta.url), "utf8");
 
-const app = read("./App.tsx");
+const app = read("./StartupSettings.tsx");
+const desktop = read("./useDesktopSettings.ts");
 
 describe("提醒设置持久化", () => {
   it("提醒滑块在指针抬起、键盘与失焦时都提交", () => {
@@ -20,9 +21,9 @@ describe("提醒设置持久化", () => {
   });
 
   it("共享 commitReminders 先与已保存 ref 比较再去重保存", () => {
-    const commit = app.slice(
-      app.indexOf("const commitReminders = ("),
-      app.indexOf("const selectRange ="),
+    const commit = desktop.slice(
+      desktop.indexOf("const commitReminders = ("),
+      desktop.indexOf("return {", desktop.indexOf("const commitReminders = (")),
     );
     expect(commit).toContain("const saved = savedRemindersRef.current;");
     expect(commit).toMatch(
@@ -34,9 +35,9 @@ describe("提醒设置持久化", () => {
   });
 
   it("加载与开关路径同步最近一次已保存的设置", () => {
-    const load = app.slice(
-      app.indexOf("service\n      .getReminderSettings()"),
-      app.indexOf("service\n      .getPanelPlacement()"),
+    const load = desktop.slice(
+      desktop.indexOf("service\n      .getReminderSettings()"),
+      desktop.indexOf("service\n      .getPanelPlacement()"),
     );
     expect(load).toContain("savedRemindersRef.current = settings;");
     expect(load).toContain("setReminders(settings);");

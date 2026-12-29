@@ -1,0 +1,429 @@
+import { invoke } from "@tauri-apps/api/core";
+import * as service from "./service";
+import type { TodoItem } from "./types";
+
+export async function runDesktopSmokeTest(today: string): Promise<void> {
+  try {
+    if (!(await invoke<boolean>("is_smoke_test"))) return;
+    const status = await service.getStatus(false);
+    const resumed = await service.pause(false, false);
+    const paused = await service.pause(true, false);
+    const report = await service.getReport(today, today, false);
+    await invoke("flush_data");
+    const backup = await invoke<string>("export_data");
+    const archive = JSON.parse(backup);
+    await invoke("import_data", { text: backup });
+    const after = await service.getReport(today, today, false);
+    const interactions = await invoke<{ ok: boolean }>(
+      "smoke_desktop_actions",
+    );
+    // Network traffic round trip: daily report, adapter selection and the
+    // live event subscription all go through the real IPC surface.
+    const network = await service.getNetworkReport(today, today, false);
+    const networkSelection = await service.setNetworkSelection(
+      "auto",
+      null,
+    );
+    await service.setNetworkLive(true);
+    await service.setNetworkLive(false);
+    const networkAfter = await service.getNetworkReport(
+      today,
+      today,
+      false,
+    );
+    // To-do round trip: the store is the only feature that writes its own
+    // JSON file, so the smoke run proves create -> list -> toggle -> rename
+    // -> delete -> clear against the real IPC surface, not just a unit
+    // test of the store.
+    const createdFirst = await service.createTodo({ title: "  写周报  " });
+    const createdSecond = await service.createTodo({
+      title: "写完的",
+      due_date: "2026-12-10",
+      priority: 3,
+      tags: ["工作"],
+    });
+    const patched = await service.updateTodo(createdFirst.id, {
+      notes: "备注内容",
+      due_date: "2026-12-11",
+    });
+    const withProgress = await service.addTodoProgress(
+      createdFirst.id,
+      "写完一半",
+    );
+    const childDone = await service.setTodoDone(createdSecond.id, true);
+    const cascadedParent = await service.createTodo({
+      title: "父项",
+      due_date: "2026-12-12",
+    });
+    const childA = await service.createTodo({
+      title: "子项 A",
+      parent_id: cascadedParent.id,
+    });
+    const childB = await service.createTodo({
+      title: "子项 B",
+      parent_id: cascadedParent.id,
+    });
+    // A third level proves nested subtasks round-trip over real IPC too.
+    const grandchild = await service.createTodo({
+      title: "孙项",
+      parent_id: childA.id,
+    });
+    // One child done is not enough: the parent must stay open until the
+    // last one closes, then close itself; finishing child A also closes
+    // its grandchild on the way down.
+    const partial = await service.setTodoDone(childB.id, true);
+    const parentOnPartial = (await service.listTodos()).find(
+      (item) => item.id === cascadedParent.id,
+    );
+    const finalStep = await service.setTodoDone(childA.id, true);
+    // Completing is not archiving: finished rows wait in the completed
+    // list until the explicit archive action moves them.
+    const parentAfterCascade = (await service.listCompletedTodos()).find(
+      (item) => item.id === cascadedParent.id,
+    );
+    const grandchildAfterCascade = (
+      await service.listCompletedTodos()
+    ).find((item) => item.id === grandchild.id);
+    // Summary and family-closure lookups back the completed/archive views,
+    // progress counters and meeting links without loading every row.
+    const summaryAfterCascade = await service.getTodoSummary();
+    const archivedByAction = await service.archiveCompletedTodos();
+    const archivedAfterAction = await service.listArchivedTodos();
+    const completedAfterAction = await service.listCompletedTodos();
+    const resolvedAfterCascade = await service.getTodoSubtrees([
+      grandchild.id,
+    ]);
+    // A parent with manual completion stays open after its last child
+    // finishes and only closes when clicked itself; the switch also
+    // round-trips through create_todo and update_todo.
+    const manualParent = await service.createTodo({
+      title: "手动父项",
+      manual_complete: true,
+    });
+    const manualChild = await service.createTodo({
+      title: "手动子项",
+      parent_id: manualParent.id,
+    });
+    const manualChildDone = await service.setTodoDone(manualChild.id, true);
+    const manualParentAfterChild = (await service.listTodos()).find(
+      (item) => item.id === manualParent.id,
+    );
+    const manualParentDone = await service.setTodoDone(
+      manualParent.id,
+      true,
+    );
+    const manualParentAfterClick = (
+      await service.listCompletedTodos()
+    ).find((item) => item.id === manualParent.id);
+    const removedManual = await service.deleteTodo(manualParent.id);
+    const switchItem = await service.createTodo({ title: "开关待办" });
+    const switchUpdated = await service.updateTodo(switchItem.id, {
+      manual_complete: true,
+    });
+    const removedSwitch = await service.deleteTodo(switchItem.id);
+    const removedWithParent = await service.deleteTodo(cascadedParent.id);
+    const afterDelete = await service.listTodos();
+    const archivedAfterDelete = await service.listArchivedTodos();
+    const completedAfterDelete = await service.listCompletedTodos();
+    const clearCandidate = await service.createTodo({
+      title: "清空已完成候选",
+    });
+    await service.setTodoDone(clearCandidate.id, true);
+    const cleared = await service.clearDoneTodos();
+    const afterClear = await service.listTodos();
+    const completedAfterClear = await service.listCompletedTodos();
+    const archivedAfterClear = await service.listArchivedTodos();
+    // Archive management round-trips unarchive, re-archive and clear.
+    const unarchived = await service.setTodoArchived(
+      createdSecond.id,
+      false,
+    );
+    const archivedAfterUnarchive = await service.listArchivedTodos();
+    const completedAfterUnarchive = await service.listCompletedTodos();
+    const archivedAgain = await service.archiveCompletedTodos();
+    const clearedArchived = await service.clearArchivedTodos();
+    const archivedAfterClearArchived = await service.listArchivedTodos();
+    // Child order, reparent, import snapshot and archive snapshot all
+    // round-trip through the real IPC surface too.
+    const reorderParent = await service.createTodo({
+      title: "重排父项",
+      due_date: "2026-12-13",
+    });
+    const reorderA = await service.createTodo({
+      title: "重排 A",
+      parent_id: reorderParent.id,
+    });
+    const reorderB = await service.createTodo({
+      title: "重排 B",
+      parent_id: reorderParent.id,
+    });
+    const reorderC = await service.createTodo({
+      title: "重排 C",
+      parent_id: reorderParent.id,
+    });
+    const reorderExpected = [reorderC.id, reorderA.id, reorderB.id];
+    const reordered = await invoke<TodoItem[]>("reorder_todo_children", {
+      parentId: reorderParent.id,
+      orderedIds: reorderExpected,
+    });
+    const reorderedIds = (await service.listTodos())
+      .filter((item) => item.parent_id === reorderParent.id)
+      .map((item) => item.id);
+    const reorderOk =
+      reordered.length === 3 &&
+      reordered.every(
+        (item, index) =>
+          item.id === reorderExpected[index] && item.sort_order === index,
+      ) &&
+      reorderedIds.join(",") === reorderExpected.join(",");
+    const reorderGrandchild = await service.createTodo({
+      title: "重排孙项",
+      parent_id: reorderA.id,
+    });
+    const reparentTarget = await service.createTodo({
+      title: "重挂目标",
+    });
+    const reparented = await invoke<TodoItem>("update_todo", {
+      id: reorderA.id,
+      patch: { parent_id: reparentTarget.id },
+    });
+    const reparentedSubtrees = await service.getTodoSubtrees([
+      reorderGrandchild.id,
+    ]);
+    const reparentedParent = reparentedSubtrees.find(
+      (item) => item.id === reparentTarget.id,
+    );
+    const reparentedA = reparentedSubtrees.find(
+      (item) => item.id === reorderA.id,
+    );
+    const reparentedGrandchild = reparentedSubtrees.find(
+      (item) => item.id === reorderGrandchild.id,
+    );
+    const reparentDepth =
+      reparentedGrandchild?.parent_id === reorderA.id &&
+      reparentedA?.parent_id === reparentTarget.id &&
+      reparentedParent?.parent_id === null
+        ? 3
+        : 0;
+    const reparentOk =
+      reparented.parent_id === reparentTarget.id &&
+      reparentDepth === 3 &&
+      !reparentedSubtrees.some((item) => item.id === reorderParent.id);
+    const beforeImport = await service.listAllTodos();
+    const exportedTodos = await invoke<string>("export_todos");
+    const importPreview = await invoke<service.TodoImportPreview>(
+      "preview_todo_import",
+      { text: exportedTodos },
+    );
+    const importedTodoCount = await invoke<number>("import_todos", {
+      text: exportedTodos,
+    });
+    const restoredImportCount = await invoke<number>(
+      "restore_todos_snapshot",
+    );
+    const afterImportRestore = await service.listAllTodos();
+    const beforeImportIds = beforeImport
+      .map((item) => item.id)
+      .sort()
+      .join(",");
+    const afterImportRestoreIds = afterImportRestore
+      .map((item) => item.id)
+      .sort()
+      .join(",");
+    const importOk =
+      importPreview.version >= 1 &&
+      importPreview.total === beforeImport.length &&
+      importPreview.top_level + importPreview.children ===
+        importPreview.total &&
+      importedTodoCount === importPreview.total &&
+      restoredImportCount === beforeImport.length &&
+      afterImportRestore.length === beforeImport.length &&
+      afterImportRestoreIds === beforeImportIds;
+    const archiveCandidate = await service.createTodo({
+      title: "归档快照候选",
+    });
+    await service.setTodoDone(archiveCandidate.id, true);
+    await service.setTodoArchived(archiveCandidate.id, true);
+    const beforeArchiveClear = await service.listAllTodos();
+    const archiveSnapshotCount = beforeArchiveClear.length;
+    const archivedBeforeSnapshotClear = (await service.listArchivedTodos())
+      .length;
+    const clearedArchivedWithSnapshot = await invoke<number>(
+      "clear_archived_todos_with_snapshot",
+    );
+    const archivedAfterSnapshotClear = await service.listArchivedTodos();
+    const restoredArchiveCount = await invoke<number>(
+      "restore_todos_snapshot",
+    );
+    const afterArchiveRestore = await service.listAllTodos();
+    const archiveSnapshotOk =
+      archivedBeforeSnapshotClear > 0 &&
+      clearedArchivedWithSnapshot === archivedBeforeSnapshotClear &&
+      archivedAfterSnapshotClear.length === 0 &&
+      restoredArchiveCount === archiveSnapshotCount &&
+      afterArchiveRestore.length === archiveSnapshotCount &&
+      afterArchiveRestore.some(
+        (item) => item.id === archiveCandidate.id && item.archived,
+      );
+    const todos = {
+      ok:
+        createdFirst.title === "写周报" &&
+        !createdFirst.done &&
+        createdFirst.done_at === null &&
+        createdSecond.priority === 3 &&
+        createdSecond.tags[0] === "工作" &&
+        patched.notes === "备注内容" &&
+        patched.due_date === "2026-12-11" &&
+        withProgress.progress.length === 1 &&
+        withProgress.progress[0].text === "写完一半" &&
+        childDone.item.done &&
+        childDone.item.done_at !== null &&
+        grandchild.parent_id === childA.id &&
+        partial.cascaded.length === 0 &&
+        parentOnPartial?.done === false &&
+        finalStep.cascaded.some(
+          (item) => item.id === cascadedParent.id && item.done,
+        ) &&
+        finalStep.cascaded.some(
+          (item) => item.id === grandchild.id && item.done,
+        ) &&
+        parentAfterCascade?.done === true &&
+        parentAfterCascade?.archived === false &&
+        grandchildAfterCascade?.done === true &&
+        grandchildAfterCascade?.archived === false &&
+        summaryAfterCascade.active === 1 &&
+        summaryAfterCascade.completed === 5 &&
+        summaryAfterCascade.archived === 0 &&
+        summaryAfterCascade.done_today >= 1 &&
+        summaryAfterCascade.children[cascadedParent.id]?.total === 2 &&
+        summaryAfterCascade.children[cascadedParent.id]?.done === 2 &&
+        archivedByAction === 5 &&
+        archivedAfterAction.length === 5 &&
+        archivedAfterAction.every((item) => item.done && item.archived) &&
+        completedAfterAction.length === 0 &&
+        resolvedAfterCascade.length === 4 &&
+        resolvedAfterCascade.some(
+          (item) => item.id === grandchild.id && item.done && item.archived,
+        ) &&
+        resolvedAfterCascade.some(
+          (item) =>
+            item.id === cascadedParent.id && item.done && item.archived,
+        ) &&
+        manualParent.manual_complete === true &&
+        manualChildDone.cascaded.length === 0 &&
+        manualParentAfterChild?.done === false &&
+        manualParentDone.item.done &&
+        manualParentDone.item.archived === false &&
+        manualParentAfterClick?.done === true &&
+        manualParentAfterClick?.archived === false &&
+        removedManual === 2 &&
+        switchUpdated.manual_complete === true &&
+        removedSwitch === 1 &&
+        removedWithParent === 4 &&
+        afterDelete.every((item) => item.id !== grandchild.id) &&
+        afterDelete.every((item) => !item.done) &&
+        afterDelete.length === 1 &&
+        archivedAfterDelete.length === 1 &&
+        completedAfterDelete.length === 0 &&
+        cleared === 1 &&
+        afterClear.length === 1 &&
+        completedAfterClear.length === 0 &&
+        archivedAfterClear.length === 1 &&
+        unarchived.done &&
+        unarchived.archived === false &&
+        archivedAfterUnarchive.length === 0 &&
+        completedAfterUnarchive.length === 1 &&
+        archivedAgain === 1 &&
+        clearedArchived === 1 &&
+        archivedAfterClearArchived.length === 0 &&
+        reorderOk &&
+        reparentOk &&
+        importOk &&
+        archiveSnapshotOk,
+      created: [createdFirst, createdSecond],
+      patched,
+      progress: withProgress.progress.length,
+      parentOnPartial: parentOnPartial?.done ?? null,
+      cascadedOnFinal: finalStep.cascaded.length,
+      parentDoneAfterCascade: parentAfterCascade?.done ?? null,
+      grandchildDoneAfterCascade: grandchildAfterCascade?.done ?? null,
+      summaryAfterCascade,
+      archivedByAction,
+      archivedAfterAction: archivedAfterAction.length,
+      completedAfterAction: completedAfterAction.length,
+      resolvedAfterCascade: resolvedAfterCascade.length,
+      manualParentOnChildDone: manualParentAfterChild?.done ?? null,
+      manualParentAfterClick: manualParentAfterClick?.done ?? null,
+      removedManual,
+      switchUpdated: switchUpdated.manual_complete ?? null,
+      removedSwitch,
+      removedWithParent,
+      afterDelete: afterDelete.length,
+      archivedAfterDelete: archivedAfterDelete.length,
+      completedAfterDelete: completedAfterDelete.length,
+      cleared,
+      afterClear: afterClear.length,
+      completedAfterClear: completedAfterClear.length,
+      archivedAfterClear: archivedAfterClear.length,
+      archivedAfterUnarchive: archivedAfterUnarchive.length,
+      completedAfterUnarchive: completedAfterUnarchive.length,
+      archivedAgain,
+      clearedArchived,
+      archivedAfterClearArchived: archivedAfterClearArchived.length,
+      reorderedIds,
+      reorderOk,
+      reparentedParentId: reparented.parent_id,
+      reparentDepth,
+      reparentSubtrees: reparentedSubtrees.length,
+      reparentOk,
+      importPreview,
+      importedTodoCount,
+      restoredImportCount,
+      importOk,
+      archiveSnapshotCount,
+      clearedArchivedWithSnapshot,
+      restoredArchiveCount,
+      archiveSnapshotOk,
+    };
+    await invoke("smoke_complete", {
+      result: {
+        ok:
+          interactions.ok &&
+          todos.ok &&
+          network.today.date === today &&
+          network.selection.mode === "auto" &&
+          networkSelection.mode === "auto" &&
+          networkAfter.selection.mode === "auto" &&
+          Array.isArray(archive.network) &&
+          Array.isArray(networkAfter.interfaces) &&
+          status.paused &&
+          !resumed.paused &&
+          paused.paused &&
+          (archive.schema === "flowdesk-desktop/v1" ||
+            archive.schema === "keymouse-desktop/v1") &&
+          archive.metadata.length > 0 &&
+          archive.activity.length > 0 &&
+          report.current.totals.keys === 7 &&
+          report.current.totals.clicks === 3 &&
+          after.current.totals.total === 10,
+        interactions,
+        todos,
+        network,
+        networkSelection,
+        networkAfter,
+        desktop: service.desktop,
+        status,
+        resumed,
+        paused,
+        backupSchema: archive.schema,
+        backupDays: archive.metadata.length,
+        report,
+        after,
+      },
+    });
+  } catch (error) {
+    await invoke("smoke_complete", {
+      result: { ok: false, error: String(error) },
+    });
+  }
+}

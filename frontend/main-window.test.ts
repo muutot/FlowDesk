@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import styles from "./styles.css?raw";
-import app from "./App.tsx?raw";
+import { appSource as app } from "./appSource.mjs";
 
 const cornerToolsRules = [
   ...styles.matchAll(/\.main-corner-tools\s*\{([^}]+)\}/g),
