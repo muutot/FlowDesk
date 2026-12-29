@@ -152,7 +152,7 @@ describe("四项竞品能力接线", () => {
     "utf8",
   );
   const detail = todoDetailSource;
-  const todos = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
+  const todos = readModuleSources(new URL("./todos.ts", import.meta.url));
   const calendar = readFileSync(
     new URL("./TodoCalendar.tsx", import.meta.url),
     "utf8",
@@ -237,7 +237,7 @@ describe("日期时间六框与穿透修复", () => {
   );
   const detail = todoDetailSource;
   const page = todoPageSource;
-  const todosTs = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
+  const todosTs = readModuleSources(new URL("./todos.ts", import.meta.url));
 
   it("DateField 文本改动回写父 draft（修保存无提示）", () => {
     expect(df).toContain("onChange?.(normalized)");
@@ -399,7 +399,7 @@ describe("竞品深挖五项接线", () => {
   const page = todoPageSource;
   const detail = todoDetailSource;
   const types = readFileSync(new URL("./types.ts", import.meta.url), "utf8");
-  const todos = readFileSync(new URL("./todos.ts", import.meta.url), "utf8");
+  const todos = readModuleSources(new URL("./todos.ts", import.meta.url));
   const quadrants = readFileSync(
     new URL("./TodoQuadrants.tsx", import.meta.url),
     "utf8",

@@ -1,13 +1,10 @@
 import { describe, expect, it } from "vitest";
-import fs from "node:fs";
 import { readModuleSources } from "./sourceFiles.mjs";
 import { todoDetailSource } from "./todoDetailSource.mjs";
 
-const read = (name) =>
-  fs.readFileSync(new URL(`./${name}`, import.meta.url), "utf8");
 const detail = todoDetailSource;
 const service = readModuleSources(new URL("./service.ts", import.meta.url));
-const todos = read("todos.ts");
+const todos = readModuleSources(new URL("./todos.ts", import.meta.url));
 
 describe("手动完成接线", () => {
   it("详情页的开关读写 manual_complete 并带上无障碍说明", () => {

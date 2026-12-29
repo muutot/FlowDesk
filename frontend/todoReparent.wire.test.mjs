@@ -9,7 +9,7 @@ const read = (name) =>
 const page = todoPageSource;
 const detail = todoDetailSource;
 const picker = read("TodoParentPicker.tsx");
-const todos = read("todos.ts");
+const todos = readModuleSources(new URL("./todos.ts", import.meta.url));
 const types = read("types.ts");
 const service = readModuleSources(new URL("./service.ts", import.meta.url));
 const styles = read("styles.css");

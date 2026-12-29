@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { todoDetailSource } from "./todoDetailSource.mjs";
+import { readModuleSources } from "./sourceFiles.mjs";
 
 const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
 
@@ -8,7 +9,7 @@ const detailSource = todoDetailSource;
 const detailFile = read("./TodoDetail.tsx");
 const progressHook = read("./useTodoProgressEditor.ts");
 const subsHook = read("./useTodoDetailSubs.ts");
-const todos = read("./todos.ts");
+const todos = readModuleSources(new URL("./todos.ts", import.meta.url));
 
 function sliceBetween(text, startMarker, endMarker) {
   const start = text.indexOf(startMarker);
