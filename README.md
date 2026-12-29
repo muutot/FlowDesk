@@ -49,7 +49,9 @@ npm run test:desktop          # 真实 WebView2 -> IPC -> SQLite 冒烟测试
 npm run dist                  # 生产桌面程序与 Windows NSIS 安装包
 ```
 
-输出：target/release/flowdesk-desktop.exe 与 target/release/bundle/nsis/。发布 CI 会校验版本与 CHANGELOG、反汇编确认主程序不含 AVX-512 指令，并在确认主程序与至少一个 NSIS 安装包存在且非空后生成覆盖全部上传产物的 `sha256sums.txt`；缺少产物时直接失败。
+首次克隆可运行 `npm run hooks:install`（`npm install` 的 `prepare` 也会调用）启用 `.githooks` 下的提交信息与发布文件门禁，CI 环境自动跳过。发布由推送 `vX.Y.Z` tag 触发，本地准备脚本、正文格式与回滚步骤见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+输出：target/release/flowdesk-desktop.exe 与 target/release/bundle/nsis/。发布 CI 会先锁定并校验发布提交、版本锚点与 `RELEASE.md`，并行运行前端/Rust 校验并构建、反汇编确认主程序不含 AVX-512 指令、运行原生 IPC 冒烟测试，在确认主程序与至少一个 NSIS 安装包存在且非空后生成覆盖全部上传产物的 `sha256sums.txt`，先创建 draft Release 上传正文与全部产物，全部成功后才公开；缺少产物或校验失败时不会发布。
 
 WebView2 用户数据目录默认放在 exe 同级的 `webview-data/`，避免程序与默认 `%LOCALAPPDATA%` 位于不同磁盘时 WebView2 创建窗口失败（`0x800700AA` / `0x8000FFFF`）。如需改到与 exe 同盘的其它位置，启动前设置环境变量 `FLOWDESK_WEBVIEW_DATA_DIR=<目录>`（兼容旧变量 `INPUT_WEBVIEW_DATA_DIR` 与 `KEYMOUSE_WEBVIEW_DATA_DIR`，请将 `<目录>` 替换为目标路径），空值会被忽略，相对路径按 exe 所在目录解析；launcher 和托盘菜单启动的应用也会继承该变量。`--smoke-test`、`--interaction-test` 与 `--resource-test` 等验证模式始终使用临时目录中的独立 WebView profile，并忽略上述环境变量。
 
@@ -360,7 +362,7 @@ curl -X POST "http://localhost:5000/api/import?mode=merge" -d @backup.json -H "C
 - JSON 键鼠统计备份包含日键位、应用、峰值、分钟活动、前台时长及可选 `network` 每日流量字段，不包含待办清单、应用分类与偏好设置；恢复时暂停采集，覆盖导入按备份覆盖到的每个本地日期整日替换日统计、应用统计、前台时长、分钟活动与网络日流量（该日原有而备份未含的行也会移除），其他日期保持不变，重复恢复不累加。多个数据库的恢复不是跨库原子事务，失败可重试。
 - 兼容 API 程序仍支持 Ctrl+C 保存退出；不要与桌面端同时采集同一份数据。
 - Windows 发布使用 npm run dist，产出桌面 exe 和 NSIS 安装包。桌面端需要 WebView2 Runtime，安装包会处理缺失的 Runtime；前端随程序内嵌，无需部署网站。
-- CI 在 main 分支 version 文件变更或手动触发时执行前端测试、Rust 工作区测试、Tauri 打包及原生 IPC 冒烟测试，发布 exe、安装包及 SHA-256 校验值。
+- 发布使用本地两阶段脚本 `node scripts/release.mjs <version|patch|minor|major>`（只提交 12 个发布文件并打 tag，不 push、不本地打包，详见 [docs/RELEASE.md](docs/RELEASE.md)）：先 bump 版本并整理作为 Release 正文的 `RELEASE.md`，再次运行后提交 `chore(release): bump version to X.Y.Z` 并创建 annotated tag `vX.Y.Z`，随后手动先推分支再推 tag。CI 在收到 tag（或手动触发指定版本）后校验发布提交身份、版本锚点与 `RELEASE.md`，执行前端测试、Rust 工作区测试、Tauri 打包及原生 IPC 冒烟测试，把 exe、安装包与 SHA-256 校验值上传到 draft Release，全部成功后才公开为正式发布。
 
 ## 项目结构
 
@@ -396,5 +398,9 @@ curl -X POST "http://localhost:5000/api/import?mode=merge" -d @backup.json -H "C
 ├── index.html                # Vite 入口（不再是旧单页应用）
 ├── start.bat                 # 优先启动 release 桌面程序，否则启动 Tauri dev
 ├── build-dist.bat            # 构建桌面程序与安装包
+├── scripts/release.mjs       # 本地两阶段发布准备（不 push）；validate-release-version.mjs 校验 CI tag 身份
+├── RELEASE.md                # 当前版本 GitHub Release 正文；docs/RELEASE.md 记录完整发布流程
+├── .githooks/                # commit-msg 与 pre-commit 门禁（npm run hooks:install）
+├── rust-toolchain.toml · .nvmrc  # Rust 1.101.0 / Node 24.19.0 工具链 pin
 └── version                   # 3.8.0
 ```

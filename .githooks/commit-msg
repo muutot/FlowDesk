@@ -1,0 +1,3 @@
+#!/bin/sh
+# FlowDesk commit-msg gate. Rules: .agents/skills/flowdesk-release/SKILL.md.
+exec node "$(git rev-parse --show-toplevel)/scripts/hooks/commit-msg.mjs" "$1"

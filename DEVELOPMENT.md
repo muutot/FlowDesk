@@ -26,8 +26,9 @@
 ## 3. 命名与版本
 
 - 产品显示名统一为「FlowDesk 流迹」；新代码标识符使用 `flowdesk`/`FlowDesk`，不再引入 `keymouse`、`input_desktop` 等旧品牌。兼容旧值只在读取/迁移路径中保留。
-- 版本号目前为 `3.8.0`，发布时需同步 `version`、`package.json`、`package-lock.json`、`Cargo.toml`（workspace 与 `src-tauri/`）、`Cargo.lock`、`src-tauri/tauri.conf.json`、`README.md` 示例/结构说明、`DEVELOPMENT.md` 本节版本号、`CHANGELOG.md` 与 `static/icon/app.rc`（由 `scripts/build.rs` 生成的 `FILEVERSION`）；`scripts/check-release-version.mjs` 与 `scripts/docs-consistency.test.mjs` 会校验这些锚点。提交信息常用 `feat:`、`fix:`、`refactor:`、`style:`、`chore:`、`release:` 前缀，例如 `feat(todos): add Markdown export`。
-- `CHANGELOG.md` 顶部按版本记录用户可见变更并附 commit 短哈希；功能性提交要顺手更新对应版本的条目，发布提交再统一 bump 版本。CI 在推送 `version` 文件时读取该版本并抽取 changelog 作为 release notes。
+- 版本号目前为 `3.8.0`。发布统一使用两阶段脚本 `node scripts/release.mjs <version|patch|minor|major>`：它会同步 `version`、`package.json`、`package-lock.json`、`Cargo.toml`（workspace 与 `src-tauri/`）、`Cargo.lock`（仅根包 `flowdesk`/`flowdesk-desktop` 的版本行）、`src-tauri/tauri.conf.json`、`README.md` 示例/结构说明、`DEVELOPMENT.md` 本节版本号、`CHANGELOG.md`（把 `[Unreleased]` 改为目标版本）、`static/icon/app.rc`（`FILEVERSION` 与 `PRODUCTVERSION`）以及 `RELEASE.md`；12 个发布文件之外不得进入发布提交。`scripts/check-release-version.mjs` 与 `scripts/docs-consistency.test.mjs` 校验这些锚点、`RELEASE.md` 格式与提交链接，`scripts/validate-release-version.mjs` 在 CI 中复核 tag 身份；详细流程与回滚见 `docs/RELEASE.md`，速查见 `.agents/skills/flowdesk-release/SKILL.md`。
+- 提交信息使用 Conventional Commits 英文小写祈使句：`type(scope): summary`（如 `feat(todos): add Markdown export`），允许的 type 为 `feat`、`fix`、`docs`、`refactor`、`style`、`perf`、`test`、`chore`、`build`、`ci`、`revert`；发布提交固定为 `chore(release): bump version to X.Y.Z`。`npm run hooks:install`（`npm install` 的 `prepare` 也会调用）安装 `.githooks` 下的 commit-msg 与 pre-commit 检查，CI 对 PR 运行同一提交信息规则。
+- `CHANGELOG.md` 顶部按版本记录用户可见变更并附 commit 短哈希；开发期间写入 `## [Unreleased]`，功能性提交顺手更新对应条目，发布时由 `scripts/release.mjs` 统一改名。`RELEASE.md` 是 GitHub Release 正文的唯一来源，按 `.agents/skills/flowdesk-release/release_template.md` 手工整理，不能用原始 changelog 代替；`node scripts/changelog.mjs --from v<旧版本> --to HEAD` 可打印提交草稿（只读）。推送 `vX.Y.Z` tag 后 CI 以 `RELEASE.md` 为正文先建 draft，全部校验、测试与构建成功后由独立任务公开并上传产物。
 
 ## 4. 前端（React + TypeScript）
 
@@ -69,14 +70,17 @@ cargo test --workspace                # Rust 全 workspace 测试
 cargo build -p flowdesk-desktop --features custom-protocol
 npm run test:desktop                  # 真实 WebView2 IPC 冒烟（隔离数据库、自终止）
 npm run dist                          # 生产桌面程序与 NSIS 安装包
+node scripts/check-release-version.mjs  # 版本锚点、CHANGELOG 与 RELEASE.md 校验
+node scripts/changelog.mjs --from v<旧版本> --to HEAD  # 发布草稿摘要（只读）
 ```
 
 - 修改前端逻辑至少跑 `npm run check`；修改 Rust 核心或桌面层至少跑 `cargo test --workspace`，涉及窗口/托盘/IPC 时再跑 `npm run test:desktop`。
+- 发布脚本、校验脚本和工作流改动至少跑对应的 `scripts/*.test.mjs`（由 `npm run check` 一并执行）；环境 pin 改动同时跑 `scripts/toolchain-pin.test.mjs`。
 - 冒烟测试使用 `build/smoke-tmp` 与 `--smoke-test`，禁止复用用户数据库，也禁止触碰运行中的实例。生产验证使用复制到普通目录的可执行文件，保留原始工作区标签。
 - 审计/修复流程：先复现问题 → 明确影响与必要性 → 逐项修 → 补回归测试 → 运行对应检查 → 汇报验证结果与未修项原因。
 
 ## 8. 文档与交接
 
 - `README.md` 包含启动、托盘行为、构建检查、配置表、API/SSE、导出格式、数据持久化与项目结构；新增用户可见功能或配置项时同步更新。`scripts/docs-consistency.test.mjs` 校验 README/DEVELOPMENT 的日志枚举、日志路径语义、`update_mode` 说明、`rawinput` 描述、E2E 说明与 schema 版本同源码一致。
-- `AGENTS.md` 是硬性工作区约束；`TODO.md` 记录已完成事项清单；`CHANGELOG.md` 记录版本变更；这些文件需要保持与代码一致。
+- `AGENTS.md` 是硬性工作区约束；`TODO.md` 记录已完成事项清单；`CHANGELOG.md` 记录版本变更；`RELEASE.md` 是当前版本的 Release 正文；`docs/RELEASE.md` 记录完整发布流程、CI 流程与回滚步骤；`.agents/skills/flowdesk-release/` 提供发布技能与模板。这些文件需要保持与代码一致。
 - 对于同一文件并存的其他人/其他会话改动，先确认归属再修改；提交只包含本任务相关文件，不把 `preview-server.log`、`*.reversed`、数据库、构建产物等未跟踪/忽略文件混入提交。

@@ -21,6 +21,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history so the pull-request base commit and every head commit
+          # are available to the commit-message lint.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup Rust
@@ -36,6 +39,10 @@ jobs:
 
       - name: Install frontend
         run: npm ci
+
+      - name: Lint commit messages
+        if: github.event_name == 'pull_request'
+        run: node scripts/hooks/commit-msg.mjs --range "${{ github.event.pull_request.base.sha }}..HEAD"
 
       - name: Check frontend
         run: npm run check

@@ -247,13 +247,24 @@ describe("release artifact manifest and checksums", () => {
 
     const buildJob =
       workflow.split(/^  build:\s*$/m)[1]?.split(/^  release:\s*$/m)[0] ?? "";
-    const releaseJob = workflow.split(/^  release:\s*$/m)[1] ?? "";
+    const releaseJob =
+      workflow.split(/^  release:\s*$/m)[1]?.split(/^  publish:\s*$/m)[0] ?? "";
+    const publishJob =
+      workflow.split(/^  publish:\s*$/m)[1] ?? "";
     expect(workflow).toMatch(/^permissions:\s*\n\s+contents:\s*read\s*$/m);
-    expect(buildJob).toMatch(/permissions:\s*\n\s+contents:\s*read/);
+    // Only the draft-creation and publish jobs may write; verify/build jobs
+    // inherit the read-only top-level default.
+    expect(workflow.match(/^\s+contents:\s*write\s*$/gm)).toHaveLength(2);
     expect(buildJob).toContain("persist-credentials: false");
+    expect(buildJob).not.toMatch(/contents:\s*write/);
     expect(releaseJob).toMatch(/permissions:\s*\n\s+contents:\s*write/);
-    expect(workflow.match(/contents:\s*write/g)).toHaveLength(1);
-    expect(workflow).toContain("needs: build");
+    expect(publishJob).toMatch(/permissions:\s*\n\s+contents:\s*write/);
+    expect(releaseJob).toContain("needs: [resolve, verify-frontend, verify-rust, build]");
+    expect(releaseJob).toContain("draft: true");
+    expect(releaseJob).toContain("body_path: release_notes.md");
+    expect(publishJob).toContain("needs: [resolve, release]");
+    expect(publishJob).toContain("--draft=false");
+    expect(publishJob).toContain("--latest");
     expect(workflow).toContain("actions/upload-artifact@");
     expect(workflow).toContain("actions/download-artifact@");
 
@@ -308,6 +319,8 @@ describe("release artifact manifest and checksums", () => {
     expect(ci).toContain("npm ci");
     expect(ci).toContain("npm run check");
     expect(ci).toContain("cargo test --workspace --locked");
+    expect(ci).toContain("fetch-depth: 0");
+    expect(ci).toContain("scripts/hooks/commit-msg.mjs --range");
 
     const dependabot = readFileSync(
       path.join(repoRoot, ".github", "dependabot.yml"),

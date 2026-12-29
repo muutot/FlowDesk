@@ -2,43 +2,116 @@ name: Build and Release
 
 on:
   push:
-    branches: [ main ]
-    paths: [ 'version' ]
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version or tag to publish (e.g. 3.9.0 or v3.9.0)"
+        required: true
+        type: string
 
+# Read-only by default; only the draft-creation and publish jobs get
+# contents: write, so a compromised verify/build job cannot touch releases.
 permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: windows-latest
+  resolve:
+    name: Resolve release commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
-      version: ${{ steps.version.outputs.version }}
+      release_tag: ${{ steps.identity.outputs.release_tag }}
+      release_sha: ${{ steps.identity.outputs.release_sha }}
+      version: ${{ steps.identity.outputs.version }}
+      prerelease: ${{ steps.identity.outputs.prerelease }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Full history: the identity guard checks the release commit against
+          # its parent and verifies RELEASE.md commit links are ancestors.
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Read version
-        id: version
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.19.0"
+
+      - name: Validate and resolve release tag
+        id: identity
+        run: node scripts/validate-release-version.mjs --resolve
+        env:
+          GITHUB_EVENT_INPUTS_VERSION: ${{ inputs.version }}
+
+  verify-frontend:
+    name: Verify frontend
+    needs: resolve
+    runs-on: windows-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24.19.0"
+          cache: npm
+
+      - name: Install frontend
+        run: npm ci
+
+      - name: Check frontend and release scripts
+        run: npm run check
+
+  verify-rust:
+    name: Verify Rust
+    needs: resolve
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: "1.101.0"
+
+      - name: Run Rust tests
+        run: cargo test --workspace --locked
+
+      - name: Verify Cargo.lock is up to date
         shell: pwsh
         run: |
-          $v = (Get-Content version -Raw).Trim()
-          echo "version=$v" >> $env:GITHUB_OUTPUT
+          cargo metadata --locked --format-version 1 > $null
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock is out of date with Cargo.toml' }
 
-      - name: Guard version and changelog consistency
-        run: node scripts/check-release-version.mjs
+  build:
+    name: Build Windows artifacts
+    needs: resolve
+    runs-on: windows-latest
+    timeout-minutes: 120
 
-      - name: Generate release notes
-        shell: pwsh
-        run: |
-          $notes = node scripts/check-release-version.mjs --notes
-          if ($LASTEXITCODE -ne 0) { throw "Release notes guard failed" }
-          $notes | Out-File -FilePath release_notes.md -Encoding UTF8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.resolve.outputs.release_sha }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
@@ -54,17 +127,11 @@ jobs:
       - name: Install frontend
         run: npm ci
 
-      - name: Check frontend
-        run: npm run check
+      - name: Guard version, changelog and RELEASE.md
+        run: node scripts/check-release-version.mjs
 
-      - name: Run Rust tests
-        run: cargo test --workspace --locked
-
-      - name: Verify Cargo.lock is up to date
-        shell: pwsh
-        run: |
-          cargo metadata --locked --format-version 1 > $null
-          if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock is out of date with Cargo.toml' }
+      - name: Prepare release notes
+        run: node scripts/check-release-version.mjs --notes-file release_notes.md
 
       - name: Build Tauri desktop and installer
         run: npm run dist
@@ -116,8 +183,11 @@ jobs:
           if-no-files-found: error
 
   release:
-    runs-on: windows-latest
-    needs: build
+    name: Create draft release
+    needs: [resolve, verify-frontend, verify-rust, build]
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
 
@@ -128,14 +198,77 @@ jobs:
           name: flowdesk-release
           path: .
 
-      - name: Create Release
+      - name: Verify release artifact set
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -s target/release/flowdesk-desktop.exe
+          test -s sha256sums.txt
+          test -s release_notes.md
+          shopt -s nullglob
+          installers=(target/release/bundle/nsis/*.exe)
+          if [ "${#installers[@]}" -ne 1 ]; then
+            echo "::error::expected exactly one NSIS installer, found ${#installers[@]}"
+            exit 1
+          fi
+          expected="FlowDesk_${RELEASE_VERSION}_x64-setup.exe"
+          actual="$(basename "${installers[0]}")"
+          if [ "$actual" != "$expected" ]; then
+            echo "::error::installer is $actual, RELEASE.md expects $expected"
+            exit 1
+          fi
+
+      - name: Create draft release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
-          tag_name: v${{ needs.build.outputs.version }}
-          name: Release v${{ needs.build.outputs.version }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+          tag_name: ${{ needs.resolve.outputs.release_tag }}
+          name: Release v${{ needs.resolve.outputs.version }}
           body_path: release_notes.md
+          draft: true
+          prerelease: ${{ needs.resolve.outputs.prerelease == 'true' }}
           fail_on_unmatched_files: true
           files: |
             target/release/flowdesk-desktop.exe
-            target/release/bundle/nsis/*.exe
+            target/release/bundle/nsis/FlowDesk_${{ needs.resolve.outputs.version }}_x64-setup.exe
             sha256sums.txt
+
+  publish:
+    name: Publish release
+    needs: [resolve, release]
+    if: success()
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      # The only step that makes a release visible, and it runs only after
+      # every verify job and the build succeeded. A failed run therefore
+      # leaves a draft (if any) for inspection instead of a partial release.
+      - name: Publish the draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.resolve.outputs.release_tag }}
+          RELEASE_VERSION: ${{ needs.resolve.outputs.version }}
+          PRERELEASE: ${{ needs.resolve.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          assets="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+          for expected in flowdesk-desktop.exe "FlowDesk_${RELEASE_VERSION}_x64-setup.exe" sha256sums.txt; do
+            if ! grep -Fxq "$expected" <<<"$assets"; then
+              echo "::error::draft release is missing asset: $expected"
+              exit 1
+            fi
+          done
+          # GitHub rejects `--latest` for a draft or prerelease
+          # ("Drafts and prereleases cannot be set as latest"), which would
+          # reject the whole edit and leave the release a draft forever.
+          if [[ "$PRERELEASE" == "true" ]]; then
+            gh release edit "$RELEASE_TAG" --draft=false --repo "$GITHUB_REPOSITORY"
+          else
+            gh release edit "$RELEASE_TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
+          fi

@@ -1,0 +1,3 @@
+#!/bin/sh
+# FlowDesk pre-commit gate. Rules: .agents/skills/flowdesk-release/SKILL.md.
+exec node "$(git rev-parse --show-toplevel)/scripts/hooks/pre-commit.mjs"
