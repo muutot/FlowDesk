@@ -267,14 +267,19 @@ describe("我的今天接线", () => {
       "selectedIds={myDayView.state.selectedIds}",
     );
     expect(calendarBlock).toContain("focusIds={myDayView.state.focusIds}");
+    expect(calendarBlock).toContain("history={myDayView.state.history}");
     expect(calendarBlock).toMatch(
       /onRemoveFromMyDay=\{\(id\)\s*=>[\s\S]*removeMyDaySelection\(prev,\s*id\)/,
     );
     expect(calendarBlock).toMatch(/onMove=\{\(item,\s*day\)\s*=>\s*run\(/);
     expect(calendar).toContain("myDaySelectedItems(items, selectedIds)");
     expect(calendar).toMatch(
-      /mergeMyDayIntoDay\(\s*day,\s*today,\s*buckets\.get\(day\) \?\? \[\],\s*myDayItems,?\s*\)/,
+      /mergeMyDayIntoDay\(\s*day,\s*today,\s*dayItems,\s*myDayItems,?\s*\)/,
     );
+    expect(calendar).toContain("mergePlannedIntoDay(");
+    expect(calendar).toContain("planned-history");
+    expect(calendar).toContain("当日计划");
+    expect(calendar).toContain("todo-legend-history");
     expect(calendar).toContain("resolveCalendarDrop(");
     expect(calendar).toContain("performCalendarDrop(");
     expect(calendar).toContain(

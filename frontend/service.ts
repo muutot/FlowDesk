@@ -1151,7 +1151,8 @@ function demoFixtures(): TodoItem[] {
 }
 
 /** Demo "My today": three chosen tasks (with focus and estimates) plus one
- *  yesterday leftover, so both workbench panels have content in memory. */
+ *  yesterday leftover and its plan history, so both workbench panels and the
+ *  calendar's past-day history have content in memory. */
 export function demoMyDayState(now: Date = new Date()): MyDayState {
   const yesterday = new Date(
     now.getFullYear(),
@@ -1159,13 +1160,15 @@ export function demoMyDayState(now: Date = new Date()): MyDayState {
     now.getDate() - 1,
     12,
   );
+  const yesterdayKey = dateKey(yesterday);
   return {
-    version: 1,
+    version: 2,
     day: dateKey(now),
     selectedIds: ["demo-weekly-materials", "demo-paper", "demo-review"],
     focusIds: ["demo-weekly-materials", "demo-paper"],
     leftoverIds: ["demo-profile"],
-    leftoverFrom: dateKey(yesterday),
+    leftoverFrom: yesterdayKey,
+    history: { [yesterdayKey]: ["demo-profile"] },
   };
 }
 

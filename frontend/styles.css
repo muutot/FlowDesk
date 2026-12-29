@@ -6047,6 +6047,19 @@ main:has(> .calendar-fill) {
 .todo-cal-day-card.my-day:hover {
   background-image: linear-gradient(90deg, rgba(167,139,250,.28) 0, rgba(167,139,250,.10) 18px, rgba(167,139,250,.07) 58%, rgba(167,139,250,0));
 }
+/* Past-day plan history: the same lavender spine as My Today, dashed and with
+   a lighter wash, so a rolled-over day reads as the record of what was planned
+   for it instead of today's live selection. */
+.todo-cal-chip.planned-history,
+.todo-cal-day-card.planned-history {
+  border-left-color: var(--accent-lavender-text);
+  border-left-style: dashed;
+  background-image: linear-gradient(90deg, rgba(167,139,250,.14) 0, rgba(167,139,250,.05) 18px, rgba(167,139,250,.03) 58%, rgba(167,139,250,0));
+}
+.todo-cal-chip.planned-history:hover,
+.todo-cal-day-card.planned-history:hover {
+  background-image: linear-gradient(90deg, rgba(167,139,250,.20) 0, rgba(167,139,250,.07) 18px, rgba(167,139,250,.04) 58%, rgba(167,139,250,0));
+}
 /* Cancel the My Today selection without changing the due date. Chips only have
    room for the icon, sized as a 24px target beside the title; the day view
    keeps a labelled button beside the card. */
@@ -6106,17 +6119,27 @@ main:has(> .calendar-fill) {
   background: rgba(196,181,253,.12); color: var(--accent-lavender-text);
   font-size: var(--font-caption); font-weight: 500; white-space: nowrap;
 }
+.todo-cal-history {
+  display: inline-flex; align-items: center;
+  padding: 1px 6px; border: 1px dashed rgba(196,181,253,.45); border-radius: 999px;
+  background: rgba(196,181,253,.08); color: var(--accent-lavender-text);
+  font-size: var(--font-caption); font-weight: 500; white-space: nowrap;
+}
 .todo-legend-spine {
   display: inline-block; flex: 0 0 auto;
   width: 4px; height: 12px;
   border-radius: 2px;
   background: var(--accent-lavender-text);
 }
+.todo-legend-spine.history {
+  width: 0; border-left: 3px dashed var(--accent-lavender-text); background: none;
+}
 .todo-legend-normal { --meeting-color: var(--accent-blue); --meeting-text: var(--accent-blue-text); }
 .todo-legend-today { --meeting-color: var(--accent-peach); --meeting-text: var(--accent-peach-text); }
 .todo-legend-overdue { --meeting-color: var(--accent-rose); --meeting-text: var(--accent-rose-text); }
 .todo-legend-done { --meeting-color: var(--muted); --meeting-text: var(--muted); }
 .todo-legend-myday { --meeting-color: var(--accent-lavender); --meeting-text: var(--accent-lavender-text); }
+.todo-legend-history { --meeting-color: var(--accent-lavender); --meeting-text: var(--accent-lavender-text); }
 .todo-legend-focus { --meeting-color: var(--gold); --meeting-text: var(--gold-text); }
 
 /* Panel title hint: an always-on note collapses into a small info button next

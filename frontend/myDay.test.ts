@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { TodoItem } from "./types";
 import todoPageSource from "./TodoPage.tsx?raw";
-import { canJoinMyDay } from "./todos";
+import { canJoinMyDay, shiftDay } from "./todos";
 import {
   MY_DAY_FOCUS_MAX,
+  MY_DAY_HISTORY_DAYS_MAX,
   MY_DAY_IDS_MAX,
   TODO_MY_DAY_KEY,
   dismissMyDayLeftover,
@@ -11,6 +12,7 @@ import {
   formatMyDayState,
   matchesTodaySmartView,
   mergeMyDayIntoDay,
+  mergePlannedIntoDay,
   myDayEstimatedMinutes,
   myDaySelectedItems,
   parseMyDayState,
@@ -62,6 +64,7 @@ describe("我的今天本地选择状态", () => {
       focusIds: ["a"],
       leftoverIds: ["c"],
       leftoverFrom: "2026-12-30",
+      history: { "2026-12-29": ["b"], "2026-12-30": ["a", "c"] },
     });
     expect(parseMyDayState(formatMyDayState(saved))).toEqual(saved);
     for (const raw of [
@@ -69,7 +72,9 @@ describe("我的今天本地选择状态", () => {
       "",
       "not json",
       "[]",
+      '{"version":3,"day":"2026-12-31","selectedIds":[],"focusIds":[],"leftoverIds":[],"leftoverFrom":null,"history":{}}',
       '{"version":2,"day":"2026-12-31","selectedIds":[],"focusIds":[],"leftoverIds":[],"leftoverFrom":null}',
+      '{"version":2,"day":"2026-12-31","selectedIds":[],"focusIds":[],"leftoverIds":[],"leftoverFrom":null,"history":[]}',
       '{"version":1,"day":"bad","selectedIds":[],"focusIds":[],"leftoverIds":[],"leftoverFrom":null}',
       '{"version":1,"day":"2026-12-31","selectedIds":[],"focusIds":[],"leftoverIds":[],"leftoverFrom":"bad"}',
       '{"version":1,"day":"2026-12-31","selectedIds":"a","focusIds":[],"leftoverIds":[],"leftoverFrom":null}',
@@ -77,22 +82,84 @@ describe("我的今天本地选择状态", () => {
       expect(parseMyDayState(raw)).toBeNull();
   });
 
+  it("v1 状态迁移时把昨日待整理记为该日期的计划历史", () => {
+    const parsed = parseMyDayState(
+      JSON.stringify({
+        version: 1,
+        day: "2026-12-31",
+        selectedIds: [],
+        focusIds: [],
+        leftoverIds: ["a", "a", "b"],
+        leftoverFrom: "2026-12-30",
+      }),
+    );
+    expect(parsed?.version).toBe(2);
+    expect(parsed?.history).toEqual({ "2026-12-30": ["a", "b"] });
+    const none = parseMyDayState(
+      JSON.stringify({
+        version: 1,
+        day: "2026-12-31",
+        selectedIds: ["a"],
+        focusIds: ["a"],
+        leftoverIds: [],
+        leftoverFrom: null,
+      }),
+    );
+    expect(none?.history).toEqual({});
+    expect(none?.selectedIds).toEqual(["a"]);
+  });
+
   it("解析时清理空白、重复与超限 ID，焦点只保留已选任务", () => {
     const ids = Array.from({ length: MY_DAY_IDS_MAX - 1 }, (_, i) => `t${i}`);
     const parsed = parseMyDayState(
       JSON.stringify({
-        version: 1,
+        version: 2,
         day: "2026-12-31",
         selectedIds: [...ids, " a ", "a", ""],
         focusIds: [" a ", "missing", "t0", "t1", "t2", "t3"],
         leftoverIds: ["x", "x", " "],
         leftoverFrom: null,
+        history: {
+          "2026-12-30": [" y ", "y", " "],
+          "2026-12-29": [],
+          bad: ["z"],
+        },
       }),
     );
     expect(parsed?.selectedIds).toHaveLength(MY_DAY_IDS_MAX);
     expect(parsed?.selectedIds).toContain("a");
     expect(parsed?.focusIds).toEqual(["a", "t0", "t1"]);
     expect(parsed?.leftoverIds).toEqual(["x"]);
+    expect(parsed?.history).toEqual({ "2026-12-30": ["y"] });
+  });
+
+  it("计划历史只保留最近的有计划日期，按日期排序并跳过空列表", () => {
+    const history: Record<string, string[]> = {
+      "2026-12-30": ["newest"],
+      // Newer empty placeholders must not consume cap slots from real plans.
+      "2026-12-31": [],
+      "2027-01-01": [],
+    };
+    for (let i = 0; i < MY_DAY_HISTORY_DAYS_MAX + 2; i += 1)
+      history[shiftDay("2026-01-01", i)] = [`d${i}`];
+    const parsed = parseMyDayState(
+      JSON.stringify({
+        version: 2,
+        day: "2026-12-31",
+        selectedIds: [],
+        focusIds: [],
+        leftoverIds: [],
+        leftoverFrom: null,
+        history,
+      }),
+    );
+    const days = Object.keys(parsed?.history ?? {});
+    expect(days).toHaveLength(MY_DAY_HISTORY_DAYS_MAX);
+    expect(days[0]).toBe(shiftDay("2026-01-01", 3));
+    expect(days[days.length - 1]).toBe("2026-12-30");
+    expect(parsed?.history["2026-12-30"]).toEqual(["newest"]);
+    expect(parsed?.history["2026-12-31"]).toBeUndefined();
+    expect(parsed?.history["2027-01-01"]).toBeUndefined();
   });
 
   it("同日剔除已删除/已完成，保留子项与孤儿，保持保存顺序", () => {
@@ -158,11 +225,46 @@ describe("我的今天本地选择状态", () => {
     expect(result.state.focusIds).toEqual([]);
     expect(result.state.leftoverIds).toEqual(["a", "b", "c"]);
     expect(result.state.leftoverFrom).toBe("2026-12-30");
+    expect(result.state.history).toEqual({ "2026-12-30": ["a", "b"] });
     expect(result.rolled).toBe(true);
     expect(
       reconcileMyDay(result.state, [item("a"), item("b"), item("c")], now)
         .changed,
     ).toBe(false);
+  });
+
+  it("多次跨天按日期分别保留当日计划历史，不影响各自待整理", () => {
+    const items = [item("a"), item("b"), item("c")];
+    const day2 = new Date(2026, 11, 30, 9, 0);
+    const day3 = new Date(2026, 11, 31, 9, 0);
+    const rolled1 = reconcileMyDay(
+      state({ day: "2026-12-29", selectedIds: ["a"], focusIds: ["a"] }),
+      items,
+      day2,
+    );
+    expect(rolled1.state.day).toBe("2026-12-30");
+    expect(rolled1.state.history).toEqual({ "2026-12-29": ["a"] });
+    expect(rolled1.state.leftoverIds).toEqual(["a"]);
+    expect(rolled1.state.leftoverFrom).toBe("2026-12-29");
+
+    const rolled2 = reconcileMyDay(
+      { ...rolled1.state, selectedIds: ["b"], focusIds: ["b"] },
+      items,
+      day3,
+    );
+    expect(rolled2.state.day).toBe("2026-12-31");
+    expect(rolled2.state.history).toEqual({
+      "2026-12-29": ["a"],
+      "2026-12-30": ["b"],
+    });
+    expect(rolled2.state.leftoverIds).toEqual(["b", "a"]);
+    expect(rolled2.state.leftoverFrom).toBe("2026-12-30");
+
+    // 之后的加入/忽略待整理不会删掉日期历史。
+    const promoted = promoteMyDayLeftover(rolled2.state, "a");
+    expect(promoted.history).toEqual(rolled2.state.history);
+    const dismissed = dismissMyDayLeftover(rolled2.state, "a");
+    expect(dismissed.history).toEqual(rolled2.state.history);
   });
 
   it("时钟回拨保留选择与待整理并标记 clockBack", () => {
@@ -362,6 +464,18 @@ describe("我的今天本地选择状态", () => {
     ).toEqual([dueToday]);
   });
 
+  it("当日计划历史同样按顺序放在该日最前并去重，空历史不改动当天条目", () => {
+    const planned = item("planned", { parent_id: "root" });
+    const due = item("due", { due_date: "2026-12-30" });
+    const other = item("other", { due_date: "2026-12-30" });
+    expect(mergePlannedIntoDay([due, other], [planned, due])).toEqual([
+      planned,
+      due,
+      other,
+    ]);
+    expect(mergePlannedIntoDay([due], [])).toEqual([due]);
+  });
+
   it("只有从今天的格子拖到其他日期才移出「我的今天」", () => {
     expect(
       shouldUnplanOnDrop("2026-12-31", "2027-01-01", "2026-12-31", true),
@@ -545,6 +659,7 @@ describe("我的今天首屏加载生命周期", () => {
     expect(loaded.state.selectedIds).toEqual([]);
     expect(loaded.state.leftoverIds).toEqual(["a"]);
     expect(loaded.state.leftoverFrom).toBe("2026-12-30");
+    expect(loaded.state.history).toEqual({ "2026-12-30": ["a"] });
   });
 
   it("同一 items/myDay 引用在跨午夜重算时滚动 My Today", () => {
@@ -564,6 +679,7 @@ describe("我的今天首屏加载生命周期", () => {
     expect(after.state.selectedIds).toEqual([]);
     expect(after.state.leftoverIds).toEqual(["a"]);
     expect(after.state.leftoverFrom).toBe("2026-12-31");
+    expect(after.state.history).toEqual({ "2026-12-31": ["a"] });
     expect(after.clockBack).toBe(false);
   });
 

@@ -2184,6 +2184,7 @@ export default function TodoPage({
           items={items}
           selectedIds={myDayView.state.selectedIds}
           focusIds={myDayView.state.focusIds}
+          history={myDayView.state.history}
           onOpen={(item) => openDetail(item.id)}
           onMove={(item, day) =>
             run(() => service.updateTodo(item.id, { due_date: day }))

@@ -4,14 +4,19 @@ import { canJoinMyDay, reorderByTargetIndex, todayKeyOf } from "./todos";
 export const TODO_MY_DAY_KEY = "flowdesk-todo-my-day";
 export const MY_DAY_IDS_MAX = 500;
 export const MY_DAY_FOCUS_MAX = 3;
+export const MY_DAY_HISTORY_DAYS_MAX = 60;
 
 export type MyDayState = {
-  version: 1;
+  version: 2;
   day: string;
   selectedIds: string[];
   focusIds: string[];
   leftoverIds: string[];
   leftoverFrom: string | null;
+  /** Past-day plans keyed by YYYY-MM-DD (manual order, capped by
+   *  MY_DAY_HISTORY_DAYS_MAX). Rollover snapshots selectedIds here so the
+   *  calendar can keep showing what was planned for that day as history. */
+  history: Record<string, string[]>;
 };
 
 export type MyDayReconcile = {
@@ -22,12 +27,13 @@ export type MyDayReconcile = {
 };
 
 const emptyState = (day: string): MyDayState => ({
-  version: 1,
+  version: 2,
   day,
   selectedIds: [],
   focusIds: [],
   leftoverIds: [],
   leftoverFrom: null,
+  history: {},
 });
 
 export const emptyMyDayState = (now: Date = new Date()): MyDayState =>
@@ -35,6 +41,9 @@ export const emptyMyDayState = (now: Date = new Date()): MyDayState =>
 
 const isDay = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
 const readIds = (value: unknown): string[] =>
   Array.isArray(value)
@@ -48,14 +57,40 @@ const readIds = (value: unknown): string[] =>
       ].slice(0, MY_DAY_IDS_MAX)
     : [];
 
+/** Keep only valid, non-empty day plans and the newest N of them, sorted
+ *  chronologically, so localStorage stays bounded without losing order and
+ *  empty placeholders never push real plans out of the cap. */
+function pruneHistory(
+  history: Record<string, string[]>,
+): Record<string, string[]> {
+  const days = Object.keys(history)
+    .filter((day) => isDay(day) && history[day].length > 0)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .slice(-MY_DAY_HISTORY_DAYS_MAX);
+  const next: Record<string, string[]> = {};
+  for (const day of days) next[day] = history[day];
+  return next;
+}
+
+function recordDayPlan(
+  history: Record<string, string[]>,
+  day: string,
+  ids: string[],
+): Record<string, string[]> {
+  const next = { ...history };
+  if (ids.length > 0) next[day] = [...ids];
+  else delete next[day];
+  return pruneHistory(next);
+}
+
 export function parseMyDayState(raw: string | null): MyDayState | null {
   if (!raw) return null;
   try {
     const value: unknown = JSON.parse(raw);
-    if (!value || typeof value !== "object" || Array.isArray(value))
-      return null;
-    const state = value as Record<string, unknown>;
-    if (state.version !== 1 || !isDay(state.day)) return null;
+    if (!isPlainObject(value)) return null;
+    const state = value;
+    if (state.version !== 1 && state.version !== 2) return null;
+    if (!isDay(state.day)) return null;
     if (
       !Array.isArray(state.selectedIds) ||
       !Array.isArray(state.focusIds) ||
@@ -65,15 +100,36 @@ export function parseMyDayState(raw: string | null): MyDayState | null {
     if (state.leftoverFrom !== null && !isDay(state.leftoverFrom)) return null;
     const selectedIds = readIds(state.selectedIds);
     const allowed = new Set(selectedIds);
+    const leftoverIds = readIds(state.leftoverIds);
+    const leftoverFrom = state.leftoverFrom as string | null;
+    let history: Record<string, string[]>;
+    if (state.version === 1) {
+      // v1 had no per-day history: leftoverIds accumulate until dismissed and
+      // leftoverFrom only names the latest rollover day. Show them on that day
+      // as a best-effort plan after upgrading instead of dropping them.
+      history =
+        leftoverFrom && leftoverIds.length > 0
+          ? { [leftoverFrom]: [...leftoverIds] }
+          : {};
+    } else {
+      if (!isPlainObject(state.history)) return null;
+      const parsed: Record<string, string[]> = {};
+      for (const [day, ids] of Object.entries(state.history)) {
+        if (!isDay(day) || !Array.isArray(ids)) continue;
+        parsed[day] = readIds(ids);
+      }
+      history = pruneHistory(parsed);
+    }
     return {
-      version: 1,
+      version: 2,
       day: state.day,
       selectedIds,
       focusIds: readIds(state.focusIds)
         .filter((id) => allowed.has(id))
         .slice(0, MY_DAY_FOCUS_MAX),
-      leftoverIds: readIds(state.leftoverIds),
-      leftoverFrom: state.leftoverFrom as string | null,
+      leftoverIds,
+      leftoverFrom,
+      history,
     };
   } catch {
     return null;
@@ -82,24 +138,40 @@ export function parseMyDayState(raw: string | null): MyDayState | null {
 
 export function formatMyDayState(state: MyDayState): string {
   return JSON.stringify({
-    version: 1,
+    version: 2,
     day: state.day,
     selectedIds: state.selectedIds,
     focusIds: state.focusIds,
     leftoverIds: state.leftoverIds,
     leftoverFrom: state.leftoverFrom,
+    history: pruneHistory(state.history),
   });
 }
 
 const sameIds = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id, i) => id === b[i]);
 
+const sameHistory = (
+  a: Record<string, string[]>,
+  b: Record<string, string[]>,
+) => {
+  const days = Object.keys(a);
+  return (
+    days.length === Object.keys(b).length &&
+    days.every(
+      (day) =>
+        Object.prototype.hasOwnProperty.call(b, day) && sameIds(a[day], b[day]),
+    )
+  );
+};
+
 const sameState = (a: MyDayState, b: MyDayState) =>
   a.day === b.day &&
   a.leftoverFrom === b.leftoverFrom &&
   sameIds(a.selectedIds, b.selectedIds) &&
   sameIds(a.focusIds, b.focusIds) &&
-  sameIds(a.leftoverIds, b.leftoverIds);
+  sameIds(a.leftoverIds, b.leftoverIds) &&
+  sameHistory(a.history, b.history);
 
 export function reconcileMyDay(
   state: MyDayState,
@@ -129,12 +201,17 @@ export function reconcileMyDay(
       : savedLeftovers.filter((id) => !keepSelected.includes(id))),
   ].filter((id) => !keepSelected.includes(id));
   const next: MyDayState = {
-    version: 1,
+    version: 2,
     day: rolled ? today : state.day,
     selectedIds: keepSelected,
     focusIds: keepFocus,
     leftoverIds: [...new Set(leftover)].slice(0, MY_DAY_IDS_MAX),
     leftoverFrom: rolled ? state.day : state.leftoverFrom,
+    // Snapshot the closed day's live selection before it moves to leftovers so
+    // the calendar can still show what was planned for that day.
+    history: rolled
+      ? recordDayPlan(state.history, state.day, savedSelected)
+      : state.history,
   };
   return {
     state: next,
@@ -194,6 +271,20 @@ export function matchesTodaySmartView(
 }
 
 /**
+ * Place explicitly planned items ahead of a day's regular due/created bucket
+ * in manual order, skipping duplicates. Shared by today's live My Today
+ * overlay and the plan history kept on past calendar days after rollover.
+ */
+export function mergePlannedIntoDay(
+  dayItems: TodoItem[],
+  plannedItems: TodoItem[],
+): TodoItem[] {
+  if (plannedItems.length === 0) return dayItems;
+  const planned = new Set(plannedItems.map((item) => item.id));
+  return [...plannedItems, ...dayItems.filter((item) => !planned.has(item.id))];
+}
+
+/**
  * Place My Today selections on today's calendar cell ahead of the day's
  * regular bucket, in manual order. Sub-items are included because joining
  * My Today is an explicit choice; items already bucketed there are not
@@ -206,8 +297,7 @@ export function mergeMyDayIntoDay(
   myDayItems: TodoItem[],
 ): TodoItem[] {
   if (day !== today || myDayItems.length === 0) return dayItems;
-  const planned = new Set(myDayItems.map((item) => item.id));
-  return [...myDayItems, ...dayItems.filter((item) => !planned.has(item.id))];
+  return mergePlannedIntoDay(dayItems, myDayItems);
 }
 
 /**

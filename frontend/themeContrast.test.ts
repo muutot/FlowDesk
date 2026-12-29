@@ -272,6 +272,7 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
       [".todo-stat-grid svg", "var(--accent-blue-text)"],
       [".todo-cal-focus", "var(--gold-text)"],
       [".todo-cal-myday", "var(--accent-lavender-text)"],
+      [".todo-cal-history", "var(--accent-lavender-text)"],
       [".todo-cal-unplan-day", "var(--accent-lavender-text)"],
     ];
     for (const [selector, expected] of expectations) {
@@ -311,6 +312,7 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
       ".todo-legend-today",
       ".todo-legend-overdue",
       ".todo-legend-myday",
+      ".todo-legend-history",
       ".todo-legend-focus",
     ]) {
       expect(selectorBody(src, selector, "--meeting-text")).toContain(
@@ -418,6 +420,30 @@ describe("强调色文字 token（--accent-*-text / --gold-text）对比度", ()
         `${theme} My Today spine`,
       ).toBeGreaterThanOrEqual(3);
     }
+  });
+
+  it("当日计划历史用虚线淡紫强调条标记，和我的今天共用可读的淡紫文字", () => {
+    const history = selectorBody(
+      cleanCss,
+      ".todo-cal-chip.planned-history, .todo-cal-day-card.planned-history",
+      "border-left-color",
+    );
+    expect(declaration(history, "border-left-color")).toBe(
+      "var(--accent-lavender-text)",
+    );
+    expect(declaration(history, "border-left-style")).toBe("dashed");
+    expect(history).not.toContain("outline");
+    const legendSwatch = selectorBody(
+      cleanCss,
+      ".todo-legend-spine.history",
+      "border-left",
+    );
+    expect(declaration(legendSwatch, "border-left")).toContain(
+      "dashed var(--accent-lavender-text)",
+    );
+    expect(
+      selectorBody(cleanCss, ".todo-legend-history", "--meeting-text"),
+    ).toContain("--meeting-text: var(--accent-lavender-text)");
   });
 
   it("我的今天渐变在 12px 时间/状态文字处仍保持两种主题 4.5:1", () => {

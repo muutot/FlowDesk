@@ -5,6 +5,7 @@ import type { TodoItem } from "./types";
 import { Panel } from "./components";
 import {
   mergeMyDayIntoDay,
+  mergePlannedIntoDay,
   myDaySelectedItems,
   performCalendarDrop,
   resolveCalendarDrop,
@@ -25,6 +26,7 @@ import {
 } from "./todos";
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+const EMPTY_HISTORY: Readonly<Record<string, string[]>> = {};
 
 function weekdayLabelOf(day: string): string {
   const date = new Date(day + "T12:00:00");
@@ -35,14 +37,18 @@ function weekdayLabelOf(day: string): string {
  * Week/month chip. Focus items keep the state border but show a gold star in
  * place of the generic dot; My Today items carry a lavender left spine and
  * wash instead of an extra outline, plus a remove button to cancel the today
- * selection. Dragging records the source cell so dropping a planned item
- * elsewhere can move it off today.
+ * selection. Past-day plan history (items added to that cell only by history,
+ * not by the due/created bucket) uses a dashed lavender spine and is read-only
+ * (not draggable, no remove button) because it records what was planned that
+ * day rather than today's live selection. Dragging records the source cell so
+ * dropping a planned item elsewhere can move it off today.
  */
 export function TodoCalendarChip({
   item,
   day,
   focus,
   myDay,
+  historical = false,
   onOpen,
   onRemoveFromMyDay,
 }: {
@@ -50,12 +56,14 @@ export function TodoCalendarChip({
   day: string;
   focus: boolean;
   myDay: boolean;
+  historical?: boolean;
   onOpen: (item: TodoItem) => void;
   onRemoveFromMyDay?: (id: string) => void;
 }) {
   const state = dueState(item);
   const time = item.due_time ? item.due_time.slice(0, 5) : "";
   const removable = myDay && Boolean(onRemoveFromMyDay);
+  const draggable = !item.parent_id && !historical;
   return (
     <div className={"todo-cal-chip-wrap" + (removable ? " has-unplan" : "")}>
       <button
@@ -66,16 +74,18 @@ export function TodoCalendarChip({
           (item.due_date ? " " + state : "") +
           (item.priority > 0 ? " p" + item.priority : "") +
           (myDay ? " my-day" : "") +
+          (historical ? " planned-history" : "") +
           (focus ? " focus" : "")
         }
         data-todo-id={item.id}
         data-todo-my-day={myDay ? "true" : undefined}
+        data-todo-history={historical ? "true" : undefined}
         data-todo-focus={focus ? "true" : undefined}
-        data-tip={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
-        aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${focus ? "，今日重点" : ""}`}
-        draggable={!item.parent_id}
+        data-tip={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}${historical ? " · 当日计划" : ""}`}
+        aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${historical ? "，当日计划" : ""}${focus ? "，今日重点" : ""}`}
+        draggable={draggable}
         onDragStart={(e) => {
-          if (item.parent_id) {
+          if (!draggable) {
             e.preventDefault();
             return;
           }
@@ -114,17 +124,20 @@ export function TodoCalendarChip({
 
 /** Day view card; My Today and focus markers sit beside the title. My Today
  *  cards also get a 移出今天 button beside the card to cancel the selection
- *  without changing the due date. */
+ *  without changing the due date. Past-day plan history shows a read-only
+ *  当日计划 badge instead. */
 export function TodoCalendarDayCard({
   item,
   focus,
   myDay,
+  historical = false,
   onOpen,
   onRemoveFromMyDay,
 }: {
   item: TodoItem;
   focus: boolean;
   myDay: boolean;
+  historical?: boolean;
   onOpen: (item: TodoItem) => void;
   onRemoveFromMyDay?: (id: string) => void;
 }) {
@@ -152,13 +165,15 @@ export function TodoCalendarDayCard({
           (item.due_date ? " " + state : "") +
           (item.priority > 0 ? " p" + item.priority : "") +
           (myDay ? " my-day" : "") +
+          (historical ? " planned-history" : "") +
           (focus ? " focus" : "")
         }
         data-todo-id={item.id}
         data-todo-my-day={myDay ? "true" : undefined}
+        data-todo-history={historical ? "true" : undefined}
         data-todo-focus={focus ? "true" : undefined}
-        data-tip={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}`}
-        aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${focus ? "，今日重点" : ""}`}
+        data-tip={`${item.title}${item.due_date ? " · " + formatDueLabel(item) : ""}${historical ? " · 当日计划" : ""}`}
+        aria-label={`打开待办：${item.title}${myDay ? "，我的今天" : ""}${historical ? "，当日计划" : ""}${focus ? "，今日重点" : ""}`}
         onClick={() => onOpen(item)}
       >
         <span className="meeting-day-time">
@@ -175,6 +190,7 @@ export function TodoCalendarDayCard({
               </span>
             )}
             {myDay && <span className="todo-cal-myday">我的今天</span>}
+            {historical && <span className="todo-cal-history">当日计划</span>}
             {!item.done && priorityLabel && (
               <span className={"todo-cal-priority p" + item.priority}>
                 优先级 {priorityLabel}
@@ -217,7 +233,10 @@ export function TodoCalendarDayCard({
  * the day it was created, so an undated item is still findable in "what did I
  * add that week" without inventing a due date. My Today selections are the
  * exception: they appear on today's cell (sub-items included) ahead of that
- * day's bucket, with focus items marked.
+ * day's bucket, with focus items marked. After rollover each past day keeps
+ * its snapshot in `history` and shows it on that day's cell: items the bucket
+ * does not already place there appear as a read-only 当日计划 overlay, so
+ * yesterday's plan does not vanish at midnight.
  */
 export default function TodoCalendar({
   items,
@@ -225,6 +244,7 @@ export default function TodoCalendar({
   onMove,
   selectedIds = [],
   focusIds = [],
+  history = EMPTY_HISTORY,
   onRemoveFromMyDay,
   initialScale = "week",
   initialAnchor,
@@ -237,6 +257,8 @@ export default function TodoCalendar({
   ) => void | boolean | Promise<void | boolean>;
   selectedIds?: string[];
   focusIds?: string[];
+  /** Per-day past plans (myDay history: day -> selected ids in manual order). */
+  history?: Readonly<Record<string, string[]>>;
   onRemoveFromMyDay?: (id: string) => void;
   initialScale?: CalendarScale;
   initialAnchor?: string;
@@ -284,6 +306,32 @@ export default function TodoCalendar({
     () => new Set(myDayItems.map((item) => item.id)),
     [myDayItems],
   );
+  // Past-day plan history. Today keeps rendering the live selection; history
+  // for today only shows when the clock was moved back after a rollover (so no
+  // live selection exists), and future keys are ignored as well. Items the
+  // day's due/created bucket already contains keep their regular chip (still
+  // draggable); only items added to the cell purely by history are read-only.
+  const historyByDay = useMemo(() => {
+    const byDay = new Map<string, { items: TodoItem[]; ids: Set<string> }>();
+    for (const [day, ids] of Object.entries(history)) {
+      if (day < start || day > end || day > today) continue;
+      if (day === today && myDayItems.length > 0) continue;
+      const planned = myDaySelectedItems(items, ids);
+      if (planned.length === 0) continue;
+      const bucketIds = new Set(
+        (buckets.get(day) ?? []).map((item) => item.id),
+      );
+      byDay.set(day, {
+        items: planned,
+        ids: new Set(
+          planned
+            .filter((item) => !bucketIds.has(item.id))
+            .map((item) => item.id),
+        ),
+      });
+    }
+    return byDay;
+  }, [history, items, start, end, today, buckets, myDayItems]);
   const focusSet = useMemo(() => new Set(focusIds), [focusIds]);
 
   const visibleCount = useMemo(() => {
@@ -291,14 +339,21 @@ export default function TodoCalendar({
     for (const list of buckets.values())
       for (const item of list) ids.add(item.id);
     if (myDayVisible) for (const item of myDayItems) ids.add(item.id);
+    for (const entry of historyByDay.values())
+      for (const item of entry.items) ids.add(item.id);
     return ids.size;
-  }, [buckets, myDayItems, myDayVisible]);
+  }, [buckets, myDayItems, myDayVisible, historyByDay]);
 
-  const dayList = (day: string) =>
-    myDayVisible
-      ? mergeMyDayIntoDay(day, today, buckets.get(day) ?? [], myDayItems)
-      : (buckets.get(day) ?? []);
+  const dayList = (day: string) => {
+    const dayItems = buckets.get(day) ?? [];
+    if (day === today && myDayVisible && myDayItems.length > 0) {
+      return mergeMyDayIntoDay(day, today, dayItems, myDayItems);
+    }
+    const planned = historyByDay.get(day);
+    return planned ? mergePlannedIntoDay(dayItems, planned.items) : dayItems;
+  };
   const dayEntries = dayList(anchor);
+  const anchorHistoryIds = historyByDay.get(anchor)?.ids;
 
   const onDragOverDay = (e: DragEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -389,6 +444,10 @@ export default function TodoCalendar({
           <i className="todo-legend-spine" aria-hidden="true" />
           我的今天
         </span>
+        <span className="meeting-legend-item todo-legend-history">
+          <i className="todo-legend-spine history" aria-hidden="true" />
+          当日计划
+        </span>
         <span className="meeting-legend-item todo-legend-focus">
           <Star size={10} aria-hidden="true" fill="currentColor" />
           重点
@@ -409,7 +468,7 @@ export default function TodoCalendar({
       }
       title="待办日历"
       eyebrow="CALENDAR"
-      hint="拖动顶层条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。“我的今天”选中的条目（含子项）显示在今天的格子里并排在最前，以淡紫色左侧标记区分，★ 为今日重点；点条目上的 × 或「移出今天」只取消当天选择，不改截止日期；从今天的格子拖到其他日期会在改期成功后同时移出“我的今天”。子项请在详情中改期，点击条目打开详情。"
+      hint="拖动顶层条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。“我的今天”选中的条目（含子项）显示在今天的格子里并排在最前，以淡紫色左侧标记区分，★ 为今日重点；跨天后当天选中的条目会作为「当日计划」以淡紫色虚线保留在原日期的格子里（只读，点击可打开详情；已按截止或创建日期落在那天的条目仍可拖动）。点条目上的 × 或「移出今天」只取消当天选择，不改截止日期；从今天的格子拖到其他日期会在改期成功后同时移出“我的今天”。子项请在详情中改期，点击条目打开详情。"
     >
       {calendarBar}
 
@@ -425,16 +484,20 @@ export default function TodoCalendar({
             <p className="todo-hint meeting-empty">这一天还没有待办安排。</p>
           ) : (
             <div className="meeting-day-timeline">
-              {dayEntries.map((item) => (
-                <TodoCalendarDayCard
-                  key={item.id}
-                  item={item}
-                  focus={focusSet.has(item.id)}
-                  myDay={myDayIds.has(item.id)}
-                  onOpen={onOpen}
-                  onRemoveFromMyDay={onRemoveFromMyDay}
-                />
-              ))}
+              {dayEntries.map((item) => {
+                const historical = Boolean(anchorHistoryIds?.has(item.id));
+                return (
+                  <TodoCalendarDayCard
+                    key={item.id}
+                    item={item}
+                    focus={focusSet.has(item.id) && !historical}
+                    myDay={myDayIds.has(item.id) && !historical}
+                    historical={historical}
+                    onOpen={onOpen}
+                    onRemoveFromMyDay={onRemoveFromMyDay}
+                  />
+                );
+              })}
             </div>
           )}
         </div>
@@ -455,6 +518,7 @@ export default function TodoCalendar({
               {days.map((day) => {
                 const list = dayList(day);
                 const isToday = day === today;
+                const historyIds = historyByDay.get(day)?.ids;
                 return (
                   <div
                     key={day}
@@ -487,17 +551,21 @@ export default function TodoCalendar({
                           —
                         </span>
                       ) : (
-                        list.map((item) => (
-                          <TodoCalendarChip
-                            key={item.id}
-                            item={item}
-                            day={day}
-                            focus={focusSet.has(item.id)}
-                            myDay={myDayIds.has(item.id)}
-                            onOpen={onOpen}
-                            onRemoveFromMyDay={onRemoveFromMyDay}
-                          />
-                        ))
+                        list.map((item) => {
+                          const historical = Boolean(historyIds?.has(item.id));
+                          return (
+                            <TodoCalendarChip
+                              key={item.id}
+                              item={item}
+                              day={day}
+                              focus={focusSet.has(item.id) && !historical}
+                              myDay={myDayIds.has(item.id) && !historical}
+                              historical={historical}
+                              onOpen={onOpen}
+                              onRemoveFromMyDay={onRemoveFromMyDay}
+                            />
+                          );
+                        })
                       )}
                     </div>
                   </div>
@@ -522,6 +590,7 @@ export default function TodoCalendar({
               const list = dayList(day);
               const inMonth = day.slice(0, 7) === anchor.slice(0, 7);
               const isToday = day === today;
+              const historyIds = historyByDay.get(day)?.ids;
               return (
                 <div
                   key={day}
@@ -541,17 +610,21 @@ export default function TodoCalendar({
                     {isToday && <span className="meeting-today-tag">今天</span>}
                   </div>
                   <div className="todo-month-items meeting-month-items">
-                    {list.slice(0, 3).map((item) => (
-                      <TodoCalendarChip
-                        key={item.id}
-                        item={item}
-                        day={day}
-                        focus={focusSet.has(item.id)}
-                        myDay={myDayIds.has(item.id)}
-                        onOpen={onOpen}
-                        onRemoveFromMyDay={onRemoveFromMyDay}
-                      />
-                    ))}
+                    {list.slice(0, 3).map((item) => {
+                      const historical = Boolean(historyIds?.has(item.id));
+                      return (
+                        <TodoCalendarChip
+                          key={item.id}
+                          item={item}
+                          day={day}
+                          focus={focusSet.has(item.id) && !historical}
+                          myDay={myDayIds.has(item.id) && !historical}
+                          historical={historical}
+                          onOpen={onOpen}
+                          onRemoveFromMyDay={onRemoveFromMyDay}
+                        />
+                      );
+                    })}
                     {list.length > 3 && (
                       <button
                         type="button"

@@ -289,6 +289,8 @@ describe("演示模式：待办与会议演示数据", () => {
       expect(canJoinMyDay(byId.get(id)!)).toBe(true);
       expect(myDay.selectedIds).not.toContain(id);
     }
+    expect(myDay.leftoverFrom).not.toBeNull();
+    expect(myDay.history[myDay.leftoverFrom!]).toEqual(myDay.leftoverIds);
     expect(
       myDayEstimatedMinutes(myDay.selectedIds.map((id) => byId.get(id)!)),
     ).toBeGreaterThan(0);
