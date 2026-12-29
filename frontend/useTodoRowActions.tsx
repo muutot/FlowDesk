@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 import * as service from "./service";
 import type { TodoItem, TodoSummary } from "./types";
-import { toggleMyDaySelection, type MyDayState } from "./myDay";
 import { canJoinMyDay, validateTodoTitle } from "./todos";
 import type { TodoDetailTab, TodoDialog } from "./TodoPage";
 
@@ -37,7 +36,7 @@ export function useTodoRowActions({
   detailId,
   setDetailId,
   myDaySelectedIds,
-  storeMyDay,
+  todayKey,
   onToast,
   setError,
   busy,
@@ -55,9 +54,7 @@ export function useTodoRowActions({
   detailId: string | null;
   setDetailId: Dispatch<SetStateAction<string | null>>;
   myDaySelectedIds: Set<string>;
-  storeMyDay: (
-    update: MyDayState | ((prev: MyDayState) => MyDayState),
-  ) => void;
+  todayKey: string;
   onToast?: (message: string) => void;
   setError: (message: string) => void;
   busy: boolean;
@@ -127,14 +124,22 @@ export function useTodoRowActions({
   const toggleMyDayItem = useCallback(
     (item: TodoItem) => {
       const inMyDay = myDaySelectedIds.has(item.id);
-      storeMyDay((prev) => toggleMyDaySelection(prev, item.id));
-      onToast?.(
-        inMyDay
-          ? `已移出我的今天：${item.title}`
-          : `已加入我的今天，可在「日历」查看：${item.title}`,
-      );
+      // 加入今天 writes today's date into the todo's planned_date (移出 clears
+      // it); neither touches the deadline.
+      void run(() =>
+        service.updateTodo(item.id, {
+          planned_date: inMyDay ? null : todayKey,
+        }),
+      ).then((ok) => {
+        if (!ok) return;
+        onToast?.(
+          inMyDay
+            ? `已移出我的今天：${item.title}`
+            : `已加入我的今天，可在「日历」查看：${item.title}`,
+        );
+      });
     },
-    [myDaySelectedIds, storeMyDay, onToast],
+    [myDaySelectedIds, todayKey, run, onToast],
   );
 
   const rowActions = useCallback(
@@ -150,8 +155,8 @@ export function useTodoRowActions({
             }
             data-tip={
               inMyDay
-                ? "已加入今天，点击移出；不改截止日期"
-                : "只加入今天，不改截止日期"
+                ? "移出今天只清除计划日期，不改截止日期"
+                : "把计划日期设为今天，不改截止日期"
             }
             disabled={busy}
             onClick={() => toggleMyDayItem(item)}

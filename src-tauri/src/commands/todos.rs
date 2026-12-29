@@ -54,6 +54,17 @@ pub(crate) async fn list_archived_todos(
         .await
         .map_err(|e| e.to_string())
 }
+/// Non-archived rows with a planned calendar day (active and completed), used
+/// by 「我的今天」, 「昨日待整理」 and the calendar's planned-day overlays.
+#[tauri::command]
+pub(crate) async fn list_planned_todos(
+    state: tauri::State<'_, Arc<TodoStore>>,
+) -> Result<Vec<TodoItem>, String> {
+    let store = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.list_planned())
+        .await
+        .map_err(|e| e.to_string())
+}
 #[tauri::command]
 pub(crate) async fn archive_completed_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, String> {
     let store = state.inner().clone();
@@ -284,6 +295,7 @@ mod tests {
             "list_todos",
             "list_completed_todos",
             "list_archived_todos",
+            "list_planned_todos",
             "get_todo_summary",
             "get_todo_subtrees",
             "archive_completed_todos",

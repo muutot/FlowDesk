@@ -177,7 +177,7 @@ export type Page =
   | "settings";
 /** One appended progress note on a todo. */
 export type TodoProgress = { at: string; text: string };
-/** One local todo. Mirrors the Rust `todo::TodoItem` wire shape (v9). */
+/** One local todo. Mirrors the Rust `todo::TodoItem` wire shape (v10). */
 export type TodoItem = {
   id: string;
   title: string;
@@ -189,6 +189,9 @@ export type TodoItem = {
   done_at: string | null;
   due_date: string | null;
   due_time: string | null;
+  /** Local calendar day (YYYY-MM-DD) planned by 加入今天; null when unplanned.
+   *  Completed rows keep it so that day's plan can still show them. */
+  planned_date?: string | null;
   repeat_rule: string | null;
   /** Day of month (1–31) kept by monthly series across short months. */
   recurrence_anchor_day?: number | null;
@@ -229,6 +232,7 @@ export type TodoInput = {
   notes?: string;
   due_date?: string | null;
   due_time?: string | null;
+  planned_date?: string | null;
   repeat_rule?: string | null;
   duration_minutes?: number | null;
   reminder_lead_seconds?: number | null;
@@ -243,6 +247,8 @@ export type TodoPatch = {
   notes?: string;
   due_date?: string | null;
   due_time?: string | null;
+  /** `null` clears the planned day (移出今天); omitted leaves it alone. */
+  planned_date?: string | null;
   repeat_rule?: string | null;
   duration_minutes?: number | null;
   reminder_lead_seconds?: number | null;

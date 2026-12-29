@@ -57,6 +57,7 @@ fn item(id: &str, date: Option<&str>, time: Option<&str>) -> TodoItem {
         done_at: None,
         due_date: date.map(str::to_string),
         due_time: time.map(str::to_string),
+        planned_date: None,
         repeat_rule: None,
         recurrence_anchor_day: None,
         duration_minutes: None,

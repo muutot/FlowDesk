@@ -180,7 +180,9 @@ describe("四项竞品能力接线", () => {
       page.indexOf('className="secondary-button todo-archive-completed"'),
     );
     expect(page).toContain("base.filter(isImportantTodo)");
-    expect(page).toContain("new Set(myDayView.state.selectedIds)");
+    expect(page).toContain(
+      "new Set(myDayItems.selected.map((item) => item.id))",
+    );
     expect(page).toContain("matchesTodaySmartView(i, today, myDaySelectedIds)");
     expect(quadrants).toContain("isImportantTodo(parent)");
     expect(quadrants).not.toContain("priority >= 2");

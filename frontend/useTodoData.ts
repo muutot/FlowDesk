@@ -19,6 +19,11 @@ export function useTodoData({
 }) {
   const [items, setItems] = useState<TodoItem[]>([]);
   const [itemsLoaded, setItemsLoaded] = useState(false);
+  // Non-archived rows carrying a planned calendar day (active + completed).
+  // Loaded with the active list because 我的今天, 昨日待整理 and the calendar's
+  // planned-day overlays need them on every view.
+  const [plannedItems, setPlannedItems] = useState<TodoItem[]>([]);
+  const [plannedLoaded, setPlannedLoaded] = useState(false);
   // Completed and archived rows stay null until their view is opened; normal
   // views never fetch them. `summary` carries the counts those views need.
   const [completedItems, setCompletedItems] = useState<TodoItem[] | null>(null);
@@ -45,15 +50,20 @@ export function useTodoData({
     // the summary carries the counts completed/archived rows would otherwise
     // provide. Meetings load separately so a todo write never waits on them.
     try {
-      const [todoResult, summaryResult, healthResult] =
+      const [todoResult, plannedResult, summaryResult, healthResult] =
         await Promise.allSettled([
           service.listTodos(),
+          service.listPlannedTodos(),
           service.getTodoSummary(),
           service.getStoreHealth(),
         ]);
       if (todoResult.status === "fulfilled") {
         setItems(todoResult.value);
         setItemsLoaded(true);
+      }
+      if (plannedResult.status === "fulfilled") {
+        setPlannedItems(plannedResult.value);
+        setPlannedLoaded(true);
       }
       if (summaryResult.status === "fulfilled")
         setSummary(summaryResult.value);
@@ -64,9 +74,11 @@ export function useTodoData({
       const failure =
         todoResult.status === "rejected"
           ? todoResult
-          : summaryResult.status === "rejected"
-            ? summaryResult
-            : null;
+          : plannedResult.status === "rejected"
+            ? plannedResult
+            : summaryResult.status === "rejected"
+              ? summaryResult
+              : null;
       if (failure) {
         setError(String(failure.reason));
         return false;
@@ -223,6 +235,10 @@ export function useTodoData({
     setItems,
     itemsLoaded,
     setItemsLoaded,
+    plannedItems,
+    setPlannedItems,
+    plannedLoaded,
+    setPlannedLoaded,
     completedItems,
     setCompletedItems,
     completedLoading,

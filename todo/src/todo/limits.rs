@@ -27,7 +27,7 @@ pub const MAX_PROGRESS_ENTRIES: usize = 200;
 pub const MAX_PROGRESS_CHARS: usize = 500;
 
 /// Highest stamp any released build has written (the 3.4.0 export used 5).
-pub(super) const MAX_KNOWN_TODO_VERSION: u32 = 9;
+pub(super) const MAX_KNOWN_TODO_VERSION: u32 = 10;
 
 /// Largest per-task early reminder, in seconds (one day). Shared by input
 /// validation and by the repair of values an earlier build corrupted.
@@ -46,6 +46,8 @@ pub(super) const ERR_NOT_DONE: &str = "只有已完成的待办才能归档";
 pub(super) const ERR_NOTES_TOO_LONG: &str = "备注最多 2000 个字符";
 
 pub(super) const ERR_BAD_DATE: &str = "截止日期格式应为 YYYY-MM-DD";
+
+pub(super) const ERR_BAD_PLANNED_DATE: &str = "计划日期格式应为 YYYY-MM-DD";
 
 pub(super) const ERR_BAD_TIME: &str = "截止时间格式应为 HH:MM 或 HH:MM:SS";
 

@@ -81,10 +81,12 @@ pub use limits::{
 /// after passing through a short month; v8 adds `manual_complete` so a parent
 /// can require an explicit click instead of auto-completing with its last child;
 /// v9 adds `archived` so completed rows stay separate from rows the user has
-/// explicitly archived (older completed rows load as completed, not archived).
+/// explicitly archived (older completed rows load as completed, not archived);
+/// v10 adds `planned_date` so 加入今天 records the planned calendar day on the
+/// item itself (older files load without a planned date).
 /// `reminder_lead_seconds` has always been seconds — an earlier build wrongly
 /// treated v4 as minutes and scaled it.
-pub const TODO_SCHEMA_VERSION: u32 = 9;
+pub const TODO_SCHEMA_VERSION: u32 = 10;
 
 /// One appended progress note. `at` is an RFC 3339 local timestamp.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,12 @@ pub struct TodoItem {
     pub due_date: Option<String>,
     #[serde(default)]
     pub due_time: Option<String>,
+    /// Local calendar date (YYYY-MM-DD) the user planned to work on this
+    /// item: 加入今天 sets today, 移出今天 clears it, and the deadline in
+    /// `due_date` is never touched. Completed rows keep it so that day's plan
+    /// can still show them.
+    #[serde(default)]
+    pub planned_date: Option<String>,
     /// Simple recurrence: "daily" | "weekly" | "monthly" | none.
     #[serde(default)]
     pub repeat_rule: Option<String>,
@@ -163,6 +171,9 @@ pub struct TodoInput {
     pub due_date: Option<String>,
     #[serde(default)]
     pub due_time: Option<String>,
+    /// Planned calendar date (YYYY-MM-DD); absent leaves the item unplanned.
+    #[serde(default)]
+    pub planned_date: Option<String>,
     #[serde(default)]
     pub repeat_rule: Option<String>,
     #[serde(default)]
@@ -199,6 +210,9 @@ pub struct TodoPatch {
     pub due_date: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     pub due_time: Option<Option<String>>,
+    /// `Some(None)` clears the planned day (移出今天); absent leaves it alone.
+    #[serde(default, deserialize_with = "double_option")]
+    pub planned_date: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     pub repeat_rule: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
@@ -360,6 +374,12 @@ impl TodoStore {
     /// Explicitly archived items only, newest finish first. Loaded only when
     /// the archive is opened.
     pub fn list_archived(&self) -> Vec<TodoItem> { query::list_archived(self) }
+
+    /// Every non-archived row with a `planned_date`, active and completed, in
+    /// the store's sort order. Backs 「我的今天」, 「昨日待整理」 and the
+    /// calendar's planned-day overlays without loading the whole completed or
+    /// archive lists.
+    pub fn list_planned(&self) -> Vec<TodoItem> { query::list_planned(self) }
 
     /// Counts for the normal views: active/completed/archived totals, how many
     /// finished today (local date, matching `done_at`'s wall-clock prefix) and

@@ -44,7 +44,7 @@ describe("已完成与归档独立管理接线", () => {
     ]) {
       expect(mainRs).toContain(command);
     }
-    expect(todoRs).toContain("pub const TODO_SCHEMA_VERSION: u32 = 9;");
+    expect(todoRs).toContain("pub const TODO_SCHEMA_VERSION: u32 = 10;");
     expect(todoRs).toContain("pub archived: bool,");
     expect(todoRs).toContain("pub completed: usize,");
     expect(todoRs).toContain("pub fn list_active(&self) -> Vec<TodoItem>");
@@ -78,12 +78,12 @@ describe("已完成与归档独立管理接线", () => {
       "demoFixtures().filter((item) => !item.done && !item.archived)",
     );
     expect(service).toContain("export async function listAllTodos()");
-    // Exports/backups still include all rows and use the v9 format.
+    // Exports/backups still include all rows and use the v10 format.
     expect(service).toContain(
       "formatTodosMarkdown(await listAllTodos(), range)",
     );
     expect(service).toContain(
-      "JSON.stringify({ version: 9, items: await listAllTodos() }, null, 2)",
+      "JSON.stringify({ version: 10, items: await listAllTodos() }, null, 2)",
     );
   });
 

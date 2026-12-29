@@ -6,6 +6,7 @@ pub(super) fn create(store: &TodoStore, input: TodoInput) -> Result<TodoItem, St
     let notes = clean_notes(input.notes.as_deref().unwrap_or(""))?;
     let due_date = clean_due_date(input.due_date.as_deref())?;
     let due_time = clean_due_time(input.due_time.as_deref(), due_date.as_deref())?;
+    let planned_date = clean_planned_date(input.planned_date.as_deref())?;
     let repeat_rule = clean_repeat_rule(input.repeat_rule.as_deref())?;
     let recurrence_anchor_day = monthly_anchor(&repeat_rule, due_date.as_deref());
     check_priority(input.priority)?;
@@ -66,6 +67,7 @@ pub(super) fn create(store: &TodoStore, input: TodoInput) -> Result<TodoItem, St
         done_at: None,
         due_date,
         due_time,
+        planned_date,
         repeat_rule,
         recurrence_anchor_day,
         duration_minutes: clean_duration(input.duration_minutes)?,
@@ -129,6 +131,9 @@ pub(super) fn update(store: &TodoStore, id: &str, patch: TodoPatch) -> Result<To
     }
     if let Some(due_time) = patch.due_time {
         updated.due_time = clean_due_time(due_time.as_deref(), updated.due_date.as_deref())?;
+    }
+    if let Some(planned_date) = patch.planned_date {
+        updated.planned_date = clean_planned_date(planned_date.as_deref())?;
     }
     if let Some(repeat_rule) = patch.repeat_rule {
         updated.repeat_rule = clean_repeat_rule(repeat_rule.as_deref())?;

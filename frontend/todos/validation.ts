@@ -76,16 +76,24 @@ export function validateTodoRepeat(
 /** `YYYY-MM-DD` that is also a real calendar day (rejects 2026-02-30). */
 export function validateDueDate(date: string): string | null {
   if (!date) return null;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return "截止日期格式应为 YYYY-MM-DD";
+  return isCalendarDay(date) ? null : "截止日期格式应为 YYYY-MM-DD";
+}
+
+/** Planned calendar day set by 加入今天; same shape as a due date. */
+export function validatePlannedDate(date: string): string | null {
+  if (!date) return null;
+  return isCalendarDay(date) ? null : "计划日期格式应为 YYYY-MM-DD";
+}
+
+function isCalendarDay(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
   const [y, m, d] = date.split("-").map(Number);
   const probe = new Date(y, m - 1, d);
-  if (
-    probe.getFullYear() !== y ||
-    probe.getMonth() !== m - 1 ||
-    probe.getDate() !== d
-  )
-    return "截止日期格式应为 YYYY-MM-DD";
-  return null;
+  return (
+    probe.getFullYear() === y &&
+    probe.getMonth() === m - 1 &&
+    probe.getDate() === d
+  );
 }
 
 /** Split a raw tag input on comma / full-width comma / whitespace. */

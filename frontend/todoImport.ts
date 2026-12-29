@@ -2,7 +2,7 @@ import type { TodoItem } from "./types";
 
 /** Highest todo export schema version the browser preview accepts; kept in
  *  sync with Rust `TODO_SCHEMA_VERSION` by the wire test. */
-export const TODO_IMPORT_MAX_VERSION = 9;
+export const TODO_IMPORT_MAX_VERSION = 10;
 
 /** Counts shown to the user before a todo JSON import replaces the list. */
 export type TodoImportPreview = {

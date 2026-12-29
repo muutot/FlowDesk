@@ -30,6 +30,7 @@ export {
   validateTodoDuration,
   validateTodoRepeat,
   validateDueDate,
+  validatePlannedDate,
   parseTags,
   validateTags,
 } from "./todos/validation";

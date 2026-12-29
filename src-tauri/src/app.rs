@@ -111,6 +111,7 @@ pub(crate) fn run() {
             commands::todos::list_todos,
             commands::todos::list_completed_todos,
             commands::todos::list_archived_todos,
+            commands::todos::list_planned_todos,
             commands::todos::archive_completed_todos,
             commands::todos::set_todo_archived,
             commands::todos::get_todo_summary,

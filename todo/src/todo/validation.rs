@@ -40,6 +40,34 @@ pub(super) fn clean_due_date(date: Option<&str>) -> Result<Option<String>, Strin
     }
 }
 
+/// The planned calendar day uses the same `YYYY-MM-DD` shape as a due date
+/// but its own message, so a bad 加入今天 value is not reported as a deadline.
+/// The shape is checked explicitly because chrono also accepts one-digit
+/// months/days and signed years, while the frontend compares exact day keys.
+pub(super) fn clean_planned_date(date: Option<&str>) -> Result<Option<String>, String> {
+    match date.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(None),
+        Some(value) => {
+            if !is_canonical_day(value)
+                || NaiveDate::parse_from_str(value, "%Y-%m-%d").is_err()
+            {
+                return Err(ERR_BAD_PLANNED_DATE.to_string());
+            }
+            Ok(Some(value.to_string()))
+        }
+    }
+}
+
+fn is_canonical_day(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 10
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..].iter().all(u8::is_ascii_digit)
+}
+
 pub(super) fn clean_repeat_rule(value: Option<&str>) -> Result<Option<String>, String> {
     match value.map(str::trim).filter(|v| !v.is_empty()) {
         None => Ok(None),
@@ -107,6 +135,7 @@ pub(super) fn validate_import_items(items: &[TodoItem]) -> Result<(), String> {
             }
         }
         clean_due_date(item.due_date.as_deref())?;
+        clean_planned_date(item.planned_date.as_deref())?;
         validate_repeat_eligibility(
             item.repeat_rule.as_deref(),
             item.due_date.as_deref(),
@@ -203,8 +232,8 @@ pub(super) fn check_limits(items: &[TodoItem]) -> Result<(), String> {
 /// layout (identical apart from fields that gained defaults); v5 was stamped
 /// only by the 3.4.0 export and has that same layout. v6 adds `sort_order`,
 /// v7 adds `recurrence_anchor_day`, v8 adds `manual_complete`, v9 adds
-/// `archived`. Anything above is a file from a build that knows more than
-/// this one.
+/// `archived`, v10 adds `planned_date`. Anything above is a file from a build
+/// that knows more than this one.
 pub(super) fn version_supported(version: u32) -> bool {
     (1..=MAX_KNOWN_TODO_VERSION).contains(&version)
 }
@@ -236,6 +265,15 @@ pub(super) fn repair_loaded_items(items: &mut [TodoItem]) {
         if !item.done {
             item.archived = false;
         }
+        // Match clean_planned_date's trimming and blank-as-unplanned rule so
+        // loaded/imported planned days compare exactly with the frontend key.
+        let planned = item
+            .planned_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        item.planned_date = planned;
         // v7 adds the monthly anchor: older files derive it from the current
         // due date, while newly written files keep their existing anchor.
         if item.recurrence_anchor_day.is_none()

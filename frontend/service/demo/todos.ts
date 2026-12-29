@@ -16,6 +16,7 @@ import {
 } from "../../todos";
 import {
   cleanDemoDue,
+  cleanDemoPlanned,
   cleanDemoRepeat,
   cleanDemoTags,
   demoActiveOrder,
@@ -38,6 +39,12 @@ export function demoListCompletedTodos(): TodoItem[] {
 
 export function demoListArchivedTodos(): TodoItem[] {
   return demoFixtures().filter((item) => item.archived);
+}
+
+export function demoListPlannedTodos(): TodoItem[] {
+  return demoActiveOrder(
+    demoFixtures().filter((item) => !item.archived && item.planned_date),
+  );
 }
 
 export function demoListAllTodos(): TodoItem[] {
@@ -137,6 +144,7 @@ export function demoCreateTodo(input: TodoInput): TodoItem {
     notes,
     due_date: due.due_date,
     due_time: due.due_time,
+    planned_date: cleanDemoPlanned(input.planned_date),
     repeat_rule: repeatRule,
     recurrence_anchor_day:
       repeatRule === "monthly" && due.due_date
@@ -259,6 +267,8 @@ export function demoUpdateTodo(id: string, patch: TodoPatch): TodoItem {
     item.reminder_lead_seconds = patch.reminder_lead_seconds;
   if (patch.manual_complete !== undefined)
     item.manual_complete = patch.manual_complete;
+  if (patch.planned_date !== undefined)
+    item.planned_date = cleanDemoPlanned(patch.planned_date);
   return item;
 }
 
@@ -349,6 +359,9 @@ export function demoSetTodoDone(
         done_at: null,
         created_at: localStamp(now),
         due_date: nextDate,
+        // The finished occurrence keeps its planned day; the next cycle
+        // starts unplanned like the Rust store.
+        planned_date: null,
         recurrence_anchor_day: anchorDay,
         progress: [],
         tags: [...root.tags],

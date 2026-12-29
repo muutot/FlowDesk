@@ -63,18 +63,24 @@ describe("待办导入预览", () => {
       children: 0,
       total: 0,
     });
+    expect(previewTodoImportText('{"version":10,"items":[]}')).toEqual({
+      version: 10,
+      top_level: 0,
+      children: 0,
+      total: 0,
+    });
   });
 
-  it("当前导出的 v9 含 archived 字段也能预览", () => {
+  it("当前导出的 v10 含 archived 与 planned_date 字段也能预览", () => {
     const items = [
-      { ...item("a"), archived: false },
-      { ...item("a-child", "a"), archived: true },
+      { ...item("a"), archived: false, planned_date: "2026-12-31" },
+      { ...item("a-child", "a"), archived: true, planned_date: null },
       { ...item("b"), archived: true },
     ];
     expect(
-      previewTodoImportText(JSON.stringify({ version: 9, items })),
+      previewTodoImportText(JSON.stringify({ version: 10, items })),
     ).toEqual({
-      version: 9,
+      version: 10,
       top_level: 2,
       children: 1,
       total: 3,
@@ -99,7 +105,7 @@ describe("待办导入预览", () => {
     expect(() => previewTodoImportText('{"version":1.5,"items":[]}')).toThrow(
       "版本不支持",
     );
-    expect(() => previewTodoImportText('{"version":10,"items":[]}')).toThrow(
+    expect(() => previewTodoImportText('{"version":11,"items":[]}')).toThrow(
       "版本不支持",
     );
   });

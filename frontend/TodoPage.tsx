@@ -11,12 +11,8 @@ import TodoMeetings from "./TodoMeetings";
 import TodoArchive from "./TodoArchive";
 import { TodoDetailOverlay } from "./TodoModal";
 import {
-  dismissMyDayLeftover,
-  promoteMyDayLeftover,
-  removeMyDaySelection,
   reorderMyDaySelection,
   toggleMyDayFocus,
-  toggleMyDaySelection,
 } from "./myDay";
 import { todoParentCounts } from "./todos";
 import { useTodoData } from "./useTodoData";
@@ -91,6 +87,8 @@ export default function TodoPage({
   const {
     items,
     itemsLoaded,
+    plannedItems,
+    plannedLoaded,
     completedItems,
     completedLoading,
     completedError,
@@ -147,13 +145,13 @@ export default function TodoPage({
     setDetailExtras,
   });
   const { now, todayKey, myDayView, myDayItems, myDaySelectedIds, storeMyDay } =
-    useTodoMyDay({ items, itemsLoaded });
+    useTodoMyDay({ plannedItems, plannedLoaded, reload });
   const filters = useTodoFilters({ setDialog });
   const createDialog = useTodoCreateDialog({
     busy,
     setBusy,
     reload,
-    storeMyDay,
+    todayKey,
     setDialog,
   });
   const reviewDialog = useWeeklyReviewDialog({
@@ -193,13 +191,33 @@ export default function TodoPage({
     detailId,
     setDetailId,
     myDaySelectedIds,
-    storeMyDay,
+    todayKey,
     onToast,
     setError,
     busy,
     openDetail,
   });
   const { pendingDelete, deleteItem, toggle } = rows;
+  // 加入今天/移出今天 write planned_date on the todo itself. Rows can come
+  // from the active list (due rows, leftovers) or from today's plan (completed
+  // rows are no longer in the active list), so look in both.
+  const planTodo = (id: string, planned: boolean) => {
+    const item =
+      byId.get(id) ??
+      myDayItems.selected.find((entry) => entry.id === id) ??
+      myDayItems.leftovers.find((entry) => entry.id === id);
+    if (!item) return;
+    void run(() =>
+      service.updateTodo(id, { planned_date: planned ? todayKey : null }),
+    ).then((ok) => {
+      if (!ok) return;
+      onToast?.(
+        planned
+          ? `已加入我的今天，可在「日历」查看：${item.title}`
+          : `已移出我的今天：${item.title}`,
+      );
+    });
+  };
   const drag = useTodoListDrag({
     items,
     summary,
@@ -252,12 +270,13 @@ export default function TodoPage({
           items={items}
           doneToday={summary?.done_today}
           childStats={summary?.children}
-          onOpen={(item) => openDetail(item.id)}
+          // Completed planned rows are not in the active list, so hand the row
+          // over as the detail seed instead of flashing an empty panel while
+          // the family loads.
+          onOpen={(item) => openDetail(item.id, "detail", item)}
           busy={busy}
-          selectedIds={myDayView.state.selectedIds}
-          onToggleJoin={(id) =>
-            storeMyDay(toggleMyDaySelection(myDayView.state, id))
-          }
+          selectedIds={myDayItems.selected.map((item) => item.id)}
+          onToggleJoin={(id) => planTodo(id, !myDaySelectedIds.has(id))}
           onComplete={(id) => {
             const item = byId.get(id);
             if (item) toggle(item);
@@ -265,11 +284,9 @@ export default function TodoPage({
           selectedItems={myDayItems.selected}
           leftoverItems={myDayItems.leftovers}
           focusIds={myDayView.state.focusIds}
-          leftoverFrom={myDayView.state.leftoverFrom}
+          leftoverFrom={myDayItems.leftoverFrom}
           clockBack={myDayView.clockBack}
-          onToggleSelect={(id) =>
-            storeMyDay(toggleMyDaySelection(myDayView.state, id))
-          }
+          onToggleSelect={(id) => planTodo(id, false)}
           onToggleFocus={(id) =>
             storeMyDay(toggleMyDayFocus(myDayView.state, id))
           }
@@ -278,28 +295,20 @@ export default function TodoPage({
               reorderMyDaySelection(myDayView.state, targetIndex, id),
             )
           }
-          onPromote={(id) =>
-            storeMyDay(promoteMyDayLeftover(myDayView.state, id))
-          }
-          onDismiss={(id) =>
-            storeMyDay(dismissMyDayLeftover(myDayView.state, id))
-          }
+          onPromote={(id) => planTodo(id, true)}
+          onDismiss={(id) => planTodo(id, false)}
         />
       ) : tab === "calendar" ? (
         <TodoCalendar
           items={items}
-          selectedIds={myDayView.state.selectedIds}
+          plannedItems={plannedItems}
+          plannedOrder={myDayView.state.order}
           focusIds={myDayView.state.focusIds}
-          history={myDayView.state.history}
-          onOpen={(item) => openDetail(item.id)}
+          onOpen={(item) => openDetail(item.id, "detail", item)}
           onMove={(item, day) =>
             run(() => service.updateTodo(item.id, { due_date: day }))
           }
-          onRemoveFromMyDay={(id) => {
-            storeMyDay((prev) => removeMyDaySelection(prev, id));
-            const removed = items.find((entry) => entry.id === id);
-            if (removed) onToast?.(`已移出我的今天：${removed.title}`);
-          }}
+          onRemoveFromMyDay={(id) => planTodo(id, false)}
         />
       ) : tab === "quadrants" ? (
         <TodoQuadrants items={items} onOpen={(item) => openDetail(item.id)} />

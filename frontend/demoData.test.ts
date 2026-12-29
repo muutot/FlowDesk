@@ -16,7 +16,13 @@ import {
   validateTodoNotes,
   validateTodoTitle,
 } from "./todos";
-import { myDayEstimatedMinutes, reconcileMyDay } from "./myDay";
+import {
+  myDayEstimatedMinutes,
+  myDayLeftovers,
+  orderedMyDayItems,
+  plannedTodayItems,
+  reconcileMyDay,
+} from "./myDay";
 import { matchesSavedFilter } from "./savedFilters";
 import { completedInRange, weeklyReview } from "./weeklyReview";
 import type { ForegroundReport, MeetingInput, TodoItem } from "./types";
@@ -273,28 +279,75 @@ describe("演示模式：待办与会议演示数据", () => {
   it("我的今天与保存筛选带有可直接查看/匹配的演示内容", async () => {
     const service = await loadService("?demo=1");
     const items = await service.listTodos();
+    const all = await service.listAllTodos();
+    const planned = await service.listPlannedTodos();
     const now = new Date();
-    const byId = new Map(items.map((item) => [item.id, item]));
+    const today = todayKeyOf(now);
+    const byId = new Map(all.map((item) => [item.id, item]));
     const myDay = service.demoMyDayState(now);
-    expect(myDay.day).toBe(todayKeyOf(now));
-    expect(myDay.selectedIds.length).toBeGreaterThan(0);
-    for (const id of myDay.selectedIds)
-      expect(canJoinMyDay(byId.get(id)!)).toBe(true);
-    expect(myDay.focusIds.every((id) => myDay.selectedIds.includes(id))).toBe(
-      true,
-    );
+    expect(myDay.version).toBe(3);
+    expect(myDay.day).toBe(today);
+    expect(myDay.order.length).toBeGreaterThan(0);
     expect(myDay.focusIds.length).toBeGreaterThan(0);
-    expect(myDay.leftoverIds.length).toBeGreaterThan(0);
-    for (const id of myDay.leftoverIds) {
+    expect(myDay.focusIds.every((id) => myDay.order.includes(id))).toBe(true);
+    for (const id of myDay.focusIds)
       expect(canJoinMyDay(byId.get(id)!)).toBe(true);
-      expect(myDay.selectedIds).not.toContain(id);
-    }
-    expect(myDay.leftoverFrom).not.toBeNull();
-    expect(myDay.history[myDay.leftoverFrom!]).toEqual(myDay.leftoverIds);
+
+    // Today's plan is derived from each row's planned_date, in manual order.
+    const plannedToday = orderedMyDayItems(
+      plannedTodayItems(planned, today),
+      myDay.order,
+    );
+    expect(plannedToday.map((item) => item.id)).toEqual(myDay.order);
+    expect(plannedToday.some((item) => item.done)).toBe(true);
     expect(
-      myDayEstimatedMinutes(myDay.selectedIds.map((id) => byId.get(id)!)),
-    ).toBeGreaterThan(0);
-    expect(reconcileMyDay(myDay, items, now).changed).toBe(false);
+      plannedToday.some((item) => item.id === "demo-clean-deps" && item.done),
+    ).toBe(true);
+    // Completed planned rows are not in listTodos, only in listPlannedTodos.
+    expect(
+      (await service.listTodos()).some((item) => item.id === "demo-clean-deps"),
+    ).toBe(false);
+
+    const leftovers = myDayLeftovers(planned, today);
+    expect(leftovers.items.map((item) => item.id)).toEqual(["demo-profile"]);
+    expect(leftovers.from).toBe(shiftDate(today, -1));
+    for (const item of leftovers.items) {
+      expect(canJoinMyDay(item)).toBe(true);
+      expect(myDay.order).not.toContain(item.id);
+    }
+    expect(myDayEstimatedMinutes(plannedToday)).toBeGreaterThan(0);
+    expect(reconcileMyDay(myDay, plannedToday, now).changed).toBe(false);
+
+    // planned_date round-trips through updateTodo/listPlannedTodos and
+    // rejects impossible calendar days like the Rust store.
+    const cleared = await service.updateTodo("demo-review", {
+      planned_date: null,
+    });
+    expect(cleared.planned_date).toBeNull();
+    expect(
+      (await service.listPlannedTodos()).some(
+        (item) => item.id === "demo-review",
+      ),
+    ).toBe(false);
+    await expect(
+      service.updateTodo("demo-review", { planned_date: "2026-02-30" }),
+    ).rejects.toThrow("计划日期格式应为 YYYY-MM-DD");
+    const replanned = await service.updateTodo("demo-review", {
+      planned_date: today,
+    });
+    expect(replanned.planned_date).toBe(today);
+    expect(
+      (await service.listPlannedTodos()).some(
+        (item) => item.id === "demo-review",
+      ),
+    ).toBe(true);
+    const createdPlanned = await service.createTodo({
+      title: "新计划",
+      planned_date: today,
+    });
+    expect(createdPlanned.planned_date).toBe(today);
+    const createdPlain = await service.createTodo({ title: "未计划" });
+    expect(createdPlain.planned_date).toBeNull();
 
     const filters = service.demoSavedFilters();
     expect(filters.length).toBeGreaterThanOrEqual(2);
@@ -823,6 +876,32 @@ describe("演示模式：待办与会议演示数据", () => {
     expect(cleared.due_date).toBeNull();
     expect(cleared.due_time).toBeNull();
 
+    const planned = await service.createTodo({
+      title: "计划任务",
+      planned_date: "2026-12-20",
+    });
+    expect(planned.planned_date).toBe("2026-12-20");
+    expect(
+      (await service.listPlannedTodos()).some((item) => item.id === planned.id),
+    ).toBe(true);
+    const replanned = await service.updateTodo(planned.id, {
+      planned_date: " 2026-12-21 ",
+    });
+    expect(replanned.planned_date).toBe("2026-12-21");
+    const unplanned = await service.updateTodo(planned.id, {
+      planned_date: "   ",
+    });
+    expect(unplanned.planned_date).toBeNull();
+    expect(
+      (await service.listPlannedTodos()).some((item) => item.id === planned.id),
+    ).toBe(false);
+    await expect(
+      service.createTodo({ title: "坏计划日期", planned_date: "2026-02-30" }),
+    ).rejects.toThrow("计划日期格式应为 YYYY-MM-DD");
+    await expect(
+      service.updateTodo(planned.id, { planned_date: "2026-13-01" }),
+    ).rejects.toThrow("计划日期格式应为 YYYY-MM-DD");
+
     await expect(service.createTodo({ title: "   " })).rejects.toThrow(
       "待办内容不能为空",
     );
@@ -887,6 +966,7 @@ describe("演示模式：待办与会议演示数据", () => {
       title: "每日重复",
       due_date: "2026-12-10",
       repeat_rule: "daily",
+      planned_date: "2026-12-10",
     });
     const childA = await service.createTodo({
       title: "A",
@@ -914,6 +994,11 @@ describe("演示模式：待办与会议演示数据", () => {
     const next = occurrences.find((item) => !item.done);
     expect(next?.id).not.toBe(root.id);
     expect(next?.due_date).toBe("2026-12-11");
+    // The finished occurrence keeps its planned day; the next one is unplanned.
+    expect(occurrences.find((item) => item.id === root.id)?.planned_date).toBe(
+      "2026-12-10",
+    );
+    expect(next?.planned_date).toBeNull();
 
     const again = await service.setTodoDone(root.id, true);
     expect(again.cascaded).toEqual([]);

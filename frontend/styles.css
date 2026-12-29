@@ -4798,6 +4798,9 @@ textarea { font-size: inherit; }
 /* My Today rows keep the title, due date and actions on one line: the title
    shrinks with an ellipsis, while the date and action buttons never wrap. */
 .todo-row.todo-my-day-row { min-height: 34px; padding: 4px 9px; }
+/* Completed My Today rows keep the drag-handle column width with a static
+   mint check instead of a handle, so their titles line up with active rows. */
+.todo-my-day-row .todo-my-day-done { width: 16px; height: 16px; }
 .todo-my-day-row .todo-my-day-body {
   flex-direction: row; align-items: center; gap: 8px;
   min-width: 0; text-align: left;

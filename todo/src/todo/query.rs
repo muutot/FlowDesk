@@ -42,6 +42,18 @@ pub(super) fn list_archived(store: &TodoStore) -> Vec<TodoItem> {
     items
 }
 
+/// Non-archived rows carrying a planned day, active and completed alike, so
+/// the workbench and calendar can show 「我的今天」, 「昨日待整理」 and past-day
+/// plans without fetching the completed or archive lists. Sort the full list
+/// before filtering: a planned child whose parent is unplanned would otherwise
+/// lose its parent link and manual sibling order in `sort_items`.
+pub(super) fn list_planned(store: &TodoStore) -> Vec<TodoItem> {
+    let mut items = store.items.lock().clone();
+    sort_items(&mut items);
+    items.retain(|item| !item.archived && item.planned_date.is_some());
+    items
+}
+
 pub(super) fn summary(store: &TodoStore) -> TodoSummary {
     let items = store.items.lock();
     let today = Local::now().format("%Y-%m-%d").to_string();

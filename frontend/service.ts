@@ -61,6 +61,7 @@ export {
   listTodos,
   listCompletedTodos,
   listArchivedTodos,
+  listPlannedTodos,
   listAllTodos,
   getTodoSummary,
   getTodoSubtrees,

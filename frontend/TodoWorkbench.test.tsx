@@ -138,6 +138,50 @@ describe("工作台「我的今天」单行行", () => {
     expect(html).toContain('aria-label="取消今日重点：重点任务"');
     expect(html).toContain('aria-label="设为今日重点：普通任务"');
   });
+
+  it("已完成条目留在我的今天并带 done 类删除线，替换为静态勾选且不显示重点", () => {
+    const done = item("done", {
+      title: "已完成任务",
+      done: true,
+      duration_minutes: 30,
+    });
+    const plainWithTime = item("plain", { title: "普通任务", duration_minutes: 45 });
+    const html = renderToStaticMarkup(
+      <TodoWorkbench
+        items={[focus, plainWithTime, done, leftover]}
+        onOpen={() => {}}
+        selectedIds={["focus", "plain", "done"]}
+        selectedItems={[focus, plainWithTime, done]}
+        leftoverItems={[leftover]}
+        focusIds={["focus", "done"]}
+      />,
+    );
+    expect(html).toContain('class="todo-row todo-my-day-row done"');
+    expect(html).toContain('data-todo-id="done"');
+    expect(html).toContain('class="todo-check todo-my-day-done"');
+    // Only unfinished selected rows get a drag handle.
+    expect(html.match(/class="todo-drag-handle"/g) ?? []).toHaveLength(2);
+    expect(html).not.toContain('aria-label="拖动排序：已完成任务');
+    expect(html).toContain('aria-label="打开待办：已完成任务，已完成"');
+    expect(html).toContain('aria-label="移出今天：已完成任务"');
+    expect(html).not.toContain('aria-label="设为今日重点：已完成任务"');
+    expect(html).not.toContain('aria-label="取消今日重点：已完成任务"');
+    // Completed rows keep a single 移出 action and no star even if listed.
+    const doneRow = html.slice(
+      html.indexOf('data-todo-id="done"'),
+      html.indexOf("</li>", html.indexOf('data-todo-id="done"')),
+    );
+    expect(doneRow).toContain("todo-my-day-done");
+    expect(doneRow).toContain("lucide-check");
+    expect(doneRow).not.toContain("todo-my-day-focus");
+    expect(doneRow).not.toContain("lucide-star");
+    expect(doneRow).not.toContain(">重点<");
+    expect(doneRow).toContain(">移出<");
+    expect(doneRow).toContain('data-tip="清除计划日期，不改截止日期"');
+    // Completed rows no longer count toward the remaining estimate.
+    expect(html).toContain('aria-label="我的今天 3 条，预估 45 分钟"');
+    expect(html).toContain("3 条 · 预估 45 分钟");
+  });
 });
 
 describe("工作台提示收进悬浮弹窗", () => {
@@ -164,7 +208,7 @@ describe("工作台提示收进悬浮弹窗", () => {
     expect(html).toContain('class="panel-hint" aria-label="我的今天说明"');
     expect(html).toContain('class="panel-hint" aria-label="今天与逾期说明"');
     expect(html).toContain(
-      'data-tip="这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。拖动条目左侧的手柄调整执行顺序，也可聚焦手柄后按 ↑ / ↓。"',
+      'data-tip="加入今天会把条目的计划日期设为当天并随条目保存，移出只清除计划日期，都不会修改截止日期；已完成的条目保留在「我的今天」并显示删除线；未做完的次日进入「昨日待整理」。拖动条目左侧的手柄调整执行顺序，也可聚焦手柄后按 ↑ / ↓。"',
     );
     expect(html).toContain(
       'data-tip="截止日期算到当天结束；填了截止时间的条目过了那一刻即算逾期。"',
@@ -173,13 +217,13 @@ describe("工作台提示收进悬浮弹窗", () => {
 
   it("行内操作按钮使用自绘 data-tip，不渲染浏览器原生 title 属性", () => {
     const html = render();
-    expect(html).toContain('data-tip="只改本地今天选择，不改截止日期"');
+    expect(html).toContain('data-tip="把计划日期设为今天，不改截止日期"');
     expect(html).toContain(
       'data-tip="完成会保留截止记录；重复任务按现有规则生成下一实例"',
     );
     expect(html).toContain('data-tip="最多选三项重点"');
-    expect(html).toContain('data-tip="只移除当天选择，不改截止日期"');
-    expect(html).toContain('data-tip="加入今天，不改截止日期"');
+    expect(html).toContain('data-tip="清除计划日期，不改截止日期"');
+    expect(html).toContain('data-tip="清除计划日期，不再进入待整理"');
     expect(html).toContain('data-tip="按住拖动排序，或聚焦后按 ↑ / ↓ 调整"');
     expect(html).not.toContain(" title=");
   });

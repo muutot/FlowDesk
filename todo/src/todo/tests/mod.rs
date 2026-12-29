@@ -5,6 +5,7 @@ mod crud;
 mod reorder;
 mod completion;
 mod archive;
+mod planned;
 mod sort;
 mod scale;
 mod recurrence;
@@ -90,6 +91,7 @@ fn row(id: &str, title: &str, parent_id: Option<&str>) -> TodoItem {
         done_at: None,
         due_date: None,
         due_time: None,
+        planned_date: None,
         repeat_rule: None,
         recurrence_anchor_day: None,
         duration_minutes: None,

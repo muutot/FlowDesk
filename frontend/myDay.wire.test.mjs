@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { appSource as app } from "./appSource.mjs";
+import { readModuleSources } from "./sourceFiles.mjs";
 import { todoPageSource } from "./todoPageSource.mjs";
 
 const page = todoPageSource;
@@ -13,19 +14,87 @@ const calendar = fs.readFileSync(
   "utf8",
 );
 const css = fs.readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+const myDay = fs.readFileSync(new URL("./myDay.ts", import.meta.url), "utf8");
+const service = readModuleSources(new URL("./service.ts", import.meta.url));
+const todoRs = fs.readFileSync(
+  new URL("../todo/src/todo.rs", import.meta.url),
+  "utf8",
+);
+const todoCommands = fs.readFileSync(
+  new URL("../src-tauri/src/commands/todos.rs", import.meta.url),
+  "utf8",
+);
+const appRs = fs.readFileSync(
+  new URL("../src-tauri/src/app.rs", import.meta.url),
+  "utf8",
+);
 
 describe("我的今天接线", () => {
-  it("本地选择只写入 localStorage，演示模式不写", () => {
+  it("加入今天写入条目的 planned_date：Rust 模型、IPC 命令与前端 service 一致", () => {
+    expect(todoRs).toContain("pub const TODO_SCHEMA_VERSION: u32 = 10;");
+    expect(todoRs).toContain("pub planned_date: Option<String>,");
+    expect(todoRs).toContain(
+      "pub planned_date: Option<Option<String>>,",
+    );
+    expect(todoRs).toContain("pub fn list_planned(&self) -> Vec<TodoItem>");
+    expect(todoCommands).toContain("async fn list_planned_todos(");
+    expect(todoCommands).toContain("store.list_planned()");
+    expect(todoCommands).toContain('"list_planned_todos",');
+    expect(appRs).toContain("commands::todos::list_planned_todos,");
+    expect(service).toContain('invoke<TodoItem[]>("list_planned_todos")');
+    expect(service).toContain("demoListPlannedTodos()");
+    expect(service).toContain("export async function listPlannedTodos()");
+  });
+
+  it("localStorage 只存重点与手动顺序，加入/移出通过 planned_date 写回条目", () => {
     expect(page).toContain('from "./myDay"');
     expect(page).toContain(
-      "parseMyDayState(localStorage.getItem(TODO_MY_DAY_KEY))",
+      "parseMyDayState(readStoredMyDay()) ?? emptyMyDayState()",
     );
     expect(page).toContain(
       "localStorage.setItem(TODO_MY_DAY_KEY, formatMyDayState(next))",
     );
+    expect(page.match(/localStorage\.setItem\(TODO_MY_DAY_KEY/g)).toHaveLength(
+      1,
+    );
     expect(page).toContain("if (service.todosDemo) return;");
-    expect(page).toContain("reconcileLoadedMyDay(myDay, items, itemsLoaded, now)");
-    expect(page).toContain("toggleMyDaySelection(prev, item.id)");
+    expect(page).toContain("reconcileLoadedMyDay(");
+    expect(page).toContain("service.listPlannedTodos()");
+    expect(page).toContain(
+      "service.updateTodo(id, { planned_date: planned ? todayKey : null })",
+    );
+    expect(page).toContain("planned_date: inMyDay ? null : todayKey");
+    expect(page).toContain("...(joinMyDay ? { planned_date: todayKey } : {})");
+    // No local membership list remains in the page hooks.
+    for (const removed of [
+      "toggleMyDaySelection",
+      "removeMyDaySelection",
+      "promoteMyDayLeftover",
+      "dismissMyDayLeftover",
+      "myDaySelectedItems",
+      "selectedIds: myDayView.state.selectedIds",
+      "history={myDayView.state.history}",
+    ]) {
+      expect(page).not.toContain(removed);
+    }
+    // The stored shape is v3 prefs only; legacy v1/v2 states are read once
+    // and written onto the items as planned_date.
+    expect(myDay).toMatch(
+      /export type MyDayState = \{\s*version: 3;\s*day: string;\s*focusIds: string\[\];[\s\S]*?order: string\[\];\s*\};/,
+    );
+    expect(myDay).toMatch(
+      /export function formatMyDayState\(state: MyDayState\): string \{\s*return JSON\.stringify\(\{\s*version: 3,\s*day: state\.day,\s*focusIds: state\.focusIds,\s*order: state\.order,\s*\}\);\s*\}/,
+    );
+    expect(page).toContain("parseLegacyMyDayState(readStoredMyDay())");
+    expect(page).toContain("migrateLegacyMyDay(legacy, {");
+    expect(page).toContain(
+      "listExisting: (ids) => service.getTodoSubtrees(ids)",
+    );
+    expect(page).toContain(
+      "plan: (id, day) => service.updateTodo(id, { planned_date: day })",
+    );
+    expect(page).toContain("storeMyDay(legacyToMyDayState(legacy))");
+    expect(page).toContain("plannedLoaded && !legacyPending");
   });
 
   it("工作台显示今天与昨日待整理，保留原四个页签并新增会议页签", () => {
@@ -44,7 +113,33 @@ describe("我的今天接线", () => {
     expect(css).toContain(".todo-my-day-actions {");
   });
 
-  it("我的今天通过行首拖动手柄手动排序，只改本地 selectedIds 顺序", () => {
+  it("已完成的计划条目留在我的今天并显示删除线，不参与排序与重点", () => {
+    expect(workbench).toContain(
+      "已完成的条目保留在「我的今天」并显示删除线",
+    );
+    expect(workbench).toContain('className="todo-check todo-my-day-done"');
+    expect(workbench).toContain('(item.done ? " done" : "")');
+    expect(workbench).toContain(
+      'aria-label={`打开待办：${item.title}${item.done ? "，已完成" : mode === "selected" && focusIds.includes(item.id) ? "，今日重点" : ""}`}',
+    );
+    expect(workbench).toContain("mode === \"selected\" && !item.done && focusIds.includes(item.id)");
+    expect(workbench).toContain("{!item.done && (");
+    expect(workbench).toContain(
+      'data-tip="清除计划日期，不改截止日期"',
+    );
+    expect(workbench).toContain(
+      'data-tip="把计划日期设为今天，不改截止日期"',
+    );
+    expect(workbench).toContain(
+      'data-tip="清除计划日期，不再进入待整理"',
+    );
+    expect(css).toContain(
+      ".todo-row.done .todo-body b { color: var(--faint); text-decoration: line-through; }",
+    );
+    expect(css).toContain(".todo-my-day-row .todo-my-day-done { width: 16px; height: 16px; }");
+  });
+
+  it("我的今天通过行首拖动手柄手动排序，只改本地 order 顺序", () => {
     expect(workbench).toContain(
       "onReorder?: (id: string, targetIndex: number) => void;",
     );
@@ -73,11 +168,16 @@ describe("我的今天接线", () => {
     expect(workbench).not.toContain("下移");
     expect(workbench).not.toContain("在今天的清单中上移");
     expect(workbench).not.toContain("在今天的清单中下移");
+    expect(myDay).toContain("export function reorderMyDaySelection(");
+    expect(myDay).toContain("reorderByTargetIndex(state.order, id, targetIndex)");
     expect(page).toContain(
       "reorderMyDaySelection(myDayView.state, targetIndex, id)",
     );
     expect(page).toMatch(
       /storeMyDay\(\s*reorderMyDaySelection\(myDayView\.state, targetIndex, id\),\s*\)/,
+    );
+    expect(page).toContain(
+      "storeMyDay(toggleMyDayFocus(myDayView.state, id))",
     );
     expect(workbench).not.toContain("sort_order");
     expect(page).not.toContain("setTodoSortOrder");
@@ -130,25 +230,26 @@ describe("我的今天接线", () => {
     );
   });
 
-  it("我的今天显示预估负荷但不设置任意容量阈值", () => {
+  it("我的今天显示预估负荷但不设置任意容量阈值，已完成条目不再计入", () => {
     expect(workbench).toContain('from "./myDay"');
     expect(workbench).toContain("myDayEstimatedMinutes(selectedItems)");
     expect(workbench).toContain("aria-label={selectedLabel}");
     expect(workbench).toContain("预估 {selectedMinutes} 分钟");
+    expect(myDay).toContain("if (item.done) return total;");
     expect(workbench).not.toContain("overload");
     expect(workbench).not.toContain("budget");
   });
 
-  it("新待办在刷新后加入今天，避免旧 items 清掉新 ID", () => {
+  it("新建弹窗勾选保存并加入我的今天时，创建调用直接带上 planned_date", () => {
     expect(page).toContain(
       "const joinMyDay = quickAddJoinMyDay && quickAddCanJoinMyDay;",
     );
-    expect(page).toContain(".then((created) => {");
-    expect(page).toContain("return reload().then(() => {");
-    expect(page).toContain("if (joinMyDay && canJoinMyDay(created))");
+    expect(page).toContain("...(joinMyDay ? { planned_date: todayKey } : {})");
     expect(page).toContain(
-      "storeMyDay((prev) => toggleMyDaySelection(prev, created.id));",
+      "setDialog(null);\n        return reload();",
     );
+    expect(page).not.toContain("toggleMyDaySelection");
+    expect(page).not.toContain("if (joinMyDay && canJoinMyDay(created))");
     expect(page).toContain('aria-label="保存并加入我的今天"');
   });
 
@@ -159,10 +260,17 @@ describe("我的今天接线", () => {
     expect(workbench).toContain("aria-label={`标记为已完成：${parent.title}`}");
     expect(workbench).toContain("dueToday.map((entry) => row(entry, true))");
     expect(workbench).toContain("upcoming.map((entry) => row(entry))");
-    expect(page).toContain("selectedIds={myDayView.state.selectedIds}");
-    expect(page).toContain("onToggleJoin={(id) =>");
     expect(page).toContain(
-      "storeMyDay(toggleMyDaySelection(myDayView.state, id))",
+      "selectedIds={myDayItems.selected.map((item) => item.id)}",
+    );
+    expect(page).toContain(
+      "onToggleJoin={(id) => planTodo(id, !myDaySelectedIds.has(id))}",
+    );
+    expect(page).toContain("onToggleSelect={(id) => planTodo(id, false)}");
+    expect(page).toContain("onPromote={(id) => planTodo(id, true)}");
+    expect(page).toContain("onDismiss={(id) => planTodo(id, false)}");
+    expect(workbench).toContain(
+      'data-tip="把计划日期设为今天，不改截止日期"',
     );
     expect(css).toContain(".todo-workbench-actions {");
     expect(css).toContain(".todo-workbench-actions button:disabled {");
@@ -182,9 +290,10 @@ describe("我的今天接线", () => {
     expect(page).toContain("aria-pressed={inMyDay}");
     expect(page).toContain("CalendarCheck");
     expect(page).toContain("CalendarPlus");
-    expect(page).toContain("已加入我的今天，可在「日历」查看");
-    expect(page).toContain("已移出我的今天");
+    expect(page).toContain("已加入我的今天，可在「日历」查看：${item.title}");
+    expect(page).toContain("已移出我的今天：${item.title}");
     expect(page).toContain("onToast?.(");
+    expect(page).toContain("planned_date: inMyDay ? null : todayKey");
     expect(app).toContain("onToast={setToast}");
     expect(css).toContain(
       '.todo-actions button.todo-my-day-toggle[aria-pressed="true"] {',
@@ -255,24 +364,25 @@ describe("我的今天接线", () => {
     );
   });
 
-  it("日历在今天显示我的今天（含子项）与重点，拖放成功后才移出选择", () => {
+  it("日历按 planned_date 在今天与过去日期显示计划，拖放成功后才清除计划日期", () => {
     const calendarStart = page.indexOf("<TodoCalendar");
     expect(calendarStart).toBeGreaterThanOrEqual(0);
     const calendarEnd = page.indexOf("/>", calendarStart);
     expect(calendarEnd).toBeGreaterThan(calendarStart);
     const calendarBlock = page.slice(calendarStart, calendarEnd + 2);
+    expect(calendarBlock).toContain("plannedItems={plannedItems}");
     expect(calendarBlock).toContain(
-      "selectedIds={myDayView.state.selectedIds}",
+      "plannedOrder={myDayView.state.order}",
     );
     expect(calendarBlock).toContain("focusIds={myDayView.state.focusIds}");
-    expect(calendarBlock).toContain("history={myDayView.state.history}");
-    expect(calendarBlock).toMatch(
-      /onRemoveFromMyDay=\{\(id\)\s*=>[\s\S]*removeMyDaySelection\(prev,\s*id\)/,
+    expect(calendarBlock).toContain(
+      "onRemoveFromMyDay={(id) => planTodo(id, false)}",
     );
     expect(calendarBlock).toMatch(/onMove=\{\(item,\s*day\)\s*=>\s*run\(/);
-    expect(calendar).toContain("myDaySelectedItems(items, selectedIds)");
+    expect(calendar).toContain("plannedTodayItems(plannedItems, today)");
+    expect(calendar).toContain("orderedMyDayItems(");
     expect(calendar).toMatch(
-      /mergeMyDayIntoDay\(\s*day,\s*today,\s*dayItems,\s*myDayItems,?\s*\)/,
+      /mergeMyDayIntoDay\(\s*day,\s*today,\s*dayItems,\s*plannedToday,?\s*\)/,
     );
     expect(calendar).toContain("mergePlannedIntoDay(");
     expect(calendar).toContain("planned-history");
@@ -290,14 +400,30 @@ describe("我的今天接线", () => {
     expect(calendar.match(/onRemoveFromMyDay\?\.\(item\.id\)/g)).toHaveLength(
       2,
     );
-    expect(calendar.match(/data-tip="移出今天，不改截止日期"/g)).toHaveLength(
-      2,
-    );
+    expect(
+      calendar.match(/data-tip="移出今天，只清除计划日期"/g),
+    ).toHaveLength(2);
     expect(calendar).toContain("移出今天：${item.title}");
+    // Completed planned rows stay visible but cannot be dragged or focused.
+    expect(calendar).toContain(
+      "const draggable = !item.parent_id && !historical && !item.done;",
+    );
+    expect(calendar).toContain('(item.done ? " done" : "")');
+    expect(
+      calendar.match(
+        /focus=\{focusSet\.has\(item\.id\) && !historical && !item\.done\}/g,
+      ),
+    ).toHaveLength(3);
     expect(css).toContain(".todo-cal-chip.my-day,");
     expect(css).toContain(".todo-legend-spine");
     expect(css).toContain(".todo-cal-unplan {");
     expect(css).toContain(".todo-cal-unplan-day {");
     expect(css).toContain(".todo-legend-focus");
+    expect(css).toContain(
+      ".todo-cal-chip.done .meeting-chip-title { text-decoration: line-through; }",
+    );
+    expect(css).toContain(
+      ".todo-cal-day-card.done .meeting-day-title-row strong {",
+    );
   });
 });

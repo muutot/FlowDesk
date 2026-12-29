@@ -45,6 +45,18 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
     const patched = await service.updateTodo(createdFirst.id, {
       notes: "备注内容",
       due_date: "2026-12-11",
+      planned_date: "2026-12-09",
+    });
+    // 加入今天 records a planned calendar day on the item itself: list_planned
+    // returns planned rows, clearing removes the row, and the plan survives the
+    // export/import round-trip below.
+    const plannedAfterSet = await service.listPlannedTodos();
+    const plannedCleared = await service.updateTodo(createdFirst.id, {
+      planned_date: null,
+    });
+    const plannedAfterClear = await service.listPlannedTodos();
+    const plannedRestored = await service.updateTodo(createdFirst.id, {
+      planned_date: "2026-12-09",
     });
     const withProgress = await service.addTodoProgress(
       createdFirst.id,
@@ -238,7 +250,11 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       importedTodoCount === importPreview.total &&
       restoredImportCount === beforeImport.length &&
       afterImportRestore.length === beforeImport.length &&
-      afterImportRestoreIds === beforeImportIds;
+      afterImportRestoreIds === beforeImportIds &&
+      afterImportRestore.some(
+        (item) =>
+          item.id === createdFirst.id && item.planned_date === "2026-12-09",
+      );
     const archiveCandidate = await service.createTodo({
       title: "归档快照候选",
     });
@@ -274,6 +290,14 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
         createdSecond.tags[0] === "工作" &&
         patched.notes === "备注内容" &&
         patched.due_date === "2026-12-11" &&
+        patched.planned_date === "2026-12-09" &&
+        plannedAfterSet.some(
+          (item) =>
+            item.id === createdFirst.id && item.planned_date === "2026-12-09",
+        ) &&
+        plannedCleared.planned_date === null &&
+        !plannedAfterClear.some((item) => item.id === createdFirst.id) &&
+        plannedRestored.planned_date === "2026-12-09" &&
         withProgress.progress.length === 1 &&
         withProgress.progress[0].text === "写完一半" &&
         childDone.item.done &&
@@ -342,6 +366,10 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
         archiveSnapshotOk,
       created: [createdFirst, createdSecond],
       patched,
+      plannedAfterSet: plannedAfterSet.length,
+      plannedCleared: plannedCleared.planned_date,
+      plannedAfterClear: plannedAfterClear.length,
+      plannedRestored: plannedRestored.planned_date,
       progress: withProgress.progress.length,
       parentOnPartial: parentOnPartial?.done ?? null,
       cascadedOnFinal: finalStep.cascaded.length,

@@ -24,9 +24,9 @@ describe("多层子项：存储与导出", () => {
     expect(todos).toContain("export const TODO_DEPTH_ERROR");
   });
 
-  it("日历普通分桶只展示顶层条目，我的今天选中的子项显示在今天的格子里", () => {
+  it("日历普通分桶只展示顶层条目，计划日期是今天的子项显示在今天的格子里", () => {
     expect(calendar).toContain("items.filter((item) => !item.parent_id)");
-    expect(calendar).toContain("myDaySelectedItems(items, selectedIds)");
+    expect(calendar).toContain("plannedTodayItems(plannedItems, today)");
     expect(calendar).toContain("mergeMyDayIntoDay(");
   });
 });

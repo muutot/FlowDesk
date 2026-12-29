@@ -61,8 +61,12 @@ describe("清单页新增弹窗", () => {
       page.indexOf("const saveEdit"),
     );
     expect(add.indexOf("if (busy) return;")).toBeGreaterThan(-1);
-    const thenStart = add.indexOf(".then((created) => {");
-    const reloadAt = add.indexOf("return reload().then(() => {");
+    // 保存并加入我的今天 is part of the same create call as a planned_date.
+    expect(add).toContain("...(joinMyDay ? { planned_date: todayKey } : {})");
+    expect(add).not.toContain("storeMyDay");
+    expect(add).not.toContain("toggleMyDaySelection");
+    const thenStart = add.indexOf(".then(() => {");
+    const reloadAt = add.indexOf("return reload();");
     expect(thenStart).toBeGreaterThan(-1);
     expect(reloadAt).toBeGreaterThan(thenStart);
     const success = add.slice(thenStart, reloadAt);

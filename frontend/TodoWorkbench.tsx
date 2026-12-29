@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
-import { GripVertical, Star } from "lucide-react";
+import { Check, GripVertical, Star } from "lucide-react";
 import { myDayEstimatedMinutes } from "./myDay";
 import {
   commitDragSession,
@@ -21,7 +21,7 @@ import {
 } from "./todos";
 
 const MY_DAY_HINT =
-  "这是本地当天选择；加入和移出都不会修改截止日期，未做完的选择次日进入待整理。拖动条目左侧的手柄调整执行顺序，也可聚焦手柄后按 ↑ / ↓。";
+  "加入今天会把条目的计划日期设为当天并随条目保存，移出只清除计划日期，都不会修改截止日期；已完成的条目保留在「我的今天」并显示删除线；未做完的次日进入「昨日待整理」。拖动条目左侧的手柄调整执行顺序，也可聚焦手柄后按 ↑ / ↓。";
 const DUE_HINT = "截止日期算到当天结束；填了截止时间的条目过了那一刻即算逾期。";
 
 type WorkbenchProps = {
@@ -312,7 +312,7 @@ export default function TodoWorkbench({
               type="button"
               aria-pressed={selectedIds.includes(parent.id)}
               aria-label={`${selectedIds.includes(parent.id) ? "移出今天" : "加入今天"}：${parent.title}`}
-              data-tip="只改本地今天选择，不改截止日期"
+              data-tip="把计划日期设为今天，不改截止日期"
               disabled={busy || !canJoinMyDay(parent)}
               onClick={() => onToggleJoin?.(parent.id)}
             >
@@ -344,57 +344,66 @@ export default function TodoWorkbench({
       data-todo-id={mode === "selected" ? item.id : undefined}
       className={
         "todo-row todo-my-day-row" +
+        (item.done ? " done" : "") +
         (mode === "selected" && dropTargetId === item.id ? " drop-target" : "")
       }
     >
-      {mode === "selected" && (
-        <button
-          type="button"
-          className="todo-drag-handle"
-          aria-label={`拖动排序：${item.title}，第 ${index + 1} 项，共 ${total} 项`}
-          aria-keyshortcuts="ArrowUp ArrowDown"
-          data-tip="按住拖动排序，或聚焦后按 ↑ / ↓ 调整"
-          data-window-drag-block
-          data-todo-drag-pointer={
-            draggingHandleId === item.id ? "true" : undefined
-          }
-          draggable={false}
-          disabled={busy || total < 2}
-          onPointerDown={(e) => onDragHandlePointerDown(e, item)}
-          onKeyDown={(e) => {
-            if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
-            e.preventDefault();
-            const action = reorderKeyAction({
-              key: e.key,
-              index,
-              total,
-              title: item.title,
-              busy,
-              dragging: dragSessionRef.current !== null,
-              canReorder: onReorder !== undefined,
-            });
-            if (action.status === "ignore" || action.status === "blocked")
-              return;
-            if (action.status === "boundary") {
-              setReorderStatus(action.message);
-              return;
+      {mode === "selected" &&
+        (item.done ? (
+          // Completed rows stay in 我的今天 with the shared `.done` strike
+          // styling; a static check replaces the drag handle because only
+          // unfinished rows can be reordered.
+          <span className="todo-check todo-my-day-done" aria-hidden="true">
+            <Check size={12} />
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="todo-drag-handle"
+            aria-label={`拖动排序：${item.title}，第 ${index + 1} 项，共 ${total} 项`}
+            aria-keyshortcuts="ArrowUp ArrowDown"
+            data-tip="按住拖动排序，或聚焦后按 ↑ / ↓ 调整"
+            data-window-drag-block
+            data-todo-drag-pointer={
+              draggingHandleId === item.id ? "true" : undefined
             }
-            if (!onReorder) return;
-            tipSyncRef.current = true;
-            announceReorder(item.title, action.targetIndex, total);
-            onReorder(item.id, action.targetIndex);
-          }}
-        >
-          <GripVertical size={13} aria-hidden="true" />
-        </button>
-      )}
+            draggable={false}
+            disabled={busy || total < 2}
+            onPointerDown={(e) => onDragHandlePointerDown(e, item)}
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+              e.preventDefault();
+              const action = reorderKeyAction({
+                key: e.key,
+                index,
+                total,
+                title: item.title,
+                busy,
+                dragging: dragSessionRef.current !== null,
+                canReorder: onReorder !== undefined,
+              });
+              if (action.status === "ignore" || action.status === "blocked")
+                return;
+              if (action.status === "boundary") {
+                setReorderStatus(action.message);
+                return;
+              }
+              if (!onReorder) return;
+              tipSyncRef.current = true;
+              announceReorder(item.title, action.targetIndex, total);
+              onReorder(item.id, action.targetIndex);
+            }}
+          >
+            <GripVertical size={13} aria-hidden="true" />
+          </button>
+        ))}
       <button
         type="button"
         className="todo-body todo-my-day-body"
-        aria-label={`打开待办：${item.title}${mode === "selected" && focusIds.includes(item.id) ? "，今日重点" : ""}`}
+        aria-label={`打开待办：${item.title}${item.done ? "，已完成" : mode === "selected" && focusIds.includes(item.id) ? "，今日重点" : ""}`}
         onClick={() => onOpen(item)}
       >
-        {mode === "selected" && focusIds.includes(item.id) && (
+        {mode === "selected" && !item.done && focusIds.includes(item.id) && (
           <Star
             size={11}
             className="todo-my-day-focus"
@@ -414,19 +423,22 @@ export default function TodoWorkbench({
       <span className="todo-my-day-actions">
         {mode === "selected" ? (
           <>
-            <button
-              type="button"
-              aria-pressed={focusIds.includes(item.id)}
-              aria-label={`${focusIds.includes(item.id) ? "取消今日重点" : "设为今日重点"}：${item.title}`}
-              data-tip="最多选三项重点"
-              onClick={() => onToggleFocus?.(item.id)}
-            >
-              重点
-            </button>
+            {!item.done && (
+              <button
+                type="button"
+                aria-pressed={focusIds.includes(item.id)}
+                aria-label={`${focusIds.includes(item.id) ? "取消今日重点" : "设为今日重点"}：${item.title}`}
+                data-tip="最多选三项重点"
+                onClick={() => onToggleFocus?.(item.id)}
+              >
+                重点
+              </button>
+            )}
             <button
               type="button"
               aria-label={`移出今天：${item.title}`}
-              data-tip="只移除当天选择，不改截止日期"
+              data-tip="清除计划日期，不改截止日期"
+              disabled={busy}
               onClick={() => onToggleSelect?.(item.id)}
             >
               移出
@@ -437,7 +449,8 @@ export default function TodoWorkbench({
             <button
               type="button"
               aria-label={`加入今天：${item.title}`}
-              data-tip="加入今天，不改截止日期"
+              data-tip="把计划日期设为今天，不改截止日期"
+              disabled={busy}
               onClick={() => onPromote?.(item.id)}
             >
               加入今天
@@ -445,6 +458,8 @@ export default function TodoWorkbench({
             <button
               type="button"
               aria-label={`不再提醒：${item.title}`}
+              data-tip="清除计划日期，不再进入待整理"
+              disabled={busy}
               onClick={() => onDismiss?.(item.id)}
             >
               忽略

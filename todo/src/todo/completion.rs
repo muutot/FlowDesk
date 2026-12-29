@@ -140,6 +140,10 @@ pub(super) fn set_done(store: &TodoStore, id: &str, done: bool) -> Result<TodoDo
         occurrence.created_at = Local::now().to_rfc3339();
         occurrence.due_date = Some(next_date);
         occurrence.recurrence_anchor_day = anchor_day;
+        // The finished occurrence keeps its planned day so that day's plan
+        // still shows it; the next cycle starts unplanned until the user
+        // adds it to a day.
+        occurrence.planned_date = None;
         occurrence.progress = Vec::new();
         next.push(occurrence);
         generated_occurrence = true;

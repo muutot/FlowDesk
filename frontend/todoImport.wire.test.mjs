@@ -66,8 +66,8 @@ describe("待办导入安全接线", () => {
     const rustVersion = Number(
       todo.match(/pub const TODO_SCHEMA_VERSION: u32 = (\d+);/)?.[1],
     );
-    expect(frontendMax).toBe(9);
-    expect(rustVersion).toBe(9);
+    expect(frontendMax).toBe(10);
+    expect(rustVersion).toBe(10);
     expect(rustVersion).toBe(frontendMax);
     expect(helper).toContain("file.version > TODO_IMPORT_MAX_VERSION");
   });

@@ -6,8 +6,9 @@ import { Panel } from "./components";
 import {
   mergeMyDayIntoDay,
   mergePlannedIntoDay,
-  myDaySelectedItems,
+  orderedMyDayItems,
   performCalendarDrop,
+  plannedTodayItems,
   resolveCalendarDrop,
 } from "./myDay";
 import {
@@ -26,7 +27,6 @@ import {
 } from "./todos";
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
-const EMPTY_HISTORY: Readonly<Record<string, string[]>> = {};
 
 function weekdayLabelOf(day: string): string {
   const date = new Date(day + "T12:00:00");
@@ -35,13 +35,13 @@ function weekdayLabelOf(day: string): string {
 
 /**
  * Week/month chip. Focus items keep the state border but show a gold star in
- * place of the generic dot; My Today items carry a lavender left spine and
- * wash instead of an extra outline, plus a remove button to cancel the today
- * selection. Past-day plan history (items added to that cell only by history,
- * not by the due/created bucket) uses a dashed lavender spine and is read-only
- * (not draggable, no remove button) because it records what was planned that
- * day rather than today's live selection. Dragging records the source cell so
- * dropping a planned item elsewhere can move it off today.
+ * place of the generic dot; My Today items (planned for today) carry a
+ * lavender left spine and wash instead of an extra outline, plus a remove
+ * button to clear the planned day. Past-day plans (rows whose planned_date is
+ * that day and that the due/created bucket does not already place there) use a
+ * dashed lavender spine and are read-only (not draggable, no remove button)
+ * because they record what was planned that day. Dragging records the source
+ * cell so dropping a planned item elsewhere can clear its planned day.
  */
 export function TodoCalendarChip({
   item,
@@ -63,7 +63,8 @@ export function TodoCalendarChip({
   const state = dueState(item);
   const time = item.due_time ? item.due_time.slice(0, 5) : "";
   const removable = myDay && Boolean(onRemoveFromMyDay);
-  const draggable = !item.parent_id && !historical;
+  // Completed rows stay visible (struck through) but are read-only history.
+  const draggable = !item.parent_id && !historical && !item.done;
   return (
     <div className={"todo-cal-chip-wrap" + (removable ? " has-unplan" : "")}>
       <button
@@ -112,7 +113,7 @@ export function TodoCalendarChip({
           type="button"
           className="todo-cal-unplan"
           aria-label={`移出今天：${item.title}`}
-          data-tip="移出今天，不改截止日期"
+          data-tip="移出今天，只清除计划日期"
           onClick={() => onRemoveFromMyDay?.(item.id)}
         >
           <X size={11} aria-hidden="true" />
@@ -123,9 +124,10 @@ export function TodoCalendarChip({
 }
 
 /** Day view card; My Today and focus markers sit beside the title. My Today
- *  cards also get a 移出今天 button beside the card to cancel the selection
- *  without changing the due date. Past-day plan history shows a read-only
- *  当日计划 badge instead. */
+ *  cards also get a 移出今天 button beside the card to clear the planned date
+ *  without changing the due date. Past-day planned rows show a read-only
+ *  当日计划 badge instead. Completed rows keep their card and show struck
+ *  through. */
 export function TodoCalendarDayCard({
   item,
   focus,
@@ -215,7 +217,7 @@ export function TodoCalendarDayCard({
           type="button"
           className="todo-cal-unplan-day"
           aria-label={`移出今天：${item.title}`}
-          data-tip="移出今天，不改截止日期"
+          data-tip="移出今天，只清除计划日期"
           onClick={() => onRemoveFromMyDay?.(item.id)}
         >
           <X size={12} aria-hidden="true" />
@@ -231,20 +233,20 @@ export function TodoCalendarDayCard({
  * visual language as the meetings calendar, with todo state colors and
  * drag-to-reschedule. Every cell is derived from the due date, falling back to
  * the day it was created, so an undated item is still findable in "what did I
- * add that week" without inventing a due date. My Today selections are the
- * exception: they appear on today's cell (sub-items included) ahead of that
- * day's bucket, with focus items marked. After rollover each past day keeps
- * its snapshot in `history` and shows it on that day's cell: items the bucket
- * does not already place there appear as a read-only 当日计划 overlay, so
- * yesterday's plan does not vanish at midnight.
+ * add that week" without inventing a due date. Planned rows are the exception:
+ * rows whose `planned_date` is today appear on today's cell (sub-items
+ * included) ahead of that day's bucket, with focus items marked. Rows whose
+ * `planned_date` is an earlier visible day appear there as a read-only 当日计划
+ * overlay (completed rows included, struck through), so yesterday's plan does
+ * not vanish at midnight without any local snapshot.
  */
 export default function TodoCalendar({
   items,
   onOpen,
   onMove,
-  selectedIds = [],
+  plannedItems = [],
+  plannedOrder = [],
   focusIds = [],
-  history = EMPTY_HISTORY,
   onRemoveFromMyDay,
   initialScale = "week",
   initialAnchor,
@@ -255,10 +257,11 @@ export default function TodoCalendar({
     item: TodoItem,
     day: string,
   ) => void | boolean | Promise<void | boolean>;
-  selectedIds?: string[];
+  /** Non-archived rows that carry a planned_date (completed rows included). */
+  plannedItems?: TodoItem[];
+  /** Manual order of today's planned rows (from the My Today state). */
+  plannedOrder?: readonly string[];
   focusIds?: string[];
-  /** Per-day past plans (myDay history: day -> selected ids in manual order). */
-  history?: Readonly<Record<string, string[]>>;
   onRemoveFromMyDay?: (id: string) => void;
   initialScale?: CalendarScale;
   initialAnchor?: string;
@@ -297,57 +300,61 @@ export default function TodoCalendar({
     [parents, start, end],
   );
 
-  const myDayItems = useMemo(
-    () => myDaySelectedItems(items, selectedIds),
-    [items, selectedIds],
+  const plannedToday = useMemo(
+    () =>
+      orderedMyDayItems(plannedTodayItems(plannedItems, today), plannedOrder),
+    [plannedItems, plannedOrder, today],
   );
   const myDayVisible = today >= start && today <= end;
   const myDayIds = useMemo(
-    () => new Set(myDayItems.map((item) => item.id)),
-    [myDayItems],
+    () => new Set(plannedToday.map((item) => item.id)),
+    [plannedToday],
   );
-  // Past-day plan history. Today keeps rendering the live selection; history
-  // for today only shows when the clock was moved back after a rollover (so no
-  // live selection exists), and future keys are ignored as well. Items the
+  // Past planned days inside the rendered range. Today keeps rendering the
+  // live planned rows above; future planned dates are ignored, and rows the
   // day's due/created bucket already contains keep their regular chip (still
-  // draggable); only items added to the cell purely by history are read-only.
+  // draggable). Only rows placed purely by their planned_date are read-only.
   const historyByDay = useMemo(() => {
     const byDay = new Map<string, { items: TodoItem[]; ids: Set<string> }>();
-    for (const [day, ids] of Object.entries(history)) {
-      if (day < start || day > end || day > today) continue;
-      if (day === today && myDayItems.length > 0) continue;
-      const planned = myDaySelectedItems(items, ids);
-      if (planned.length === 0) continue;
+    for (const item of plannedItems) {
+      const day = item.planned_date;
+      if (!day || item.archived) continue;
+      if (day < start || day > end || day >= today) continue;
+      let entry = byDay.get(day);
+      if (!entry) {
+        entry = { items: [], ids: new Set() };
+        byDay.set(day, entry);
+      }
+      entry.items.push(item);
+    }
+    for (const [day, entry] of byDay) {
       const bucketIds = new Set(
         (buckets.get(day) ?? []).map((item) => item.id),
       );
-      byDay.set(day, {
-        items: planned,
-        ids: new Set(
-          planned
-            .filter((item) => !bucketIds.has(item.id))
-            .map((item) => item.id),
-        ),
-      });
+      entry.ids = new Set(
+        entry.items
+          .filter((item) => !bucketIds.has(item.id))
+          .map((item) => item.id),
+      );
     }
     return byDay;
-  }, [history, items, start, end, today, buckets, myDayItems]);
+  }, [plannedItems, start, end, today, buckets]);
   const focusSet = useMemo(() => new Set(focusIds), [focusIds]);
 
   const visibleCount = useMemo(() => {
     const ids = new Set<string>();
     for (const list of buckets.values())
       for (const item of list) ids.add(item.id);
-    if (myDayVisible) for (const item of myDayItems) ids.add(item.id);
+    if (myDayVisible) for (const item of plannedToday) ids.add(item.id);
     for (const entry of historyByDay.values())
       for (const item of entry.items) ids.add(item.id);
     return ids.size;
-  }, [buckets, myDayItems, myDayVisible, historyByDay]);
+  }, [buckets, plannedToday, myDayVisible, historyByDay]);
 
   const dayList = (day: string) => {
     const dayItems = buckets.get(day) ?? [];
-    if (day === today && myDayVisible && myDayItems.length > 0) {
-      return mergeMyDayIntoDay(day, today, dayItems, myDayItems);
+    if (day === today && myDayVisible && plannedToday.length > 0) {
+      return mergeMyDayIntoDay(day, today, dayItems, plannedToday);
     }
     const planned = historyByDay.get(day);
     return planned ? mergePlannedIntoDay(dayItems, planned.items) : dayItems;
@@ -468,11 +475,11 @@ export default function TodoCalendar({
       }
       title="待办日历"
       eyebrow="CALENDAR"
-      hint="拖动顶层条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。“我的今天”选中的条目（含子项）显示在今天的格子里并排在最前，以淡紫色左侧标记区分，★ 为今日重点；跨天后当天选中的条目会作为「当日计划」以淡紫色虚线保留在原日期的格子里（只读，点击可打开详情；已按截止或创建日期落在那天的条目仍可拖动）。点条目上的 × 或「移出今天」只取消当天选择，不改截止日期；从今天的格子拖到其他日期会在改期成功后同时移出“我的今天”。子项请在详情中改期，点击条目打开详情。"
+      hint="拖动顶层条目到其他日期可改期；格子按截止日期落位，没有截止日期的条目落在创建当天，方便回看“那天加了什么”。“加入今天”会把条目的计划日期设为当天并随条目保存，计划日期是今天的条目（含子项）显示在今天的格子里并排在最前，以淡紫色左侧标记区分，★ 为今日重点；已完成但仍计划在今天的条目留在「我的今天」里并显示删除线。其他日期按计划日期显示「当日计划」（淡紫色虚线，只读，已按截止或创建日期落在那天的条目仍可拖动，已完成的条目不可拖动）。点条目上的 × 或「移出今天」只清除计划日期，不改截止日期；从今天的格子拖到其他日期会在改期成功后同时移出“我的今天”。子项请在详情中改期，点击条目打开详情。"
     >
       {calendarBar}
 
-      {items.length === 0 && (
+      {items.length === 0 && visibleCount === 0 && (
         <p className="meeting-empty-hint">
           还没有待办；先在清单页添加一条，它会按截止日期出现在日历里。
         </p>
@@ -490,7 +497,7 @@ export default function TodoCalendar({
                   <TodoCalendarDayCard
                     key={item.id}
                     item={item}
-                    focus={focusSet.has(item.id) && !historical}
+                    focus={focusSet.has(item.id) && !historical && !item.done}
                     myDay={myDayIds.has(item.id) && !historical}
                     historical={historical}
                     onOpen={onOpen}
@@ -558,7 +565,7 @@ export default function TodoCalendar({
                               key={item.id}
                               item={item}
                               day={day}
-                              focus={focusSet.has(item.id) && !historical}
+                              focus={focusSet.has(item.id) && !historical && !item.done}
                               myDay={myDayIds.has(item.id) && !historical}
                               historical={historical}
                               onOpen={onOpen}
@@ -617,7 +624,7 @@ export default function TodoCalendar({
                           key={item.id}
                           item={item}
                           day={day}
-                          focus={focusSet.has(item.id) && !historical}
+                          focus={focusSet.has(item.id) && !historical && !item.done}
                           myDay={myDayIds.has(item.id) && !historical}
                           historical={historical}
                           onOpen={onOpen}

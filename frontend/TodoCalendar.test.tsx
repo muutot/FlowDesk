@@ -35,6 +35,7 @@ const item = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
   done_at: null,
   due_date: null,
   due_time: null,
+  planned_date: null,
   repeat_rule: null,
   duration_minutes: null,
   reminder_lead_seconds: null,
@@ -62,7 +63,7 @@ const chipMarkup = (html: string, id: string) => {
 
 const countOf = (text: string, needle: string) => text.split(needle).length - 1;
 
-const weekItems = (): TodoItem[] => {
+const allWeekItems = (): TodoItem[] => {
   const today = todayKeyOf(new Date());
   const start = weekStart(today);
   const otherDayInWeek = today === start ? shiftDay(today, 1) : start;
@@ -73,6 +74,7 @@ const weekItems = (): TodoItem[] => {
       title: "子项计划",
       parent_id: "parent",
       due_date: otherDayInWeek,
+      planned_date: today,
     }),
     item("plain-child", {
       title: "未选子项",
@@ -83,31 +85,43 @@ const weekItems = (): TodoItem[] => {
       title: "未来重点",
       due_date: otherDayInWeek,
       due_time: "18:00",
+      planned_date: today,
     }),
-    item("undated", { title: "无日期计划" }),
-    item("done-selected", { title: "已完成计划", done: true }),
+    item("undated", { title: "无日期计划", planned_date: today }),
+    item("done-selected", {
+      title: "已完成计划",
+      done: true,
+      planned_date: today,
+    }),
     item("other", { title: "普通待办", due_date: otherDayInWeek }),
   ];
 };
-const selectedIds = [
-  "selected-child",
+// Mirrors the production loaders: `items` holds active rows only, while
+// `plannedItems` also carries completed rows that still have a planned day.
+const activeOf = (rows: TodoItem[]) => rows.filter((row) => !row.done);
+const plannedOf = (rows: TodoItem[]) =>
+  rows.filter((row) => !row.archived && Boolean(row.planned_date));
+const plannedOrder = [
   "focus-future",
+  "selected-child",
   "undated",
   "done-selected",
   "missing",
 ];
-const focusIds = ["focus-future"];
+// A stale focus id for a completed row must never win over the done state.
+const focusIds = ["focus-future", "done-selected"];
 
 describe("待办日历显示「我的今天」与重点", () => {
   const renderWeek = () => {
-    const items = weekItems();
+    const rows = allWeekItems();
     const today = todayKeyOf(new Date());
     const start = weekStart(today);
     const otherDayInWeek = today === start ? shiftDay(today, 1) : start;
     const html = renderToStaticMarkup(
       <TodoCalendar
-        items={items}
-        selectedIds={selectedIds}
+        items={activeOf(rows)}
+        plannedItems={plannedOf(rows)}
+        plannedOrder={plannedOrder}
         focusIds={focusIds}
         onOpen={() => {}}
         onMove={() => {}}
@@ -116,10 +130,16 @@ describe("待办日历显示「我的今天」与重点", () => {
     return { html, today, otherDayInWeek };
   };
 
-  it("今天的格子按手动顺序显示我的今天（含子项），再显示当天到期项", () => {
+  it("今天的格子按手动顺序显示我的今天（含子项与已完成），再显示当天到期项", () => {
     const { html, today } = renderWeek();
     const todayColumn = columnHtml(html, today);
-    const ids = ["selected-child", "focus-future", "undated", "due-today"];
+    const ids = [
+      "focus-future",
+      "selected-child",
+      "undated",
+      "done-selected",
+      "due-today",
+    ];
     const positions = ids.map((id) =>
       todayColumn.indexOf(`data-todo-id="${id}"`),
     );
@@ -127,7 +147,6 @@ describe("待办日历显示「我的今天」与重点", () => {
       expect(position).toBeGreaterThanOrEqual(0);
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
     expect(todayColumn).not.toContain('data-todo-id="plain-child"');
-    expect(html).not.toContain('data-todo-id="done-selected"');
     expect(html).not.toContain('data-todo-id="missing"');
   });
 
@@ -135,16 +154,17 @@ describe("待办日历显示「我的今天」与重点", () => {
     const { html, today } = renderWeek();
     const todayColumn = columnHtml(html, today);
     for (const id of [
-      "selected-child",
       "focus-future",
+      "selected-child",
       "undated",
+      "done-selected",
       "due-today",
     ]) {
       expect(countOf(todayColumn, `data-todo-id="${id}"`)).toBe(1);
     }
   });
 
-  it("重点条目带星标与 focus 类，非重点选中项只带 my-day 类，子项不可拖", () => {
+  it("重点条目带星标与 focus 类，子项与已完成项不可拖且不显示重点", () => {
     const { html, today } = renderWeek();
     const todayColumn = columnHtml(html, today);
     const focusChip = chipMarkup(todayColumn, "focus-future");
@@ -164,6 +184,18 @@ describe("待办日历显示「我的今天」与重点", () => {
     expect(childChip).not.toContain("今日重点");
     expect(childChip).toContain('draggable="false"');
 
+    const doneChip = chipMarkup(todayColumn, "done-selected");
+    expect(doneChip).toContain(" done");
+    expect(doneChip).toContain(" my-day");
+    expect(doneChip).not.toContain(" focus");
+    expect(doneChip).not.toContain("今日重点");
+    expect(doneChip).not.toContain('data-todo-focus="true"');
+    expect(doneChip).toContain('data-todo-my-day="true"');
+    expect(doneChip).toContain("lucide-check");
+    expect(doneChip).not.toContain("lucide-star");
+    expect(doneChip).toContain("，我的今天");
+    expect(doneChip).toContain('draggable="false"');
+
     const plainChip = chipMarkup(todayColumn, "due-today");
     expect(plainChip).not.toContain(" my-day");
     expect(plainChip).not.toContain(" focus");
@@ -175,17 +207,18 @@ describe("待办日历显示「我的今天」与重点", () => {
     expect(otherColumn).toContain('data-todo-id="focus-future"');
     expect(otherColumn).toContain('data-todo-id="other"');
     expect(otherColumn).not.toContain('data-todo-id="selected-child"');
+    expect(otherColumn).not.toContain('data-todo-id="done-selected"');
     expect(chipMarkup(otherColumn, "focus-future")).toContain(" focus");
   });
 
   it("本视图计数按去重后的条目计算", () => {
     const { html } = renderWeek();
-    // due-today、selected-child、focus-future、undated、other 共 5 条；
-    // focus-future 同时落在今天与截止日，只算一次。
-    expect(html).toContain("本视图 5 条");
+    // due-today、selected-child、focus-future、undated、done-selected、other
+    // 共 6 条；focus-future 同时落在今天与截止日，只算一次。
+    expect(html).toContain("本视图 6 条");
   });
 
-  it("图例包含我的今天与重点，并用左侧强调条表示我的今天", () => {
+  it("图例包含我的今天、当日计划与重点，并用左侧强调条表示我的今天", () => {
     const { html } = renderWeek();
     expect(html).toContain("todo-legend-myday");
     expect(html).toContain("todo-legend-focus");
@@ -195,15 +228,16 @@ describe("待办日历显示「我的今天」与重点", () => {
     expect(html).toContain("重点");
   });
 
-  it("我的今天条目带移出按钮，普通条目没有，条目仍只出现一次", () => {
-    const items = weekItems();
+  it("我的今天条目带移出按钮，普通条目没有，已完成条目也可移出", () => {
+    const rows = allWeekItems();
     const today = todayKeyOf(new Date());
     const start = weekStart(today);
     const otherDayInWeek = today === start ? shiftDay(today, 1) : start;
     const html = renderToStaticMarkup(
       <TodoCalendar
-        items={items}
-        selectedIds={selectedIds}
+        items={activeOf(rows)}
+        plannedItems={plannedOf(rows)}
+        plannedOrder={plannedOrder}
         focusIds={focusIds}
         onOpen={() => {}}
         onMove={() => {}}
@@ -212,11 +246,12 @@ describe("待办日历显示「我的今天」与重点", () => {
     );
     const todayColumn = columnHtml(html, today);
     expect(todayColumn).toContain('class="todo-cal-chip-wrap has-unplan"');
-    expect(countOf(todayColumn, 'class="todo-cal-unplan"')).toBe(3);
+    expect(countOf(todayColumn, 'class="todo-cal-unplan"')).toBe(4);
     expect(todayColumn).toContain('aria-label="移出今天：未来重点"');
     expect(todayColumn).toContain('aria-label="移出今天：子项计划"');
     expect(todayColumn).toContain('aria-label="移出今天：无日期计划"');
-    expect(todayColumn).toContain('data-tip="移出今天，不改截止日期"');
+    expect(todayColumn).toContain('aria-label="移出今天：已完成计划"');
+    expect(todayColumn).toContain('data-tip="移出今天，只清除计划日期"');
     expect(html).not.toContain('aria-label="移出今天：今日到期"');
     expect(countOf(todayColumn, 'data-todo-id="focus-future"')).toBe(1);
     // 移出按钮是 chip 按钮的兄弟节点，不嵌在打开详情的按钮里。
@@ -229,12 +264,13 @@ describe("待办日历显示「我的今天」与重点", () => {
   });
 
   it("月视图我的今天 chip 带移出按钮，普通 chip 没有", () => {
-    const items = weekItems();
+    const rows = allWeekItems();
     const today = todayKeyOf(new Date());
     const html = renderToStaticMarkup(
       <TodoCalendar
-        items={items}
-        selectedIds={selectedIds}
+        items={activeOf(rows)}
+        plannedItems={plannedOf(rows)}
+        plannedOrder={plannedOrder}
         focusIds={focusIds}
         initialScale="month"
         onOpen={() => {}}
@@ -244,10 +280,13 @@ describe("待办日历显示「我的今天」与重点", () => {
     );
     const todayCell = columnHtml(html, today);
     expect(todayCell).toContain('class="todo-cal-chip-wrap has-unplan"');
+    // Month cells show the first three planned rows; the completed row is
+    // behind the "还有" button.
     expect(countOf(todayCell, 'class="todo-cal-unplan"')).toBe(3);
     expect(todayCell).toContain('aria-label="移出今天：未来重点"');
     expect(todayCell).toContain('aria-label="移出今天：子项计划"');
     expect(todayCell).toContain('aria-label="移出今天：无日期计划"');
+    expect(todayCell).toContain("还有 2 条");
     expect(html).not.toContain('aria-label="移出今天：今日到期"');
     expect(chipMarkup(todayCell, "focus-future")).not.toContain(
       "todo-cal-unplan",
@@ -262,11 +301,12 @@ describe("待办日历显示「我的今天」与重点", () => {
   });
 
   it("日视图我的今天卡片带移出今天按钮，普通卡片没有", () => {
-    const items = weekItems();
+    const rows = allWeekItems();
     const html = renderToStaticMarkup(
       <TodoCalendar
-        items={items}
-        selectedIds={selectedIds}
+        items={activeOf(rows)}
+        plannedItems={plannedOf(rows)}
+        plannedOrder={plannedOrder}
         focusIds={focusIds}
         initialScale="day"
         onOpen={() => {}}
@@ -274,22 +314,24 @@ describe("待办日历显示「我的今天」与重点", () => {
         onRemoveFromMyDay={() => {}}
       />,
     );
-    expect(countOf(html, 'class="todo-cal-unplan-day"')).toBe(3);
+    expect(countOf(html, 'class="todo-cal-unplan-day"')).toBe(4);
     expect(html).toContain('aria-label="移出今天：未来重点"');
+    expect(html).toContain('aria-label="移出今天：已完成计划"');
     expect(html).toContain("移出今天");
     expect(html).not.toContain('aria-label="移出今天：今日到期"');
   });
 
-  it("日视图在今天显示我的今天（含子项），其他日期只显示当天到期的顶层条目", () => {
-    const items = weekItems();
+  it("日视图在今天显示我的今天（含子项与已完成），其他日期只显示当天到期的顶层条目", () => {
+    const rows = allWeekItems();
     const today = todayKeyOf(new Date());
     const start = weekStart(today);
     const otherDayInWeek = today === start ? shiftDay(today, 1) : start;
     const renderDay = (anchor?: string) =>
       renderToStaticMarkup(
         <TodoCalendar
-          items={items}
-          selectedIds={selectedIds}
+          items={activeOf(rows)}
+          plannedItems={plannedOf(rows)}
+          plannedOrder={plannedOrder}
           focusIds={focusIds}
           initialScale="day"
           initialAnchor={anchor}
@@ -302,6 +344,7 @@ describe("待办日历显示「我的今天」与重点", () => {
     expect(todayHtml).toContain('data-todo-id="selected-child"');
     expect(todayHtml).toContain('data-todo-id="focus-future"');
     expect(todayHtml).toContain('data-todo-id="undated"');
+    expect(todayHtml).toContain('data-todo-id="done-selected"');
     expect(todayHtml).toContain('data-todo-id="due-today"');
     expect(todayHtml).not.toContain('data-todo-id="plain-child"');
     const focusCard = chipMarkup(todayHtml, "focus-future");
@@ -311,24 +354,41 @@ describe("待办日历显示「我的今天」与重点", () => {
     expect(focusCard).toContain("我的今天");
     expect(focusCard).toContain("，我的今天，今日重点");
 
+    const doneCard = chipMarkup(todayHtml, "done-selected");
+    expect(doneCard).toContain("todo-cal-day-card done");
+    expect(doneCard).toContain("todo-cal-myday");
+    expect(doneCard).toContain("我的今天");
+    expect(doneCard).toContain("已完成");
+    expect(doneCard).toContain("，我的今天");
+    expect(doneCard).not.toContain("todo-cal-focus");
+    expect(doneCard).not.toContain("今日重点");
+    expect(doneCard).not.toContain("todo-cal-priority");
+
     const otherHtml = renderDay(otherDayInWeek);
     expect(otherHtml).toContain('data-todo-id="other"');
     expect(otherHtml).toContain('data-todo-id="focus-future"');
     expect(otherHtml).not.toContain('data-todo-id="selected-child"');
     expect(otherHtml).not.toContain('data-todo-id="undated"');
+    expect(otherHtml).not.toContain('data-todo-id="done-selected"');
   });
 
   it("月视图的补位日期是今天时仍显示我的今天与当天到期项", () => {
     // 2026-12-30 falls in the leading padding week of the January 2027 grid.
     vi.setSystemTime(new Date(2026, 11, 30, 12, 0));
-    const items = [
-      item("planned", { title: "计划任务", due_date: "2027-02-01" }),
-      item("padding-due", { title: "补位到期", due_date: "2026-12-30" }),
-    ];
+    const planned = item("planned", {
+      title: "计划任务",
+      due_date: "2027-02-01",
+      planned_date: "2026-12-30",
+    });
+    const paddingDue = item("padding-due", {
+      title: "补位到期",
+      due_date: "2026-12-30",
+    });
     const html = renderToStaticMarkup(
       <TodoCalendar
-        items={items}
-        selectedIds={["planned"]}
+        items={[planned, paddingDue]}
+        plannedItems={[planned]}
+        plannedOrder={["planned"]}
         focusIds={[]}
         initialScale="month"
         initialAnchor="2027-01-15"
@@ -345,34 +405,44 @@ describe("待办日历显示「我的今天」与重点", () => {
   });
 });
 
-describe("待办日历的当日计划历史", () => {
-  const historyItems = () => [
-    item("hist-child", { title: "历史子项", parent_id: "parent" }),
-    item("hist-undated", { title: "历史无日期" }),
-    item("hist-due", { title: "历史到期", due_date: "2026-12-21" }),
-    item("done", { title: "已完成历史", done: true }),
+describe("待办日历的当日计划", () => {
+  const historyRows = (): TodoItem[] => [
+    item("hist-child", {
+      title: "历史子项",
+      parent_id: "parent",
+      planned_date: "2026-12-21",
+    }),
+    item("hist-undated", { title: "历史无日期", planned_date: "2026-12-21" }),
+    item("hist-due", {
+      title: "历史到期",
+      due_date: "2026-12-21",
+      planned_date: "2026-12-21",
+    }),
+    item("done", {
+      title: "已完成历史",
+      done: true,
+      planned_date: "2026-12-21",
+    }),
+    item("today-planned", { title: "今天实时", planned_date: "2026-12-22" }),
   ];
-  const history = {
-    "2026-12-21": ["hist-child", "hist-undated", "hist-due", "done", "missing"],
-  };
 
-  it("过去日期按原顺序显示当日计划，去重且只读", () => {
-    const ids = ["hist-child", "hist-undated", "hist-due"];
+  it("过去日期按计划日期显示当日计划，含已完成条目，去重且只读", () => {
+    const rows = historyRows();
     const html = renderToStaticMarkup(
       <TodoCalendar
-        items={historyItems()}
-        // Even if the overlay-only items are selected/focused today,
-        // yesterday's chips must stay read-only instead of showing My Today,
-        // focus or unplan controls.
-        selectedIds={["hist-child", "hist-undated"]}
-        focusIds={["hist-child"]}
-        history={history}
+        items={activeOf(rows)}
+        plannedItems={plannedOf(rows)}
+        plannedOrder={["today-planned"]}
+        // Even if an overlay-only row is still listed as focused, yesterday's
+        // chips must stay read-only instead of showing My Today or focus.
+        focusIds={["hist-child", "today-planned"]}
         onOpen={() => {}}
         onMove={() => {}}
         onRemoveFromMyDay={() => {}}
       />,
     );
     const yesterday = columnHtml(html, "2026-12-21");
+    const ids = ["hist-child", "hist-undated", "hist-due", "done"];
     const positions = ids.map((id) =>
       yesterday.indexOf(`data-todo-id="${id}"`),
     );
@@ -381,8 +451,6 @@ describe("待办日历的当日计划历史", () => {
     expect([...positions].sort((a, b) => a - b)).toEqual(positions);
     for (const id of ids)
       expect(countOf(yesterday, `data-todo-id="${id}"`)).toBe(1);
-    expect(html).not.toContain('data-todo-id="done"');
-    expect(html).not.toContain('data-todo-id="missing"');
 
     for (const id of ["hist-child", "hist-undated"]) {
       const chip = chipMarkup(yesterday, id);
@@ -398,6 +466,16 @@ describe("待办日历的当日计划历史", () => {
       expect(chip).not.toContain('data-todo-my-day="true"');
       expect(chip).not.toContain("todo-cal-unplan");
     }
+    const doneChip = chipMarkup(yesterday, "done");
+    expect(doneChip).toContain(" done");
+    expect(doneChip).toContain(" planned-history");
+    expect(doneChip).toContain('data-todo-history="true"');
+    expect(doneChip).toContain('draggable="false"');
+    expect(doneChip).toContain("lucide-check");
+    expect(doneChip).toContain("，当日计划");
+    expect(doneChip).not.toContain(" my-day");
+    expect(doneChip).not.toContain(" focus");
+    expect(doneChip).not.toContain("todo-cal-unplan");
     expect(yesterday).not.toContain("todo-cal-unplan");
 
     // A due-dated item the bucket already places on that day keeps its
@@ -408,31 +486,32 @@ describe("待办日历的当日计划历史", () => {
     expect(dueChip).toContain('draggable="true"');
 
     expect(html).toContain("todo-legend-history");
-    expect(html).toContain("本视图 3 条");
+    expect(html).toContain("本视图 5 条");
 
-    // Today's cell still shows the live selection for the same items.
+    // Today's cell shows only today's live plan, not yesterday's rows.
     const today = columnHtml(html, "2026-12-22");
-    const live = chipMarkup(today, "hist-child");
+    const live = chipMarkup(today, "today-planned");
     expect(live).toContain(" my-day");
-    expect(live).toContain(" focus");
-    expect(live).toContain("今日重点");
     expect(live).not.toContain("planned-history");
     expect(today).toContain("todo-cal-unplan");
+    expect(today).not.toContain('data-todo-id="hist-child"');
+    expect(today).not.toContain('data-todo-id="done"');
   });
 
-  it("今天与未来日期的历史键被忽略，今天只显示实时选择", () => {
-    const items = [
-      item("today-planned", { title: "今天实时" }),
-      item("future-history", { title: "未来历史" }),
-    ];
+  it("今天与未来日期的计划不进入历史覆盖层，今天只显示实时计划", () => {
+    const todayPlanned = item("today-planned", {
+      title: "今天实时",
+      planned_date: "2026-12-22",
+    });
+    const futurePlanned = item("future-planned", {
+      title: "未来计划",
+      planned_date: "2026-12-23",
+    });
     const html = renderToStaticMarkup(
       <TodoCalendar
-        items={items}
-        selectedIds={["today-planned"]}
-        history={{
-          "2026-12-22": ["today-planned"],
-          "2026-12-23": ["future-history"],
-        }}
+        items={[todayPlanned, futurePlanned]}
+        plannedItems={[todayPlanned, futurePlanned]}
+        plannedOrder={["today-planned"]}
         onOpen={() => {}}
         onMove={() => {}}
         onRemoveFromMyDay={() => {}}
@@ -443,35 +522,21 @@ describe("待办日历的当日计划历史", () => {
     expect(today).toContain(" my-day");
     expect(today).not.toContain("planned-history");
     expect(today).toContain("todo-cal-unplan");
-    expect(html).not.toContain('data-todo-id="future-history"');
+    expect(html).not.toContain('data-todo-id="future-planned"');
+    expect(html).toContain("本视图 1 条");
   });
 
-  it("系统时钟回拨到已归档的今天时，历史计划仍只读显示在今天格子", () => {
+  it("日视图查看过去日期显示当日计划徽标，计划条目只读且不显示重点与移出", () => {
+    const planned = item("planned", {
+      title: "昨日计划",
+      planned_date: "2026-12-21",
+    });
     const html = renderToStaticMarkup(
       <TodoCalendar
-        items={[item("planned", { title: "回拨计划" })]}
-        history={{ "2026-12-22": ["planned"] }}
-        onOpen={() => {}}
-        onMove={() => {}}
-        onRemoveFromMyDay={() => {}}
-      />,
-    );
-    const today = columnHtml(html, "2026-12-22");
-    const chip = chipMarkup(today, "planned");
-    expect(chip).toContain(" planned-history");
-    expect(chip).toContain('data-todo-history="true"');
-    expect(chip).toContain('draggable="false"');
-    expect(chip).not.toContain(" my-day");
-    expect(today).not.toContain("todo-cal-unplan");
-  });
-
-  it("日视图查看过去日期显示当日计划徽标，历史条目只读且不显示重点与移出", () => {
-    const html = renderToStaticMarkup(
-      <TodoCalendar
-        items={[item("planned", { title: "昨日计划" })]}
-        selectedIds={["planned"]}
+        items={[planned]}
+        plannedItems={[planned]}
+        plannedOrder={["planned"]}
         focusIds={["planned"]}
-        history={{ "2026-12-21": ["planned"] }}
         initialScale="day"
         initialAnchor="2026-12-21"
         onOpen={() => {}}
@@ -492,13 +557,21 @@ describe("待办日历的当日计划历史", () => {
     expect(html).not.toContain("todo-cal-unplan-day");
   });
 
-  it("月视图过去日期同样显示当日计划", () => {
+  it("月视图过去日期同样显示当日计划，今天的实时计划保持不变", () => {
+    const planned = item("planned", {
+      title: "月历计划",
+      planned_date: "2026-12-21",
+    });
+    const todayPlanned = item("today-planned", {
+      title: "今天实时",
+      planned_date: "2026-12-22",
+    });
     const html = renderToStaticMarkup(
       <TodoCalendar
-        items={[item("planned", { title: "月历计划" })]}
-        selectedIds={["planned"]}
-        focusIds={["planned"]}
-        history={{ "2026-12-21": ["planned"] }}
+        items={[planned, todayPlanned]}
+        plannedItems={[planned, todayPlanned]}
+        plannedOrder={["today-planned"]}
+        focusIds={["today-planned"]}
         initialScale="month"
         initialAnchor="2026-12-22"
         onOpen={() => {}}
@@ -516,33 +589,35 @@ describe("待办日历的当日计划历史", () => {
     expect(chip).not.toContain('data-todo-focus="true"');
     expect(chip).not.toContain('data-todo-my-day="true"');
     expect(cell).not.toContain("todo-cal-unplan");
-    // Today's month cell keeps the live My Today chip for the same item.
+    // Today's month cell keeps the live My Today chip.
     const todayCell = columnHtml(html, "2026-12-22");
     expect(todayCell).toContain(" my-day");
+    expect(todayCell).toContain(" focus");
     expect(todayCell).toContain("todo-cal-unplan");
   });
 
   it("跨过午夜后昨天加入今天的条目仍显示在原日期格子中作为当日计划", () => {
-    const items = [item("planned", { title: "昨日计划" })];
+    const planned = item("planned", {
+      title: "昨日计划",
+      planned_date: "2026-12-21",
+    });
     const saved: MyDayState = {
-      version: 2,
+      version: 3,
       day: "2026-12-21",
-      selectedIds: ["planned"],
       focusIds: ["planned"],
-      leftoverIds: [],
-      leftoverFrom: null,
-      history: {},
+      order: ["planned"],
     };
 
     vi.setSystemTime(new Date(2026, 11, 21, 23, 59));
-    const before = reconcileMyDay(saved, items, new Date());
+    const before = reconcileMyDay(saved, [planned], new Date());
     expect(before.rolled).toBe(false);
+    expect(before.state.focusIds).toEqual(["planned"]);
     const beforeHtml = renderToStaticMarkup(
       <TodoCalendar
-        items={items}
-        selectedIds={before.state.selectedIds}
+        items={[planned]}
+        plannedItems={[planned]}
+        plannedOrder={before.state.order}
         focusIds={before.state.focusIds}
-        history={before.state.history}
         initialScale="day"
         onOpen={() => {}}
         onMove={() => {}}
@@ -554,16 +629,17 @@ describe("待办日历的当日计划历史", () => {
     expect(beforeCard).not.toContain("planned-history");
 
     vi.setSystemTime(new Date(2026, 11, 22, 0, 1));
-    const after = reconcileMyDay(before.state, items, new Date());
+    // After midnight the hook derives plannedToday with the new day key.
+    const after = reconcileMyDay(before.state, [], new Date());
     expect(after.rolled).toBe(true);
-    expect(after.state.selectedIds).toEqual([]);
-    expect(after.state.history).toEqual({ "2026-12-21": ["planned"] });
+    expect(after.state.order).toEqual([]);
+    expect(after.state.focusIds).toEqual([]);
     const afterHtml = renderToStaticMarkup(
       <TodoCalendar
-        items={items}
-        selectedIds={after.state.selectedIds}
+        items={[planned]}
+        plannedItems={[planned]}
+        plannedOrder={after.state.order}
         focusIds={after.state.focusIds}
-        history={after.state.history}
         initialScale="week"
         initialAnchor="2026-12-21"
         onOpen={() => {}}
@@ -575,6 +651,7 @@ describe("待办日历的当日计划历史", () => {
     const afterChip = chipMarkup(yesterday, "planned");
     expect(afterChip).toContain("planned-history");
     expect(afterChip).toContain("当日计划");
+    expect(afterChip).not.toContain(" my-day");
   });
 });
 
@@ -586,7 +663,7 @@ describe("待办日历拖放", () => {
     due_date: "2026-12-22",
   });
 
-  it("顶层条目拖到其他日期，从今天拖走时同时移出我的今天", () => {
+  it("顶层条目拖到其他日期，从今天拖走时同时清除计划日期", () => {
     expect(
       resolveCalendarDrop(
         parent,
@@ -607,10 +684,19 @@ describe("待办日历拖放", () => {
     ).toEqual({ item: parent, day: "2026-12-23", unplan: false });
   });
 
-  it("子项、同一格与未知 id 不产生拖放", () => {
+  it("子项、已完成条目、同一格与未知 id 不产生拖放", () => {
     expect(
       resolveCalendarDrop(
         child,
+        "2026-12-22",
+        "2026-12-23",
+        "2026-12-22",
+        true,
+      ),
+    ).toBeNull();
+    expect(
+      resolveCalendarDrop(
+        item("done", { due_date: "2026-12-22", done: true }),
         "2026-12-22",
         "2026-12-23",
         "2026-12-22",
@@ -637,7 +723,7 @@ describe("待办日历拖放", () => {
     ).toBeNull();
   });
 
-  it("改期成功后才移出我的今天，失败或抛错时保留选择", async () => {
+  it("改期成功后才清除计划日期，失败或抛错时保留原计划", async () => {
     const decision = resolveCalendarDrop(
       parent,
       "2026-12-22",
@@ -678,7 +764,7 @@ describe("待办日历拖放", () => {
     expect(calls).toEqual(["move"]);
   });
 
-  it("不需要移出的拖放只改期", async () => {
+  it("不需要清除计划日期的拖放只改期", async () => {
     const decision = resolveCalendarDrop(
       parent,
       "2026-12-21",
@@ -732,6 +818,39 @@ describe("待办日历 chip 与日视图卡片", () => {
     expect(plainHtml).not.toContain("lucide-star");
   });
 
+  it("已完成 chip 显示 done 类与勾选图标，且不可拖动", () => {
+    const doneHtml = renderToStaticMarkup(
+      <TodoCalendarChip
+        item={item("done", { title: "已完成计划", done: true })}
+        day="2026-12-22"
+        focus={false}
+        myDay
+        onOpen={() => {}}
+      />,
+    );
+    expect(doneHtml).toContain("todo-cal-chip done");
+    expect(doneHtml).toContain(" my-day");
+    expect(doneHtml).toContain("lucide-check");
+    expect(doneHtml).toContain('draggable="false"');
+    expect(doneHtml).toContain("，我的今天");
+    expect(doneHtml).not.toContain("今日重点");
+
+    const doneHistoryHtml = renderToStaticMarkup(
+      <TodoCalendarChip
+        item={item("done-history", { title: "已完成历史", done: true })}
+        day="2026-12-21"
+        focus={false}
+        myDay={false}
+        historical
+        onOpen={() => {}}
+      />,
+    );
+    expect(doneHistoryHtml).toContain("planned-history");
+    expect(doneHistoryHtml).toContain(" done");
+    expect(doneHistoryHtml).toContain('draggable="false"');
+    expect(doneHistoryHtml).toContain("，当日计划");
+  });
+
   it("日视图卡片为重点显示重点徽标，为重点的我的今天同时保留两个徽标", () => {
     const focusHtml = renderToStaticMarkup(
       <TodoCalendarDayCard
@@ -767,6 +886,24 @@ describe("待办日历 chip 与日视图卡片", () => {
     expect(myDayHtml).toContain("我的今天");
     expect(myDayHtml).not.toContain("todo-cal-focus");
     expect(myDayHtml).not.toContain("重点");
+
+    const doneHtml = renderToStaticMarkup(
+      <TodoCalendarDayCard
+        item={item("done", {
+          title: "已完成任务",
+          done: true,
+          priority: 3,
+        })}
+        focus={false}
+        myDay
+        onOpen={() => {}}
+      />,
+    );
+    expect(doneHtml).toContain("todo-cal-day-card done");
+    expect(doneHtml).toContain("todo-cal-myday");
+    expect(doneHtml).toContain("已完成");
+    expect(doneHtml).not.toContain("todo-cal-priority");
+    expect(doneHtml).not.toContain("todo-cal-focus");
   });
 
   it("提供移出回调时，我的今天 chip 与日视图卡片渲染移出按钮", () => {
@@ -783,7 +920,7 @@ describe("待办日历 chip 与日视图卡片", () => {
     expect(chipHtml).toContain('class="todo-cal-chip-wrap has-unplan"');
     expect(chipHtml).toContain('class="todo-cal-unplan"');
     expect(chipHtml).toContain('aria-label="移出今天：重点任务"');
-    expect(chipHtml).toContain('data-tip="移出今天，不改截止日期"');
+    expect(chipHtml).toContain('data-tip="移出今天，只清除计划日期"');
     expect(chipHtml).toContain("lucide-x");
 
     const plainChipHtml = renderToStaticMarkup(

@@ -20,6 +20,7 @@ import {
   demoListAllTodos,
   demoListArchivedTodos,
   demoListCompletedTodos,
+  demoListPlannedTodos,
   demoListTodos,
   demoReorderTodoChildren,
   demoReorderTopLevelTodos,
@@ -48,6 +49,12 @@ export async function listArchivedTodos(): Promise<TodoItem[]> {
   if (!desktop)
     return todosDemoNow() ? demoListArchivedTodos() : [];
   return invoke<TodoItem[]>("list_archived_todos");
+}
+/** Non-archived rows carrying a planned calendar day (active and completed),
+ *  backing 我的今天, 昨日待整理 and the calendar's planned-day overlays. */
+export async function listPlannedTodos(): Promise<TodoItem[]> {
+  if (!desktop) return todosDemoNow() ? demoListPlannedTodos() : [];
+  return invoke<TodoItem[]>("list_planned_todos");
 }
 /** Active + completed + archived rows for whole-list exports and backups. Not
  *  used by normal views: loading finished rows stays an explicit action. */

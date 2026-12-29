@@ -6,23 +6,19 @@ import {
   quickAddToTodoInput,
   type QuickAddToken,
 } from "./quickAdd";
-import { canJoinMyDay } from "./todos";
-import { toggleMyDaySelection, type MyDayState } from "./myDay";
 import type { TodoDialog } from "./TodoPage";
 
 export function useTodoCreateDialog({
   busy,
   setBusy,
   reload,
-  storeMyDay,
+  todayKey,
   setDialog,
 }: {
   busy: boolean;
   setBusy: Dispatch<SetStateAction<boolean>>;
   reload: (clearError?: boolean) => Promise<boolean>;
-  storeMyDay: (
-    update: MyDayState | ((prev: MyDayState) => MyDayState),
-  ) => void;
+  todayKey: string;
   setDialog: Dispatch<SetStateAction<TodoDialog | null>>;
 }) {
   const [draft, setDraft] = useState("");
@@ -72,16 +68,18 @@ export function useTodoCreateDialog({
     setBusy(true);
     setCreateError("");
     void service
-      .createTodo(quickAddToTodoInput(quickAdd.patch))
-      .then((created) => {
+      .createTodo({
+        ...quickAddToTodoInput(quickAdd.patch),
+        // 保存并加入我的今天 writes today's planned_date on the new item in
+        // the same create call; no local selection list is involved.
+        ...(joinMyDay ? { planned_date: todayKey } : {}),
+      })
+      .then(() => {
         setDraft("");
         setQuickAddJoinMyDay(false);
         setCancelledQuickAddTokens([]);
         setDialog(null);
-        return reload().then(() => {
-          if (joinMyDay && canJoinMyDay(created))
-            storeMyDay((prev) => toggleMyDaySelection(prev, created.id));
-        });
+        return reload();
       })
       .catch((e) => setCreateError(String(e)))
       .finally(() => setBusy(false));

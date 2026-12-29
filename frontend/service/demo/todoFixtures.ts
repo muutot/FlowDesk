@@ -4,6 +4,7 @@ import {
   compareTodoBySavedOrder,
   validateDueDate,
   validateDueTime,
+  validatePlannedDate,
   validateTags,
   validateTodoRepeat,
 } from "../../todos";
@@ -80,6 +81,20 @@ export function cleanDemoDue(
   }
   if (dueDate === null) dueTime = null;
   return { due_date: dueDate, due_time: dueTime };
+}
+
+/** Trim and validate a planned calendar day. Absent or blank clears it; a
+ *  non-empty value must be a real `YYYY-MM-DD` day like the Rust store. */
+export function cleanDemoPlanned(
+  raw: string | null | undefined,
+  current: string | null = null,
+): string | null {
+  if (raw === undefined) return current;
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed) return null;
+  const error = validatePlannedDate(trimmed);
+  if (error) throw new Error(error);
+  return trimmed;
 }
 
 export function cleanDemoRepeat(
@@ -160,6 +175,7 @@ export function demoItem(
     done_at: null,
     due_date: null,
     due_time: null,
+    planned_date: null,
     repeat_rule: null,
     duration_minutes: null,
     reminder_lead_seconds: null,
@@ -232,6 +248,7 @@ export function demoFixtures(): TodoItem[] {
       notes: "汇总本周进度、风险与下周计划，提前发到项目群。",
       created_at: stamp(-1, 14, 0),
       due_date: day(0),
+      planned_date: day(0),
       duration_minutes: 45,
       reminder_lead_seconds: 900,
       priority: 2,
@@ -253,6 +270,7 @@ export function demoFixtures(): TodoItem[] {
       created_at: stamp(-6, 9, 0),
       due_date: day(2),
       due_time: "18:00",
+      planned_date: day(0),
       duration_minutes: 90,
       reminder_lead_seconds: 3600,
       priority: 3,
@@ -273,6 +291,7 @@ export function demoFixtures(): TodoItem[] {
     demoItem("demo-profile", "Profile 分析", {
       notes: "分析训练吞吐瓶颈，定位注意力 kernel 的主要耗时。",
       created_at: stamp(-25, 10, 0),
+      planned_date: day(-1),
       duration_minutes: 60,
       priority: 1,
       tags: ["性能"],
@@ -283,6 +302,7 @@ export function demoFixtures(): TodoItem[] {
     demoItem("demo-review", "CodeReview", {
       notes: "本周待评审 PR 清单，重点看自定义算子与内存占用。",
       created_at: stamp(-4, 9, 0),
+      planned_date: day(0),
       duration_minutes: 60,
       priority: 3,
       tags: ["评审", "团队"],
@@ -335,6 +355,7 @@ export function demoFixtures(): TodoItem[] {
       notes: "移除未使用的依赖并确认构建通过。",
       created_at: stamp(-2, 10, 0),
       due_date: day(0),
+      planned_date: day(0),
       done: true,
       done_at: nowIso,
       duration_minutes: 20,
@@ -518,25 +539,21 @@ export function demoFixtures(): TodoItem[] {
   return demoItems;
 }
 
-/** Demo "My today": three chosen tasks (with focus and estimates) plus one
- *  yesterday leftover and its plan history, so both workbench panels and the
- *  calendar's past-day history have content in memory. */
+/** Demo "My today" prefs: focus marks and manual order for the fixture rows
+ *  whose `planned_date` is today (three active tasks plus one completed), with
+ *  `demo-profile` planned yesterday so the carry-over panel and the calendar's
+ *  past-day plan both have content in memory. */
 export function demoMyDayState(now: Date = new Date()): MyDayState {
-  const yesterday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate() - 1,
-    12,
-  );
-  const yesterdayKey = dateKey(yesterday);
   return {
-    version: 2,
+    version: 3,
     day: dateKey(now),
-    selectedIds: ["demo-weekly-materials", "demo-paper", "demo-review"],
     focusIds: ["demo-weekly-materials", "demo-paper"],
-    leftoverIds: ["demo-profile"],
-    leftoverFrom: yesterdayKey,
-    history: { [yesterdayKey]: ["demo-profile"] },
+    order: [
+      "demo-weekly-materials",
+      "demo-paper",
+      "demo-review",
+      "demo-clean-deps",
+    ],
   };
 }
 

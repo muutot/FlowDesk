@@ -62,7 +62,7 @@ fn v1_file_is_migrated_without_loss() {
 #[test]
 fn newer_schema_version_is_left_untouched() {
     let dir = TempDir::new("future-version");
-    let original = r#"{"version":10,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+    let original = r#"{"version":11,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(dir.file(), original).unwrap();
     let s = store(&dir);
     assert!(s.list().is_empty());
@@ -156,7 +156,7 @@ fn broken_json_does_not_panic_and_is_moved_aside() {
 #[test]
 fn future_version_file_survives_every_mutation_path() {
     let dir = TempDir::new("future-version-write");
-    let original = r#"{"version":10,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+    let original = r#"{"version":11,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(dir.file(), original).unwrap();
     let s = store(&dir);
     assert!(s.list().is_empty());
@@ -181,7 +181,7 @@ fn future_version_file_survives_every_mutation_path() {
 #[test]
 fn future_version_file_recovers_after_explicit_import() {
     let dir = TempDir::new("future-version-import");
-    let original = r#"{"version":10,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+    let original = r#"{"version":11,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(dir.file(), original).unwrap();
     let s = store(&dir);
     // A rejected import must not release the lock.
@@ -211,7 +211,7 @@ fn corrupt_file_that_cannot_be_quarantined_stays_read_only() {
 fn load_health_exposes_read_only_and_quarantine() {
     // A newer schema stays read-only with a diagnostic and is untouched.
     let future = TempDir::new("health-future");
-    let original = r#"{"version":10,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+    let original = r#"{"version":11,"items":[{"id":"t1-1","title":"未来","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(future.file(), original).unwrap();
     let s = store(&future);
     let health = s.health();
@@ -220,7 +220,7 @@ fn load_health_exposes_read_only_and_quarantine() {
     assert!(health
         .load_error
         .as_deref()
-        .is_some_and(|error| error.contains("版本 10") && error.contains("不受支持")));
+        .is_some_and(|error| error.contains("版本 11") && error.contains("不受支持")));
     assert_eq!(health.quarantined_to, None);
     assert_eq!(fs::read_to_string(future.file()).unwrap(), original);
     // An explicit import with its recovery snapshot clears the lock and
@@ -343,7 +343,7 @@ fn snapshot_restore_recovers_read_only_future_version_file() {
     let snapshot_file = dir.0.join("todos.json.import-snapshot");
     let snapshot_json = r#"{"version":9,"items":[{"id":"old-1","title":"快照项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(&snapshot_file, snapshot_json).unwrap();
-    let original = r#"{"version":10,"items":[{"id":"future-1","title":"未来项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+    let original = r#"{"version":11,"items":[{"id":"future-1","title":"未来项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(dir.file(), original).unwrap();
     let existing_backup = dir.0.join("todos.json.restore-backup");
     fs::write(&existing_backup, "既有备份").unwrap();
@@ -367,9 +367,9 @@ fn snapshot_restore_recovers_read_only_future_version_file() {
 fn snapshot_restore_rejects_unsupported_snapshot_without_touching_file() {
     let dir = TempDir::new("restore-unsupported-snapshot");
     let snapshot_file = dir.0.join("todos.json.import-snapshot");
-    let snapshot_json = r#"{"version":10,"items":[{"id":"future-1","title":"未来快照","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+    let snapshot_json = r#"{"version":11,"items":[{"id":"future-1","title":"未来快照","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(&snapshot_file, snapshot_json).unwrap();
-    let original = r#"{"version":10,"items":[{"id":"future-2","title":"当前未来项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+    let original = r#"{"version":11,"items":[{"id":"future-2","title":"当前未来项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(dir.file(), original).unwrap();
     let before = fs::read(dir.file()).unwrap();
 
@@ -392,7 +392,7 @@ fn snapshot_restore_write_failure_rolls_back_backup_and_keeps_lock() {
     let snapshot_file = dir.0.join("todos.json.import-snapshot");
     let snapshot_json = r#"{"version":9,"items":[{"id":"old-1","title":"快照项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(&snapshot_file, snapshot_json).unwrap();
-    let original = r#"{"version":10,"items":[{"id":"future-1","title":"未来项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
+    let original = r#"{"version":11,"items":[{"id":"future-1","title":"未来项","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(dir.file(), original).unwrap();
     // A directory at the temp write path makes persist fail after the
     // original file has been renamed aside.
