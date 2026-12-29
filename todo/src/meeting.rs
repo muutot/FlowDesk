@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::todo::StoreHealth;
 
@@ -44,6 +45,7 @@ use recurrence::*;
 use store::*;
 
 pub use model::{MeetingInput, MeetingItem, MeetingOccurrenceData, MeetingOccurrenceInput};
+pub(crate) use recurrence::MeetingSeries;
 pub use validation::{
     MAX_DURATION_MINUTES, MAX_INTERVAL, MAX_LINKED_TODOS, MAX_LOCATION_CHARS, MAX_MEETINGS,
     MAX_NOTES_CHARS, MAX_OCCURRENCE_RECORDS, MAX_SUMMARY_CHARS, MAX_TITLE_CHARS, MAX_TODO_ID_CHARS,
@@ -65,6 +67,8 @@ pub struct MeetingStore {
     /// Bumped per create so two meetings made in the same millisecond still get
     /// distinct ids.
     seq: AtomicU64,
+    /// Revision watcher used by desktop reminders to wake on schedule edits.
+    changed: watch::Sender<u64>,
     /// Set when load found content it cannot safely write back. Every mutation
     /// is refused while set so a damaged or newer file is never overwritten.
     read_only: AtomicBool,
@@ -73,4 +77,12 @@ pub struct MeetingStore {
     load_error: Mutex<Option<String>>,
     /// Where corrupt content was moved (`.bad` / `.bad.N`).
     quarantined_to: Mutex<Option<String>>,
+}
+
+impl MeetingStore {
+    /// Subscribe to successful schedule mutations so the reminder scheduler
+    /// can recompute its next wake-up without polling.
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.changed.subscribe()
+    }
 }

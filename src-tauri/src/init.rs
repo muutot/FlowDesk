@@ -71,7 +71,7 @@ pub(crate) fn init_desktop(
     let todo_store = Arc::new(TodoStore::load(todo_file.clone()));
     handle.manage(todo_store.clone());
     let meeting_store = Arc::new(MeetingStore::load(meeting_file));
-    handle.manage(meeting_store);
+    handle.manage(meeting_store.clone());
     handle.manage(UiEvents::default());
     handle.manage(DesktopActions::start(handle.clone()));
     handle.manage(ToastStatus::default());
@@ -89,7 +89,7 @@ pub(crate) fn init_desktop(
     if let Err(error) = registration {
         flowdesk::log::log_error("toast", &format!("注册通知标识失败：{error}"));
     }
-    reminders::install(handle, &data_dir_for_reminders, &todo_store);
+    reminders::install(handle, &data_dir_for_reminders, &todo_store, &meeting_store);
 
     tray::setup(handle)?;
     if resource_test {

@@ -105,7 +105,19 @@ pub fn item_reminder(item: &TodoItem, lead_seconds: i64) -> Reminder {
         title,
         body,
         todo_id: Some(item.id.clone()),
+        meeting_id: None,
+        meeting_date: None,
     }
+}
+
+/// Local calendar date for an epoch timestamp. `None` only for timestamps
+/// outside the platform's representable range; callers then skip meeting
+/// scanning rather than guessing a date.
+pub(super) fn local_date_at(timestamp: i64) -> Option<NaiveDate> {
+    Local
+        .timestamp_opt(timestamp, 0)
+        .single()
+        .map(|at| at.date_naive())
 }
 
 pub(super) fn lead_seconds_for(item: &TodoItem, global_seconds: i64) -> i64 {

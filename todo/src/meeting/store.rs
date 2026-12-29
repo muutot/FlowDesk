@@ -120,6 +120,7 @@ impl MeetingStore {
             file,
             items: Mutex::new(items),
             seq: AtomicU64::new(0),
+            changed: watch::channel(0u64).0,
             read_only: AtomicBool::new(read_only),
             load_error: Mutex::new(load_error),
             quarantined_to: Mutex::new(quarantined_to),
@@ -330,6 +331,7 @@ impl MeetingStore {
     fn commit(&self, items: &mut Vec<MeetingItem>, next: Vec<MeetingItem>) -> Result<(), String> {
         self.persist(&next)?;
         *items = next;
+        self.changed.send_modify(|revision| *revision += 1);
         Ok(())
     }
 

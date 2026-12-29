@@ -1,17 +1,22 @@
-//! Desktop reminders for timed to-dos.
+//! Desktop reminders for timed to-dos and meetings.
 //!
 //! Scheduling is deadline-driven, not polling: the loop computes the soonest
-//! future reminder moment from the current list and settings and sleeps exactly
-//! until then (or until the list or the settings change). An idle todo list
+//! future reminder moment from the current lists and settings and sleeps exactly
+//! until then (or until a list or the settings change). An idle schedule
 //! therefore costs zero wake-ups — which is what the "tray mode stays
 //! event-driven" rule in AGENTS.md asks for, and why this does not reuse a
 //! fixed-interval timer.
 //!
+//! To-dos remind before and at their due date/time. Meetings remind before and
+//! at each occurrence's start time, expanding recurring series with the same
+//! rules as the calendar; ended occurrences and past moments are never replayed.
+//!
 //! Reminder bookkeeping is kept in memory only. A restart never replays past
 //! moments: only reminders due within a short grace window around now fire, so
-//! a reopened app stays quiet about deadlines that elapsed while it was closed.
-//! Persisting "already notified" markers would risk swallowing real reminders
-//! if the wall clock moved backwards, so that trade-off is deliberately avoided.
+//! a reopened app stays quiet about deadlines and meetings that elapsed while
+//! it was closed. Persisting "already notified" markers would risk swallowing
+//! real reminders if the wall clock moved backwards, so that trade-off is
+//! deliberately avoided.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,9 +27,11 @@ use chrono::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::meeting::{MeetingItem, MeetingStore};
 use crate::todo::{TodoItem, TodoStore};
 
 mod clock;
+mod meetings;
 mod schedule;
 mod runner;
 #[cfg(test)]
@@ -32,6 +39,8 @@ mod tests;
 
 #[allow(unused_imports)]
 use clock::*;
+#[allow(unused_imports)]
+use meetings::*;
 #[allow(unused_imports)]
 use schedule::*;
 #[allow(unused_imports)]
@@ -100,4 +109,9 @@ pub struct Reminder {
     pub body: String,
     /// Set when the reminder refers to a single item, so the click can open it.
     pub todo_id: Option<String>,
+    /// Set when the reminder refers to a meeting occurrence; `meeting_date`
+    /// carries the local occurrence date (`YYYY-MM-DD`).
+    pub meeting_id: Option<String>,
+    /// Local occurrence date (`YYYY-MM-DD`) paired with `meeting_id`.
+    pub meeting_date: Option<String>,
 }

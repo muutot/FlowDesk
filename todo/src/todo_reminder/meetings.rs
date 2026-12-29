@@ -1,0 +1,253 @@
+use chrono::Timelike;
+
+use super::*;
+use crate::meeting::MeetingSeries;
+
+/// Upper bound on occurrences inspected for one meeting in a single pass. The
+/// due-time window is only a few days around today and the settings cap the
+/// lead at two hours, so real schedules stay far below this guard.
+const MAX_SCAN_OCCURRENCES: usize = 1000;
+/// Guard against a pathological loop when advancing to the next future
+/// occurrence (for example, a wall clock moved backwards across fired dates).
+const MAX_NEXT_OCCURRENCES: usize = 1000;
+
+/// Key used in `FiredSet` for one meeting occurrence. The prefix keeps it
+/// distinct from todo ids, and the occurrence date keeps recurring instances
+/// independent.
+pub(super) fn meeting_key(id: &str, date: NaiveDate) -> String {
+    format!("meeting:{id}:{}", date.format("%Y-%m-%d"))
+}
+
+fn parse_start_time(raw: &str) -> Option<NaiveTime> {
+    let trimmed = raw.trim();
+    NaiveTime::parse_from_str(trimmed, "%H:%M")
+        .or_else(|_| NaiveTime::parse_from_str(trimmed, "%H:%M:%S"))
+        .ok()
+}
+
+pub(super) fn meeting_start_naive(
+    item: &MeetingItem,
+    date: NaiveDate,
+) -> Option<NaiveDateTime> {
+    Some(date.and_time(parse_start_time(&item.start_time)?))
+}
+
+pub(super) fn meeting_start_at_with<W: WallClock + ?Sized>(
+    item: &MeetingItem,
+    date: NaiveDate,
+    wall: &W,
+) -> Option<i64> {
+    resolve_with(meeting_start_naive(item, date)?, wall)
+}
+
+pub(super) fn meeting_start_at(item: &MeetingItem, date: NaiveDate) -> Option<i64> {
+    meeting_start_at_with(item, date, &Local)
+}
+
+/// Wording for a meeting reminder firing `lead_seconds` ahead of the start.
+/// Mirrors the to-do lead wording so sub-minute leads keep second precision.
+pub(super) fn meeting_lead_wording(lead_seconds: i64) -> String {
+    if lead_seconds <= 0 {
+        "会议已开始".to_string()
+    } else if lead_seconds < 60 {
+        format!("还有 {lead_seconds} 秒开始")
+    } else if lead_seconds % 3600 == 0 {
+        format!("还有 {} 小时开始", lead_seconds / 3600)
+    } else if lead_seconds % 60 == 0 {
+        format!("还有 {} 分钟开始", lead_seconds / 60)
+    } else {
+        format!(
+            "还有 {} 分钟 {} 秒开始",
+            lead_seconds / 60,
+            lead_seconds % 60
+        )
+    }
+}
+
+fn meeting_time_range(item: &MeetingItem, start: NaiveTime) -> String {
+    let start_minutes = start.hour() * 60 + start.minute();
+    let total = start_minutes + item.duration_minutes;
+    let end_minutes = total % 1440;
+    let end = format!("{:02}:{:02}", end_minutes / 60, end_minutes % 60);
+    if total >= 1440 {
+        format!("{:02}:{:02}–次日 {end}", start.hour(), start.minute())
+    } else {
+        format!("{:02}:{:02}–{end}", start.hour(), start.minute())
+    }
+}
+
+fn meeting_location(item: &MeetingItem, date: NaiveDate) -> Option<&str> {
+    let key = date.format("%Y-%m-%d").to_string();
+    item.occurrences
+        .get(&key)
+        .map(|data| data.location.trim())
+        .filter(|location| !location.is_empty())
+}
+
+fn meeting_detail(item: &MeetingItem, date: NaiveDate, start: NaiveTime) -> String {
+    let date_text = date.format("%Y-%m-%d");
+    let range = meeting_time_range(item, start);
+    match meeting_location(item, date) {
+        Some(location) => format!("{date_text} {range} · {location}"),
+        None => format!("{date_text} {range}"),
+    }
+}
+
+pub(super) fn meeting_reminder(
+    item: &MeetingItem,
+    date: NaiveDate,
+    start_time: NaiveTime,
+    lead_seconds: i64,
+) -> Reminder {
+    let body = format!(
+        "{}（{}）",
+        meeting_lead_wording(lead_seconds),
+        meeting_detail(item, date, start_time)
+    );
+    Reminder {
+        title: item.title.clone(),
+        body,
+        todo_id: None,
+        meeting_id: Some(item.id.clone()),
+        meeting_date: Some(date.format("%Y-%m-%d").to_string()),
+    }
+}
+
+/// Dates worth inspecting for a due check or skip-past pass around `today`.
+/// `lead_seconds` can move an early reminder into the previous day and a
+/// meeting just after midnight into the next one; one extra day covers the
+/// stale grace window. The result is clamped at the supported date range.
+fn scan_date_range(today: NaiveDate, lead_seconds: i64) -> (NaiveDate, NaiveDate) {
+    let offset = lead_seconds.max(0) / 86_400 + 2;
+    let from = chrono::Duration::try_days(offset)
+        .and_then(|duration| today.checked_sub_signed(duration))
+        .unwrap_or(NaiveDate::MIN);
+    let to = chrono::Duration::try_days(offset)
+        .and_then(|duration| today.checked_add_signed(duration))
+        .unwrap_or(NaiveDate::MAX);
+    (from, to)
+}
+
+pub(super) fn due_meeting_reminders_with<W: WallClock + ?Sized>(
+    meetings: &[MeetingItem],
+    now: i64,
+    lead_seconds: i64,
+    fired: &mut FiredSet,
+    wall: &W,
+    today: NaiveDate,
+) -> Vec<Reminder> {
+    let (from_date, to_date) = scan_date_range(today, lead_seconds);
+    let lead = lead_seconds.max(0);
+    let mut out = Vec::new();
+    for item in meetings {
+        let Some(series) = MeetingSeries::from_item(item) else {
+            continue;
+        };
+        for date in series.dates_between(from_date, to_date, MAX_SCAN_OCCURRENCES) {
+            let Some(start_time) = parse_start_time(&item.start_time) else {
+                continue;
+            };
+            let Some(at) = meeting_start_at_with(item, date, wall) else {
+                continue;
+            };
+            let key = meeting_key(&item.id, date);
+            // Each moment is paired with the lead it represents; the start
+            // itself (lead 0) is the latest moment. Every matched moment is
+            // spent so none can replay, but only the latest one is shown.
+            let mut latest: Option<(i64, i64)> = None;
+            for (moment, lead_secs) in [(at.saturating_sub(lead), lead), (at, 0)] {
+                if moment > now
+                    || now.saturating_sub(moment) > STALE_GRACE_SECS
+                    || fired.contains(&key, moment)
+                {
+                    continue;
+                }
+                fired.insert(&key, moment);
+                if latest.is_none_or(|(current, _)| moment >= current) {
+                    latest = Some((moment, lead_secs));
+                }
+            }
+            if let Some((_, lead_secs)) = latest {
+                out.push(meeting_reminder(item, date, start_time, lead_secs));
+            }
+        }
+    }
+    out
+}
+
+/// Spend past meeting moments when reminders are re-enabled so a moment that
+/// came due while disabled stays silent. Only occurrences around `today` can
+/// produce moments inside the due window, so this stays bounded.
+pub(super) fn skip_past_meetings(
+    meetings: &[MeetingItem],
+    now: i64,
+    lead_seconds: i64,
+    fired: &mut FiredSet,
+    today: NaiveDate,
+) {
+    let (from_date, to_date) = scan_date_range(today, lead_seconds);
+    let lead = lead_seconds.max(0);
+    for item in meetings {
+        let Some(series) = MeetingSeries::from_item(item) else {
+            continue;
+        };
+        for date in series.dates_between(from_date, to_date, MAX_SCAN_OCCURRENCES) {
+            let Some(at) = meeting_start_at(item, date) else {
+                continue;
+            };
+            let key = meeting_key(&item.id, date);
+            for moment in [at.saturating_sub(lead), at] {
+                if moment <= now {
+                    fired.insert(&key, moment);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn next_meeting_wake_with<W: WallClock + ?Sized>(
+    meetings: &[MeetingItem],
+    now: i64,
+    lead_seconds: i64,
+    fired: &FiredSet,
+    wall: &W,
+    today: NaiveDate,
+) -> Option<i64> {
+    let lead = lead_seconds.max(0);
+    let mut soonest: Option<i64> = None;
+    for item in meetings {
+        let Some(series) = MeetingSeries::from_item(item) else {
+            continue;
+        };
+        let mut from = today;
+        for _ in 0..MAX_NEXT_OCCURRENCES {
+            let Some(date) = series.next_on_or_after(from) else {
+                break;
+            };
+            let Some(at) = meeting_start_at_with(item, date, wall) else {
+                break;
+            };
+            let key = meeting_key(&item.id, date);
+            let mut candidate: Option<i64> = None;
+            for moment in [at.saturating_sub(lead), at] {
+                if moment > now && !fired.contains(&key, moment) {
+                    candidate = Some(candidate.map_or(moment, |current| current.min(moment)));
+                }
+            }
+            if let Some(moment) = candidate {
+                soonest = Some(soonest.map_or(moment, |current| current.min(moment)));
+                break;
+            }
+            // Every moment of this occurrence is past or already fired; move
+            // on to the next occurrence of the series.
+            let Some(next_day) = date.succ_opt() else {
+                break;
+            };
+            if next_day <= from {
+                break;
+            }
+            from = next_day;
+        }
+    }
+    soonest
+}

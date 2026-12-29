@@ -20,7 +20,7 @@ describe("偏好设置卡片间距", () => {
   it("启动标签页包含两张独立设置卡片", () => {
     expect(app).toContain('<Panel title="启动与系统" eyebrow="AT LOGIN">');
     expect(startup).toContain(
-      'title="待办提醒"\n        eyebrow="REMINDERS"\n        hint=',
+      'title="待办与会议提醒"\n        eyebrow="REMINDERS"\n        hint=',
     );
   });
 });

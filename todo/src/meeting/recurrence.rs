@@ -118,6 +118,76 @@ pub(super) fn first_occurrence_on_or_after(clean: &CleanMeeting, from: NaiveDate
     }
 }
 
+/// Validated schedule view of a stored meeting used by the desktop reminder
+/// scheduler. Keeping it separate from the occurrence content lets reminders
+/// expand recurring dates with the same rules as the calendar and validation.
+pub(crate) struct MeetingSeries {
+    clean: CleanMeeting,
+}
+
+impl MeetingSeries {
+    pub(crate) fn from_item(item: &MeetingItem) -> Option<Self> {
+        let clean = clean_series(
+            &item.title,
+            &item.date,
+            &item.start_time,
+            item.duration_minutes,
+            &item.repeat,
+            item.repeat_interval,
+            &item.repeat_weekdays,
+            item.repeat_until.as_deref(),
+        )
+        .ok()?;
+        Some(Self { clean })
+    }
+
+    /// First occurrence date on or after `from`, respecting `repeat_until`.
+    pub(crate) fn next_on_or_after(&self, from: NaiveDate) -> Option<NaiveDate> {
+        if self.clean.repeat == "none" {
+            let anchor = parse_date(&self.clean.date).ok()?;
+            return (anchor >= from).then_some(anchor);
+        }
+        let candidate = first_occurrence_on_or_after(&self.clean, from)?;
+        match self
+            .clean
+            .repeat_until
+            .as_deref()
+            .and_then(|raw| parse_date(raw).ok())
+        {
+            Some(until) if candidate > until => None,
+            _ => Some(candidate),
+        }
+    }
+
+    /// Occurrence dates in the inclusive range `[from, to]`, capped at `limit`.
+    pub(crate) fn dates_between(
+        &self,
+        from: NaiveDate,
+        to: NaiveDate,
+        limit: usize,
+    ) -> Vec<NaiveDate> {
+        let mut dates = Vec::new();
+        if limit == 0 || from > to {
+            return dates;
+        }
+        let mut cursor = from;
+        while dates.len() < limit {
+            let Some(date) = self.next_on_or_after(cursor) else {
+                break;
+            };
+            if date > to {
+                break;
+            }
+            dates.push(date);
+            let Some(next) = date.succ_opt() else {
+                break;
+            };
+            cursor = next;
+        }
+        dates
+    }
+}
+
 /// Last occurrence of the series on or before `limit`, ignoring `repeat_until`.
 pub(super) fn last_occurrence_on_or_before(clean: &CleanMeeting, limit: NaiveDate) -> Option<NaiveDate> {
     let anchor = parse_date(&clean.date).ok()?;

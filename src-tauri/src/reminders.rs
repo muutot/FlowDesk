@@ -1,4 +1,5 @@
 use crate::state::ToastStatus;
+use flowdesk::meeting::MeetingStore;
 use flowdesk::todo::TodoStore;
 use flowdesk::todo_reminder;
 use std::sync::Arc;
@@ -111,6 +112,7 @@ pub(crate) fn install(
     handle: &tauri::AppHandle,
     data_dir: &std::path::Path,
     todo_store: &Arc<TodoStore>,
+    meeting_store: &Arc<MeetingStore>,
 ) {
     let reminder_file = data_dir.join("reminders.json");
     let reminder_settings = load_reminder_settings(&reminder_file);
@@ -120,6 +122,7 @@ pub(crate) fn install(
     let (reminder_tx, reminder_rx) = tokio::sync::watch::channel(reminder_settings);
     tauri::async_runtime::spawn(todo_reminder::run(
         Arc::clone(todo_store),
+        Arc::clone(meeting_store),
         reminder_rx,
         move |reminder| {
             use tauri_plugin_notification::NotificationExt;
@@ -130,6 +133,12 @@ pub(crate) fn install(
                 .body(&reminder.body);
             if let Some(id) = &reminder.todo_id {
                 builder = builder.extra("todo_id", id.clone());
+            }
+            if let Some(id) = &reminder.meeting_id {
+                builder = builder.extra("meeting_id", id.clone());
+                if let Some(date) = &reminder.meeting_date {
+                    builder = builder.extra("meeting_date", date.clone());
+                }
             }
             if let Err(error) = builder.show() {
                 let message = format!("发送桌面提醒失败：{error}");

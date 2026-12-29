@@ -52,4 +52,11 @@ describe("提醒设置持久化", () => {
     expect(toggle).toContain('"已开启桌面提醒"');
     expect(toggle).not.toContain("service.setReminderSettings");
   });
+
+  it("提醒设置文案同时说明待办截止与会议开始", () => {
+    expect(app).toContain('title="待办与会议提醒"');
+    expect(app).toContain("待办截止或会议开始时");
+    expect(app).toContain("周期会议会在每次开始时提醒");
+    expect(app).toContain("在待办截止或会议开始前");
+  });
 });

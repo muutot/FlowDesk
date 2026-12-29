@@ -1,15 +1,23 @@
 use super::*;
+use crate::meeting::MeetingOccurrenceData;
 
 #[tokio::test]
 async fn disabled_scheduler_does_not_read_list_until_re_enabled() {
     let (list_tx, list_rx) = watch::channel(0_u64);
+    let (meetings_tx, meetings_rx) = watch::channel(0_u64);
     let (settings_tx, settings_rx) = watch::channel(settings(false, 15));
     let (reads_tx, mut reads) = tokio::sync::mpsc::unbounded_channel();
+    let (meeting_reads_tx, mut meeting_reads) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(run_with_list(
         list_rx,
+        meetings_rx,
         settings_rx,
         move || {
             let _ = reads_tx.send(());
+            Vec::new()
+        },
+        move || {
+            let _ = meeting_reads_tx.send(());
             Vec::new()
         },
         |_| {},
@@ -17,10 +25,16 @@ async fn disabled_scheduler_does_not_read_list_until_re_enabled() {
     ));
     for revision in 1..=5 {
         list_tx.send_replace(revision);
+        meetings_tx.send_replace(revision);
         tokio::task::yield_now().await;
     }
     assert!(
         tokio::time::timeout(Duration::from_millis(50), reads.recv())
+            .await
+            .is_err()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), meeting_reads.recv())
             .await
             .is_err()
     );
@@ -31,11 +45,23 @@ async fn disabled_scheduler_does_not_read_list_until_re_enabled() {
             .unwrap(),
         Some(())
     );
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), meeting_reads.recv())
+            .await
+            .unwrap(),
+        Some(())
+    );
     settings_tx.send_replace(settings(false, 15));
     tokio::task::yield_now().await;
     list_tx.send_replace(6);
+    meetings_tx.send_replace(6);
     assert!(
         tokio::time::timeout(Duration::from_millis(50), reads.recv())
+            .await
+            .is_err()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), meeting_reads.recv())
             .await
             .is_err()
     );
@@ -69,6 +95,27 @@ fn item(id: &str, date: Option<&str>, time: Option<&str>) -> TodoItem {
         manual_complete: false,
         progress: Vec::new(),
     }
+}
+
+fn meeting(id: &str, date: &str, start: &str, repeat: &str) -> MeetingItem {
+    MeetingItem {
+        id: id.to_string(),
+        title: format!("会议 {id}"),
+        date: date.to_string(),
+        start_time: start.to_string(),
+        duration_minutes: 60,
+        repeat: repeat.to_string(),
+        repeat_interval: 1,
+        repeat_weekdays: Vec::new(),
+        repeat_until: None,
+        occurrences: Default::default(),
+        created_at: "2026-12-09T09:00:00+08:00".to_string(),
+        updated_at: "2026-12-09T09:00:00+08:00".to_string(),
+    }
+}
+
+fn date(year: i32, month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
 }
 
 #[test]
@@ -157,7 +204,7 @@ fn dst_fold_takes_earlier_and_gap_shifts_forward() {
     assert_eq!(at, shifted, "02:30 顺延为 03:30（-04:00，即 07:30 UTC）");
 
     let mut fired = FiredSet::default();
-    let reminders = due_reminders_with(&[gap_item], at, 0, &mut fired, &wall);
+    let reminders = due_reminders_with(&[gap_item], &[], at, 0, &mut fired, &wall, None);
     assert_eq!(reminders.len(), 1, "顺延后的时刻应正常触发到点提醒");
     assert_eq!(reminders[0].todo_id.as_deref(), Some("gap"));
     assert!(reminders[0].body.contains("已到截止时间"));
@@ -172,7 +219,7 @@ fn next_wake_picks_the_soonest_future_moment() {
     let soon_at = due_at(&soon).unwrap();
     let now = soon_at - 10 * 86400;
     assert_eq!(
-        next_wake(&[late, soon], now, 0, &FiredSet::default()),
+        next_wake(&[late, soon], &[], now, 0, &FiredSet::default()),
         Some(soon_at),
         "应选最近的那个将来时刻"
     );
@@ -184,12 +231,12 @@ fn next_wake_accounts_for_the_lead_window() {
     let at = due_at(&target).unwrap();
     let now = at - 3600;
     assert_eq!(
-        next_wake(&[target.clone()], now, 900, &FiredSet::default()),
+        next_wake(&[target.clone()], &[], now, 900, &FiredSet::default()),
         Some(at - 900),
         "有预告窗口时先唤醒在预告时刻"
     );
     assert_eq!(
-        next_wake(&[target], at - 600, 900, &FiredSet::default()),
+        next_wake(&[target], &[], at - 600, 900, &FiredSet::default()),
         Some(at),
         "预告已过则应直接排到截止时刻"
     );
@@ -203,7 +250,7 @@ fn per_task_lead_overrides_global_window() {
     // Global 900s (15min) must yield to the task's own 3600s (60min).
     // Anchor now 2h before due so both lead moments are still in the future.
     assert_eq!(
-        next_wake(&[target.clone()], at - 7200, 900, &FiredSet::default()),
+        next_wake(&[target.clone()], &[], at - 7200, 900, &FiredSet::default()),
         Some(at - 3600),
         "任务级提前量应覆盖全局设置"
     );
@@ -211,7 +258,7 @@ fn per_task_lead_overrides_global_window() {
     let plain = item("b", Some("2026-12-12"), Some("18:00"));
     let at_b = due_at(&plain).unwrap();
     assert_eq!(
-        next_wake(&[plain], at_b - 1800, 900, &FiredSet::default()),
+        next_wake(&[plain], &[], at_b - 1800, 900, &FiredSet::default()),
         Some(at_b - 900),
         "未设提前量的任务沿用全局设置"
     );
@@ -224,7 +271,7 @@ fn next_wake_skips_done_and_past_items() {
     let past = item("past", Some("2020-01-01"), Some("09:00"));
     let now = Local::now().timestamp();
     assert_eq!(
-        next_wake(&[done, past], now, 0, &FiredSet::default()),
+        next_wake(&[done, past], &[], now, 0, &FiredSet::default()),
         None,
         "已完成与已过去的时刻都不该唤醒"
     );
@@ -233,7 +280,7 @@ fn next_wake_skips_done_and_past_items() {
 #[test]
 fn next_wake_is_none_for_an_empty_list() {
     assert_eq!(
-        next_wake(&[], Local::now().timestamp(), 900, &FiredSet::default()),
+        next_wake(&[], &[], Local::now().timestamp(), 900, &FiredSet::default()),
         None
     );
 }
@@ -246,7 +293,7 @@ fn stale_past_moments_are_not_replayed() {
     let just_now = item("just", Some(&recent), Some(&recent_t));
     let old = item("old", Some("2020-01-01"), Some("09:00"));
     let mut fired = FiredSet::default();
-    let reminders = due_reminders(&[old.clone(), just_now.clone()], now.timestamp(), 0, &mut fired);
+    let reminders = due_reminders(&[old.clone(), just_now.clone()], &[], now.timestamp(), 0, &mut fired);
     assert_eq!(reminders.len(), 1, "只发刚到点的，过期很久的不补发");
     assert_eq!(reminders[0].todo_id.as_deref(), Some("just"));
 }
@@ -257,9 +304,9 @@ fn fired_moments_are_not_replayed() {
     let at = due_at(&target).unwrap();
     let mut fired = FiredSet::default();
     // Pretend the deadline has just arrived.
-    let first = due_reminders(&[target.clone()], at, 0, &mut fired);
+    let first = due_reminders(&[target.clone()], &[], at, 0, &mut fired);
     assert_eq!(first.len(), 1, "到点应提醒一次");
-    let second = due_reminders(&[target], at, 0, &mut fired);
+    let second = due_reminders(&[target], &[], at, 0, &mut fired);
     assert!(second.is_empty(), "同一个时刻不应重复提醒");
 }
 
@@ -268,10 +315,10 @@ fn lead_reminder_and_deadline_reminder_are_separate() {
     let target = item("a", Some("2026-12-10"), Some("18:00"));
     let at = due_at(&target).unwrap();
     let mut fired = FiredSet::default();
-    let early = due_reminders(&[target.clone()], at - 900, 900, &mut fired);
+    let early = due_reminders(&[target.clone()], &[], at - 900, 900, &mut fired);
     assert_eq!(early.len(), 1);
     assert!(early[0].body.contains("15 分钟"));
-    let on_time = due_reminders(&[target], at, 900, &mut fired);
+    let on_time = due_reminders(&[target], &[], at, 900, &mut fired);
     assert_eq!(on_time.len(), 1, "预告与到点是两个独立提醒");
     assert!(on_time[0].body.contains("已到截止时间"));
 }
@@ -283,7 +330,7 @@ fn short_lead_seconds_produce_distinct_reminders() {
     let at = due_at(&target).unwrap();
 
     let mut fired = FiredSet::default();
-    let early = due_reminders(&[target.clone()], at - 30, 900, &mut fired);
+    let early = due_reminders(&[target.clone()], &[], at - 30, 900, &mut fired);
     assert_eq!(early.len(), 1);
     assert!(
         early[0].body.contains("30 秒"),
@@ -291,14 +338,14 @@ fn short_lead_seconds_produce_distinct_reminders() {
         early[0].body
     );
 
-    let on_time = due_reminders(&[target.clone()], at, 900, &mut fired);
+    let on_time = due_reminders(&[target.clone()], &[], at, 900, &mut fired);
     assert_eq!(on_time.len(), 1);
     assert!(on_time[0].body.contains("已到截止时间"));
 
     // Both moments inside the grace window in one pass (late wake-up):
     // keep only the latest reminder but spend both moments.
     let mut late_fired = FiredSet::default();
-    let late = due_reminders(&[target.clone()], at + 5, 900, &mut late_fired);
+    let late = due_reminders(&[target.clone()], &[], at + 5, 900, &mut late_fired);
     assert_eq!(late.len(), 1, "同一 pass 只应产生一条提醒");
     assert!(
         late[0].body.contains("已到截止时间"),
@@ -307,7 +354,7 @@ fn short_lead_seconds_produce_distinct_reminders() {
     );
     assert!(late_fired.contains("a", at - 30));
     assert!(late_fired.contains("a", at));
-    assert!(due_reminders(&[target], at + 5, 900, &mut late_fired).is_empty());
+    assert!(due_reminders(&[target], &[], at + 5, 900, &mut late_fired).is_empty());
 }
 
 #[test]
@@ -328,6 +375,387 @@ fn high_priority_reminder_is_labelled() {
     assert!(!item_reminder(&item("b", Some("2026-12-10"), None), 900)
         .title
         .starts_with("高优先级"));
+}
+
+#[test]
+fn meeting_reminders_fire_before_and_at_start() {
+    let day = date(2026, 12, 10);
+    let mut item = meeting("m", "2026-12-10", "10:00", "none");
+    item.occurrences.insert(
+        "2026-12-10".to_string(),
+        MeetingOccurrenceData {
+            location: "3F 会议室".to_string(),
+            ..Default::default()
+        },
+    );
+    let start = meeting_start_at(&item, day).expect("meeting start");
+    let mut fired = FiredSet::default();
+
+    let early = due_meeting_reminders_with(
+        &[item.clone()],
+        start - 900,
+        900,
+        &mut fired,
+        &Local,
+        day,
+    );
+    assert_eq!(early.len(), 1);
+    assert_eq!(early[0].title, "会议 m");
+    assert_eq!(
+        early[0].body,
+        "还有 15 分钟开始（2026-12-10 10:00–11:00 · 3F 会议室）"
+    );
+    assert!(early[0].todo_id.is_none());
+    assert_eq!(early[0].meeting_id.as_deref(), Some("m"));
+    assert_eq!(early[0].meeting_date.as_deref(), Some("2026-12-10"));
+
+    let on_time = due_meeting_reminders_with(
+        &[item.clone()],
+        start,
+        900,
+        &mut fired,
+        &Local,
+        day,
+    );
+    assert_eq!(on_time.len(), 1, "预告与开始是两个独立提醒");
+    assert_eq!(
+        on_time[0].body,
+        "会议已开始（2026-12-10 10:00–11:00 · 3F 会议室）"
+    );
+
+    assert!(
+        due_meeting_reminders_with(&[item], start, 900, &mut fired, &Local, day).is_empty(),
+        "同一时刻不应重复提醒"
+    );
+}
+
+#[test]
+fn meeting_reminder_wording_covers_seconds_minutes_hours() {
+    assert_eq!(meeting_lead_wording(0), "会议已开始");
+    assert_eq!(meeting_lead_wording(30), "还有 30 秒开始");
+    assert_eq!(meeting_lead_wording(90), "还有 1 分钟 30 秒开始");
+    assert_eq!(meeting_lead_wording(900), "还有 15 分钟开始");
+    assert_eq!(meeting_lead_wording(3600), "还有 1 小时开始");
+}
+
+#[test]
+fn cross_midnight_meeting_reminder_fires_on_previous_day() {
+    let day = date(2026, 12, 11);
+    let mut item = meeting("late", "2026-12-11", "00:05", "none");
+    item.duration_minutes = 90;
+    let start = meeting_start_at(&item, day).unwrap();
+    let early_at = start - 900;
+    assert_eq!(local_date_at(early_at), Some(date(2026, 12, 10)));
+    let mut fired = FiredSet::default();
+    let out = due_meeting_reminders_with(
+        &[item.clone()],
+        early_at,
+        900,
+        &mut fired,
+        &Local,
+        date(2026, 12, 10),
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(
+        out[0].body,
+        "还有 15 分钟开始（2026-12-11 00:05–01:35）"
+    );
+    assert_eq!(
+        next_wake(&[], &[item], early_at, 900, &fired),
+        Some(start),
+        "预告已发后下一次唤醒是会议开始"
+    );
+
+    let mut overnight = meeting("overnight", "2026-12-11", "23:30", "none");
+    overnight.duration_minutes = 90;
+    let overnight_start = meeting_start_at(&overnight, day).unwrap();
+    let out = due_meeting_reminders_with(
+        &[overnight],
+        overnight_start,
+        0,
+        &mut FiredSet::default(),
+        &Local,
+        day,
+    );
+    assert_eq!(
+        out[0].body,
+        "会议已开始（2026-12-11 23:30–次日 01:00）"
+    );
+}
+
+#[test]
+fn recurring_meeting_reminds_each_occurrence_and_stops_at_repeat_until() {
+    let mut item = meeting("weekly", "2026-12-17", "10:00", "weekly");
+    item.repeat_weekdays = vec![1, 4];
+    item.repeat_until = Some("2026-12-31".to_string());
+
+    let monday = date(2026, 12, 21);
+    let monday_start = meeting_start_at(&item, monday).unwrap();
+    let mut fired = FiredSet::default();
+
+    let early = due_meeting_reminders_with(
+        &[item.clone()],
+        monday_start - 900,
+        900,
+        &mut fired,
+        &Local,
+        monday,
+    );
+    assert_eq!(early.len(), 1);
+    assert_eq!(early[0].meeting_date.as_deref(), Some("2026-12-21"));
+
+    let on_time = due_meeting_reminders_with(
+        &[item.clone()],
+        monday_start,
+        900,
+        &mut fired,
+        &Local,
+        monday,
+    );
+    assert_eq!(on_time.len(), 1);
+    assert!(on_time[0].body.starts_with("会议已开始"));
+
+    let thursday = date(2026, 12, 24);
+    let thursday_start = meeting_start_at(&item, thursday).unwrap();
+    assert_eq!(
+        next_wake(&[], &[item.clone()], monday_start, 900, &fired),
+        Some(thursday_start - 900),
+        "已发完的实例应推进到下一次周期"
+    );
+
+    let after_until = date(2027, 1, 4);
+    let after_start = meeting_start_at(&item, after_until).unwrap();
+    assert!(
+        due_meeting_reminders_with(
+            &[item],
+            after_start,
+            900,
+            &mut FiredSet::default(),
+            &Local,
+            after_until,
+        )
+        .is_empty(),
+        "超过结束日期后不应再提醒"
+    );
+}
+
+#[test]
+fn recurring_meeting_expands_daily_and_monthly_rules() {
+    let mut daily = meeting("daily", "2026-12-01", "09:00", "daily");
+    daily.repeat_interval = 2;
+    let occurrence_day = date(2026, 12, 9);
+    let occurrence_start = meeting_start_at(&daily, occurrence_day).unwrap();
+    let mut fired = FiredSet::default();
+    let out = due_meeting_reminders_with(
+        &[daily.clone()],
+        occurrence_start,
+        900,
+        &mut fired,
+        &Local,
+        occurrence_day,
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].meeting_date.as_deref(), Some("2026-12-09"));
+    let off_day = date(2026, 12, 10);
+    let off_start = meeting_start_at(&daily, off_day).unwrap();
+    assert!(
+        due_meeting_reminders_with(
+            &[daily],
+            off_start,
+            900,
+            &mut FiredSet::default(),
+            &Local,
+            off_day,
+        )
+        .is_empty(),
+        "间隔为 2 的每天重复不应在非周期日提醒"
+    );
+
+    let monthly = meeting("monthly", "2026-01-31", "10:00", "monthly");
+    let february = date(2026, 2, 28);
+    let february_start = meeting_start_at(&monthly, february).unwrap();
+    let mut monthly_fired = FiredSet::default();
+    let out = due_meeting_reminders_with(
+        &[monthly.clone()],
+        february_start - 900,
+        900,
+        &mut monthly_fired,
+        &Local,
+        february,
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].meeting_date.as_deref(), Some("2026-02-28"));
+    let out = due_meeting_reminders_with(
+        &[monthly.clone()],
+        february_start,
+        900,
+        &mut monthly_fired,
+        &Local,
+        february,
+    );
+    assert_eq!(out.len(), 1);
+    let march = date(2026, 3, 31);
+    let march_start = meeting_start_at(&monthly, march).unwrap();
+    assert_eq!(
+        next_wake(&[], &[monthly], february_start, 900, &monthly_fired),
+        Some(march_start - 900),
+        "短月落到月末后应回到每月 31 日的锚点"
+    );
+}
+
+#[test]
+fn meeting_reminders_keep_startup_grace_and_skip_stale_moments() {
+    let day = date(2026, 12, 10);
+    let item = meeting("m", "2026-12-10", "10:00", "none");
+    let start = meeting_start_at(&item, day).unwrap();
+
+    // Ten seconds after the start is inside the grace window: the on-time
+    // reminder is still shown even though the early one is already stale.
+    let mut fired = FiredSet::default();
+    let mut was_enabled = true;
+    let out = pass(
+        &[],
+        std::slice::from_ref(&item),
+        settings(true, 15),
+        start + 10,
+        &mut was_enabled,
+        &mut fired,
+    );
+    assert_eq!(out.len(), 1);
+    assert!(out[0].body.starts_with("会议已开始"));
+
+    // A fresh process later must not replay the same past meeting.
+    assert!(due_meeting_reminders_with(
+        &[item.clone()],
+        start + 120,
+        900,
+        &mut FiredSet::default(),
+        &Local,
+        day,
+    )
+    .is_empty());
+
+    // With a 30-second lead both moments fall inside the grace window in one
+    // pass: keep only the latest wording but spend both moments.
+    let mut short_fired = FiredSet::default();
+    let late = due_meeting_reminders_with(
+        &[item.clone()],
+        start + 5,
+        30,
+        &mut short_fired,
+        &Local,
+        day,
+    );
+    assert_eq!(late.len(), 1);
+    assert!(late[0].body.starts_with("会议已开始"));
+    assert!(short_fired.contains(&meeting_key(&item.id, day), start - 30));
+    assert!(short_fired.contains(&meeting_key(&item.id, day), start));
+    assert!(due_meeting_reminders_with(
+        &[item],
+        start + 5,
+        30,
+        &mut short_fired,
+        &Local,
+        day,
+    )
+    .is_empty());
+}
+
+#[test]
+fn disabled_reminders_spend_past_meeting_moments() {
+    let day = date(2026, 12, 10);
+    let target = meeting("m", "2026-12-10", "10:00", "none");
+    let at = meeting_start_at(&target, day).unwrap();
+    let mut fired = FiredSet::default();
+    let mut was_enabled = true;
+    assert!(pass(
+        &[],
+        std::slice::from_ref(&target),
+        settings(false, 15),
+        at,
+        &mut was_enabled,
+        &mut fired,
+    )
+    .is_empty());
+    assert!(!was_enabled);
+
+    // Re-enabled one second later: the moment came due while disabled, so
+    // skip-past spends it and it stays silent.
+    assert!(pass(
+        &[],
+        std::slice::from_ref(&target),
+        settings(true, 15),
+        at + 1,
+        &mut was_enabled,
+        &mut fired,
+    )
+    .is_empty());
+    assert!(was_enabled);
+
+    // A later meeting still fires normally.
+    let later = meeting("later", "2026-12-10", "10:30", "none");
+    let later_at = meeting_start_at(&later, day).unwrap();
+    let out = pass(
+        &[],
+        &[target, later],
+        settings(true, 15),
+        later_at,
+        &mut was_enabled,
+        &mut fired,
+    );
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].meeting_id.as_deref(), Some("later"));
+}
+
+#[test]
+fn next_wake_picks_soonest_across_todos_and_meetings() {
+    let todo = item("todo", Some("2026-12-12"), Some("18:00"));
+    let meet = meeting("meet", "2026-12-10", "09:00", "none");
+    let meet_start = meeting_start_at(&meet, date(2026, 12, 10)).unwrap();
+    let now = meet_start - 3600;
+    assert_eq!(
+        next_wake(&[todo], &[meet], now, 900, &FiredSet::default()),
+        Some(meet_start - 900),
+        "应选待办与会议中更近的预告时刻"
+    );
+    let past = meeting("past", "2020-01-01", "09:00", "none");
+    assert_eq!(
+        next_wake(
+            &[],
+            &[past],
+            Local::now().timestamp(),
+            900,
+            &FiredSet::default()
+        ),
+        None,
+        "已过去的单次会议不再唤醒"
+    );
+}
+
+#[test]
+fn meeting_start_uses_wall_clock_dst_rules() {
+    let wall = FakeWall;
+    let fold_day = date(2026, 11, 1);
+    let fold_item = meeting("fold", "2026-11-01", "01:30", "none");
+    let earlier = FakeWall::instant(2026, 11, 1, 1, 30, -4).timestamp();
+    assert_eq!(
+        meeting_start_at_with(&fold_item, fold_day, &wall),
+        Some(earlier)
+    );
+    let mut fired = FiredSet::default();
+    let out = due_meeting_reminders_with(&[fold_item], earlier, 0, &mut fired, &wall, fold_day);
+    assert_eq!(out.len(), 1, "回拨重复时刻应在更早实例提醒");
+
+    let gap_day = date(2026, 3, 8);
+    let gap_item = meeting("gap", "2026-03-08", "02:30", "none");
+    let shifted = FakeWall::instant(2026, 3, 8, 3, 30, -4).timestamp();
+    assert_eq!(
+        meeting_start_at_with(&gap_item, gap_day, &wall),
+        Some(shifted)
+    );
+    let mut gap_fired = FiredSet::default();
+    let out = due_meeting_reminders_with(&[gap_item], shifted, 0, &mut gap_fired, &wall, gap_day);
+    assert_eq!(out.len(), 1, "空洞时刻顺延后应正常提醒");
 }
 
 #[test]
@@ -369,6 +797,7 @@ fn disabled_reminders_fire_nothing_and_replay_nothing_when_re_enabled() {
     // Off: the deadline arrives and produces nothing.
     assert!(pass(
         std::slice::from_ref(&target),
+        &[],
         settings(false, 15),
         at,
         &mut was_enabled,
@@ -380,6 +809,7 @@ fn disabled_reminders_fire_nothing_and_replay_nothing_when_re_enabled() {
     // but it came due while reminders were off, so it stays silent.
     assert!(pass(
         std::slice::from_ref(&target),
+        &[],
         settings(true, 15),
         at + 1,
         &mut was_enabled,
@@ -392,6 +822,7 @@ fn disabled_reminders_fire_nothing_and_replay_nothing_when_re_enabled() {
     let later_at = due_at(&later).unwrap();
     let out = pass(
         &[target, later],
+        &[],
         settings(true, 15),
         later_at,
         &mut was_enabled,
@@ -409,7 +840,7 @@ fn startup_keeps_the_grace_window_even_though_it_starts_as_enabled() {
     let mut was_enabled = true;
     // The app was closed when the deadline passed ten seconds ago: this is
     // inside the grace window, so it is shown rather than skipped.
-    let out = pass(&[target], settings(true, 15), at + 10, &mut was_enabled, &mut fired);
+    let out = pass(&[target], &[], settings(true, 15), at + 10, &mut was_enabled, &mut fired);
     assert_eq!(out.len(), 1);
 }
 
@@ -435,6 +866,17 @@ fn item_due_at(id: &str, at: i64) -> TodoItem {
     task
 }
 
+fn meeting_at(id: &str, at: i64) -> MeetingItem {
+    let local = TimeZone::timestamp_opt(&Local, at, 0)
+        .single()
+        .expect("unambiguous local timestamp");
+    let date = local.format("%Y-%m-%d").to_string();
+    let time = local.format("%H:%M").to_string();
+    let meeting = meeting(id, &date, &time, "none");
+    assert_eq!(meeting_start_at(&meeting, local.date_naive()), Some(at));
+    meeting
+}
+
 #[tokio::test(start_paused = true)]
 async fn list_and_settings_changes_wake_the_loop() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -446,6 +888,7 @@ async fn list_and_settings_changes_wake_the_loop() {
     let items = Arc::new(std::sync::Mutex::new(Vec::<TodoItem>::new()));
     let items_for_read = items.clone();
     let (list_tx, list_rx) = watch::channel(0_u64);
+    let (_meetings_tx, meetings_rx) = watch::channel(0_u64);
     let (settings_tx, settings_rx) = watch::channel(settings(true, 15));
     let (seen_tx, mut seen) = mpsc::unbounded_channel();
     let clock_calls = Arc::new(AtomicUsize::new(0));
@@ -456,8 +899,10 @@ async fn list_and_settings_changes_wake_the_loop() {
     };
     let loop_task = tokio::spawn(run_with_list(
         list_rx,
+        meetings_rx,
         settings_rx,
         move || items_for_read.lock().unwrap().clone(),
+        Vec::<MeetingItem>::new,
         move |reminder| {
             let _ = seen_tx.send(reminder.todo_id.unwrap_or_default());
         },
@@ -519,6 +964,59 @@ async fn list_and_settings_changes_wake_the_loop() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn meeting_list_changes_wake_the_loop() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::mpsc;
+
+    let anchor = due_at(&item("anchor", Some("2026-12-10"), Some("12:00:00"))).unwrap();
+    let clock_started = tokio::time::Instant::now();
+    let meetings = Arc::new(std::sync::Mutex::new(Vec::<MeetingItem>::new()));
+    let meetings_for_read = meetings.clone();
+    let (_list_tx, list_rx) = watch::channel(0_u64);
+    let (meetings_tx, meetings_rx) = watch::channel(0_u64);
+    let (settings_tx, settings_rx) = watch::channel(settings(true, 15));
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    let clock_calls = Arc::new(AtomicUsize::new(0));
+    let calls_for_clock = clock_calls.clone();
+    let clock = move || {
+        calls_for_clock.fetch_add(1, Ordering::SeqCst);
+        anchor + clock_started.elapsed().as_secs() as i64
+    };
+    let loop_task = tokio::spawn(run_with_list(
+        list_rx,
+        meetings_rx,
+        settings_rx,
+        Vec::<TodoItem>::new,
+        move || meetings_for_read.lock().unwrap().clone(),
+        move |reminder| {
+            let _ = seen_tx.send((
+                reminder.meeting_id.unwrap_or_default(),
+                reminder.meeting_date.unwrap_or_default(),
+            ));
+        },
+        clock,
+    ));
+
+    // Empty schedule at T=0: the loop settles into its idle sleep.
+    wait_for_clock_calls(&clock_calls, 2).await;
+
+    let scheduled = meeting_at("m", anchor + 60);
+    let expected_date = scheduled.date.clone();
+    meetings.lock().unwrap().push(scheduled);
+    meetings_tx.send_replace(1);
+    wait_for_clock_calls(&clock_calls, 4).await;
+    tokio::time::advance(Duration::from_secs(60)).await;
+    wait_for_clock_calls(&clock_calls, 6).await;
+    assert_eq!(seen.try_recv().ok(), Some(("m".to_string(), expected_date)));
+    assert!(seen.try_recv().is_err());
+
+    loop_task.abort();
+    drop(settings_tx);
+    drop(_list_tx);
+    drop(meetings_tx);
+}
+
+#[tokio::test(start_paused = true)]
 async fn clock_tick_between_pass_and_next_wake_does_not_drop_reminder() {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use tokio::sync::mpsc;
@@ -532,7 +1030,7 @@ async fn clock_tick_between_pass_and_next_wake_does_not_drop_reminder() {
 
     // The pass snapshot sees T, so the T+1 reminder is still schedulable.
     assert_eq!(
-        next_wake(std::slice::from_ref(&second), t, 0, &FiredSet::default()),
+        next_wake(std::slice::from_ref(&second), &[], t, 0, &FiredSet::default()),
         Some(t + 1),
         "按 pass 快照 T 计算时，T+1 的提醒仍是未来时刻"
     );
@@ -541,6 +1039,7 @@ async fn clock_tick_between_pass_and_next_wake_does_not_drop_reminder() {
     assert_eq!(
         next_sleep(
             std::slice::from_ref(&second),
+            &[],
             t,
             0,
             &FiredSet::default(),
@@ -551,6 +1050,7 @@ async fn clock_tick_between_pass_and_next_wake_does_not_drop_reminder() {
     );
 
     let (list_tx, list_rx) = watch::channel(0_u64);
+    let (_meetings_tx, meetings_rx) = watch::channel(0_u64);
     let (settings_tx, settings_rx) = watch::channel(settings(true, 15));
     let (seen_tx, mut seen) = mpsc::unbounded_channel();
     let first_read = Arc::new(AtomicBool::new(true));
@@ -568,8 +1068,10 @@ async fn clock_tick_between_pass_and_next_wake_does_not_drop_reminder() {
     let items = vec![first.clone(), second.clone()];
     let loop_task = tokio::spawn(run_with_list(
         list_rx,
+        meetings_rx,
         settings_rx,
         move || items.clone(),
+        Vec::<MeetingItem>::new,
         move |reminder| {
             let _ = seen_tx.send(reminder.todo_id.unwrap_or_default());
         },

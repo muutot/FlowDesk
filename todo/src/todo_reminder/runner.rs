@@ -5,18 +5,24 @@ use super::*;
 /// has no reactor in scope can decide how to start it: `tokio::spawn` panics
 /// outside a runtime context, which is exactly Tauri's synchronous `setup`.
 ///
-/// The loop re-reads the list and the settings on every wake-up, and a wake-up
-/// happens only for three reasons: the next due moment arrived, the list
-/// changed, or the settings changed. Nothing polls, and a disabled scheduler
-/// wakes for neither of the first two.
-pub async fn run<F>(store: Arc<TodoStore>, settings: watch::Receiver<ReminderSettings>, notify: F)
-where
+/// The loop re-reads both lists and the settings on every wake-up, and a
+/// wake-up happens only for four reasons: the next due moment arrived, the
+/// todo list changed, the meeting list changed, or the settings changed.
+/// Nothing polls, and a disabled scheduler wakes for none of the first three.
+pub async fn run<F>(
+    todo_store: Arc<TodoStore>,
+    meeting_store: Arc<MeetingStore>,
+    settings: watch::Receiver<ReminderSettings>,
+    notify: F,
+) where
     F: Fn(Reminder),
 {
     run_with_list(
-        store.subscribe(),
+        todo_store.subscribe(),
+        meeting_store.subscribe(),
         settings,
-        || reminder_items(&store),
+        || reminder_items(&todo_store),
+        || meeting_store.list(),
         notify,
         || Local::now().timestamp(),
     )
@@ -29,28 +35,32 @@ pub(super) fn reminder_items(store: &TodoStore) -> Vec<TodoItem> {
     store.list_active()
 }
 
-pub(super) async fn run_with_list<F, G, C>(
+pub(super) async fn run_with_list<F, G, H, C>(
     mut list: watch::Receiver<u64>,
+    mut meetings: watch::Receiver<u64>,
     mut settings: watch::Receiver<ReminderSettings>,
     read_items: G,
+    read_meetings: H,
     notify: F,
     clock: C,
 ) where
     F: Fn(Reminder),
     G: Fn() -> Vec<TodoItem>,
+    H: Fn() -> Vec<MeetingItem>,
     C: Fn() -> i64,
 {
     let mut fired = FiredSet::default();
     // Start as if enabled, so the first pass keeps the startup grace rule
     // instead of treating moments it finds already past as "spent while off".
     let mut was_enabled = true;
-    // No startup replay: deadlines that elapsed while the app was closed
-    // stay silent. Only moments arriving from now on produce a reminder.
+    // No startup replay: deadlines and meetings that elapsed while the app was
+    // closed stay silent. Only moments arriving from now on produce a reminder.
     loop {
         let current = *settings.borrow_and_update();
         if !current.enabled {
             // A disabled scheduler neither clones task notes/progress nor
-            // wakes for task edits. Re-enable reloads the latest list below.
+            // wakes for task or meeting edits. Re-enable reloads the latest
+            // lists below.
             was_enabled = false;
             if settings.changed().await.is_err() {
                 return;
@@ -58,20 +68,37 @@ pub(super) async fn run_with_list<F, G, C>(
             continue;
         }
         let _ = list.borrow_and_update();
+        let _ = meetings.borrow_and_update();
         let items = read_items();
+        let meeting_items = read_meetings();
         // One clock snapshot per pass feeds both the firing decision and the
         // next-wake calculation; only the remaining sleep reads the clock again.
         let now = clock();
         fired.prune(now);
-        for reminder in pass(&items, current, now, &mut was_enabled, &mut fired) {
+        for reminder in pass(
+            &items,
+            &meeting_items,
+            current,
+            now,
+            &mut was_enabled,
+            &mut fired,
+        ) {
             notify(reminder);
         }
-        let sleep = next_sleep(&items, now, current.lead_seconds(), &fired, clock());
+        let sleep = next_sleep(
+            &items,
+            &meeting_items,
+            now,
+            current.lead_seconds(),
+            &fired,
+            clock(),
+        );
         tokio::select! {
             _ = tokio::time::sleep(sleep) => {}
-            // Both senders live as long as the application, so a closed
+            // All senders live as long as the application, so a closed
             // channel means the app is tearing down: stop quietly.
             changed = list.changed() => if changed.is_err() { return },
+            changed = meetings.changed() => if changed.is_err() { return },
             changed = settings.changed() => if changed.is_err() { return },
         }
     }

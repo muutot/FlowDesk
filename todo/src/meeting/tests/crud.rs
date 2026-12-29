@@ -599,3 +599,24 @@ fn cap_is_enforced() {
         MAX_MEETINGS
     );
 }
+
+#[test]
+fn subscribe_advances_only_on_successful_mutations() {
+    let dir = TempDir::new("subscribe");
+    let s = store(&dir);
+    let mut revisions = s.subscribe();
+    assert_eq!(*revisions.borrow_and_update(), 0);
+
+    let created = s.create(input("会议")).unwrap();
+    assert!(revisions.has_changed().unwrap());
+    assert_eq!(*revisions.borrow_and_update(), 1);
+
+    s.update(&created.id, input("改期")).unwrap();
+    assert_eq!(*revisions.borrow_and_update(), 2);
+
+    s.delete(&created.id).unwrap();
+    assert_eq!(*revisions.borrow_and_update(), 3);
+
+    assert!(s.delete(&created.id).is_err());
+    assert!(!revisions.has_changed().unwrap());
+}
