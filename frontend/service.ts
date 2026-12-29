@@ -17,6 +17,8 @@ export {
   setNetworkLive,
   previewTrafficMonitorImport,
   importTrafficMonitorHistory,
+  readTrafficMonitorImport,
+  exportNetworkTraffic,
 } from "./service/network";
 export type { CategoryDef, AppAssignment } from "./service/categories";
 export {

@@ -54,3 +54,13 @@ pub(crate) async fn import_traffic_monitor_history(
         .await
         .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+pub(crate) async fn export_network_traffic(
+    state: tauri::State<'_, DesktopState>,
+    format: String,
+) -> Result<String, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.export_network_traffic(&format))
+        .await
+        .map_err(|e| e.to_string())?
+}

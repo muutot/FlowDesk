@@ -1,7 +1,14 @@
-import { Download, HardDrive, ListTodo, RefreshCw, Upload } from "lucide-react";
+import {
+  Download,
+  HardDrive,
+  ListTodo,
+  Network,
+  RefreshCw,
+  Upload,
+} from "lucide-react";
 import * as service from "./service";
 import { Panel } from "./components";
-import type { Report } from "./types";
+import type { NetworkTrafficExportFormat, Report } from "./types";
 
 export type BackupSettingsProps = {
   report: Report | null;
@@ -13,6 +20,8 @@ export type BackupSettingsProps = {
   onExportTodoJson: () => void;
   onOpenTodoImport: () => void;
   onOpenTodoRestore: () => void;
+  onOpenTrafficImport: () => void;
+  onExportNetworkTraffic: (format: NetworkTrafficExportFormat) => void;
 };
 
 export default function BackupSettings({
@@ -25,6 +34,8 @@ export default function BackupSettings({
   onExportTodoJson,
   onOpenTodoImport,
   onOpenTodoRestore,
+  onOpenTrafficImport,
+  onExportNetworkTraffic,
 }: BackupSettingsProps) {
   return (
     <Panel
@@ -101,6 +112,44 @@ export default function BackupSettings({
             >
               <RefreshCw size={15} />
               恢复清单快照
+            </button>
+          </div>
+        </div>
+        <div>
+          <h3 className="backup-card-title">
+            <Network size={16} aria-hidden="true" />
+            网络流量
+          </h3>
+          <p className="backup-card-copy">
+            导入 TrafficMonitor 的 history_traffic.dat
+            前先预览天数、日期范围与上下行合计，确认后只替换文件中出现日期的每日流量。导出为
+            TrafficMonitor 兼容的 history_traffic.dat（KB
+            向下取整，不含不足 1 KB 的日期），或导出包含精确字节数的 CSV 表格。
+          </p>
+          <div className="backup-card-actions">
+            <button
+              className="secondary-button"
+              disabled={!service.desktop || busy}
+              onClick={onOpenTrafficImport}
+            >
+              <Upload size={15} />
+              导入 TrafficMonitor
+            </button>
+            <button
+              className="secondary-button"
+              disabled={!service.desktop || busy}
+              onClick={() => onExportNetworkTraffic("trafficmonitor")}
+            >
+              <Download size={15} />
+              导出 TrafficMonitor
+            </button>
+            <button
+              className="secondary-button"
+              disabled={!service.desktop || busy}
+              onClick={() => onExportNetworkTraffic("csv")}
+            >
+              <Download size={15} />
+              导出 CSV
             </button>
           </div>
         </div>

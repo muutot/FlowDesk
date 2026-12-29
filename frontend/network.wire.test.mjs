@@ -20,6 +20,8 @@ const useReport = read("./useNetworkReport.ts");
 const mainTsx = read("./main.tsx");
 const floating = read("./FloatingOverview.tsx");
 const page = read("./NetworkPage.tsx");
+const backup = read("./BackupSettings.tsx");
+const trafficDialog = read("./TrafficMonitorImportDialog.tsx");
 const css = read("./network.css");
 const cargo = read("../Cargo.toml");
 
@@ -43,11 +45,13 @@ describe("网络流量 IPC 与事件接线", () => {
     }
   });
 
-  it("TrafficMonitor 导入命令存在、注册，并在前端经桌面端 invoke", () => {
+  it("TrafficMonitor 导入与导出命令存在、注册，并在设置中经桌面端 invoke", () => {
     expect(main).toContain("async fn preview_traffic_monitor_import(");
     expect(main).toContain("async fn import_traffic_monitor_history(");
+    expect(main).toContain("async fn export_network_traffic(");
     expect(main).toContain("rt.preview_traffic_monitor_import(&text)");
     expect(main).toContain("rt.import_traffic_monitor_history(&text)");
+    expect(main).toContain("rt.export_network_traffic(&format)");
     const handlers = main.slice(
       main.indexOf("generate_handler!["),
       main.indexOf("])", main.indexOf("generate_handler![")),
@@ -55,28 +59,53 @@ describe("网络流量 IPC 与事件接线", () => {
     for (const command of [
       "preview_traffic_monitor_import",
       "import_traffic_monitor_history",
+      "export_network_traffic",
     ]) {
       expect(handlers).toContain(command);
     }
     expect(monitor).toContain("pub fn parse_traffic_monitor_history(");
+    expect(monitor).toContain("pub fn format_traffic_monitor_history(");
     expect(monitor).toContain("pub struct TrafficMonitorImportSummary");
     expect(runtime).toContain("pub fn preview_traffic_monitor_import(");
     expect(runtime).toContain("pub fn import_traffic_monitor_history(");
+    expect(runtime).toContain("pub fn export_network_traffic(&self, format: &str)");
     expect(runtime).toContain("parse_traffic_monitor_history(text, &today)");
     expect(runtime).toContain("self.network.import_backup(&rows, ImportMode::Overwrite)");
+    expect(runtime).toContain("self.network.snapshot()?");
     expect(service).toContain(
       'invoke("preview_traffic_monitor_import", { text })',
     );
     expect(service).toContain(
       'invoke("import_traffic_monitor_history", { text })',
     );
+    expect(service).toContain(
+      'invoke<string>("export_network_traffic", { format })',
+    );
+    expect(service).toContain("export async function readTrafficMonitorImport(");
+    expect(service).toContain("export async function exportNetworkTraffic(");
     expect(files).toContain("export async function selectTrafficMonitorHistory(");
     expect(files).toContain('extensions: ["dat"]');
-    expect(page).toContain("TrafficMonitorImportDialog");
-    expect(page).toContain("service.selectTrafficMonitorHistory()");
-    expect(page).toContain("service.previewTrafficMonitorImport(text)");
-    expect(page).toContain("service.importTrafficMonitorHistory(tmDraft.text)");
-    expect(page).toContain("导入 TrafficMonitor");
+    // 导入/导出入口位于偏好设置「数据备份」，不再出现在网络流量页面。
+    expect(page).not.toContain("TrafficMonitorImportDialog");
+    expect(page).not.toContain("service.selectTrafficMonitorHistory()");
+    expect(page).not.toContain("导入 TrafficMonitor");
+    expect(page).toContain("偏好设置 → 数据备份");
+    expect(backup).toContain("onOpenTrafficImport");
+    expect(backup).toContain("onExportNetworkTraffic");
+    expect(backup).toContain("导入 TrafficMonitor");
+    expect(backup).toContain("导出 TrafficMonitor");
+    expect(backup).toContain("导出 CSV");
+    expect(trafficDialog).toContain(
+      "service.importTrafficMonitorHistory(draft.text)",
+    );
+    expect(trafficDialog).toContain("确认导入");
+    expect(app).toContain("service.readTrafficMonitorImport()");
+    expect(app).toContain('setModal("traffic-import")');
+    expect(app).toContain("TrafficMonitorImportDialog");
+    expect(app).toContain("service.exportNetworkTraffic(format)");
+    expect(app).toContain("onOpenTrafficImport: openTrafficImport");
+    expect(app).toContain("onExportNetworkTraffic: exportNetworkTraffic");
+    expect(app).toContain("已导入 ${summary.days} 天 TrafficMonitor 历史流量");
   });
 
   it("ui_events 按窗口可见性订阅 network-live 并释放", () => {

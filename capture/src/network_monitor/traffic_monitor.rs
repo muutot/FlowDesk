@@ -58,6 +58,34 @@ pub fn parse_traffic_monitor_history(
     Ok(rows)
 }
 
+/// Format FlowDesk daily rows as TrafficMonitor's `history_traffic.dat`.
+///
+/// TrafficMonitor saves rows newest-first after a `lines: "N"` header using
+/// `YYYY/MM/DD up_kBytes/down_kBytes` values and Windows CRLF line endings.
+/// FlowDesk keeps exact byte counts, so export truncates each value to whole
+/// KiB (`/ 1024`); days with less than 1 KiB in total are omitted and not
+/// counted in the header.
+pub fn format_traffic_monitor_history(rows: &[DailyTraffic]) -> String {
+    let mut lines: Vec<(String, u64, u64)> = rows
+        .iter()
+        .filter_map(|row| {
+            let date = NaiveDate::parse_from_str(&row.date, "%Y-%m-%d").ok()?;
+            let up_kib = row.up_bytes / 1024;
+            let down_kib = row.down_bytes / 1024;
+            if up_kib == 0 && down_kib == 0 {
+                return None;
+            }
+            Some((date.format("%Y/%m/%d").to_string(), up_kib, down_kib))
+        })
+        .collect();
+    lines.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut out = format!("lines: \"{}\"\r\n", lines.len());
+    for (date, up_kib, down_kib) in lines {
+        out.push_str(&format!("{date} {up_kib}/{down_kib}\r\n"));
+    }
+    out
+}
+
 /// `YYYY/MM/DD up/down` (or `YYYY/MM/DD down` for mixed records) →
 /// (`YYYY-MM-DD`, up KiB, down KiB). Returns `None` for malformed lines so
 /// the caller can skip them without aborting the whole file.

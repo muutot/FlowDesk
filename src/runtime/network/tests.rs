@@ -155,3 +155,37 @@ fn import_traffic_monitor_history_rejects_bad_files_and_leaves_data_untouched() 
     assert_eq!(after["total"], before["total"]);
     assert!(!rt.data.read().paused);
 }
+
+#[test]
+fn export_network_traffic_formats_trafficmonitor_and_csv() {
+    let rt = runtime();
+    assert!(rt.export_network_traffic("trafficmonitor").is_err());
+    assert!(rt.export_network_traffic("csv").is_err());
+
+    rt.network
+        .import_backup(
+            &[
+                daily("2026-01-02", 10 * 1024, 20 * 1024),
+                daily("2026-01-01", 1023, 0),
+                daily("2026-01-03", 3 * 1024 + 7, 4 * 1024 + 9),
+            ],
+            ImportMode::Overwrite,
+        )
+        .unwrap();
+
+    let dat = rt.export_network_traffic("trafficmonitor").unwrap();
+    assert_eq!(
+        dat,
+        "lines: \"2\"\r\n2026/01/03 3/4\r\n2026/01/02 10/20\r\n"
+    );
+    // CSV keeps every recorded day and exact bytes in ascending order.
+    let csv = rt.export_network_traffic("csv").unwrap();
+    assert_eq!(
+        csv,
+        "\u{feff}\"date\",\"up_bytes\",\"down_bytes\"\r\n\
+         \"2026-01-01\",\"1023\",\"0\"\r\n\
+         \"2026-01-02\",\"10240\",\"20480\"\r\n\
+         \"2026-01-03\",\"3079\",\"4105\"\r\n"
+    );
+    assert!(rt.export_network_traffic("xml").is_err());
+}

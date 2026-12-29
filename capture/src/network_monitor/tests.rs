@@ -617,6 +617,50 @@ fn traffic_monitor_history_rejects_empty_or_unusable_files() {
     }
 }
 
+#[test]
+fn traffic_monitor_history_formats_descending_kib_rows() {
+    let text = format_traffic_monitor_history(&[
+        DailyTraffic {
+            date: "2026-01-01".into(),
+            up_bytes: 4 * 1024,
+            down_bytes: 6 * 1024,
+        },
+        DailyTraffic {
+            date: "2026-01-03".into(),
+            up_bytes: 1023,
+            down_bytes: 0,
+        },
+        DailyTraffic {
+            date: "2026-01-02".into(),
+            up_bytes: 10 * 1024 + 500,
+            down_bytes: 20 * 1024 + 999,
+        },
+        DailyTraffic {
+            date: "bad-date".into(),
+            up_bytes: 1024,
+            down_bytes: 1024,
+        },
+    ]);
+    // Newest first; bytes truncate to whole KiB and sub-KiB days are dropped,
+    // matching the real `lines: "N"` / `YYYY/MM/DD up/down` CRLF layout.
+    assert_eq!(
+        text,
+        "lines: \"2\"\r\n2026/01/02 10/20\r\n2026/01/01 4/6\r\n"
+    );
+    // Round-trips through the parser at the same KB granularity.
+    let rows = parse_traffic_monitor_history(&text, "2026-12-29").unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].date, "2026-01-01");
+    assert_eq!(rows[0].up_bytes, 4 * 1024);
+    assert_eq!(rows[0].down_bytes, 6 * 1024);
+    assert_eq!(rows[1].date, "2026-01-02");
+    assert_eq!(rows[1].up_bytes, 10 * 1024);
+    assert_eq!(rows[1].down_bytes, 20 * 1024);
+
+    // No exportable days still yields a valid empty history file.
+    assert_eq!(format_traffic_monitor_history(&[]), "lines: \"0\"\r\n");
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_interfaces_are_unique_and_skip_loopback() {

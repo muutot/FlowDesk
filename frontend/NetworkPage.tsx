@@ -15,10 +15,8 @@ import {
   Info,
   RefreshCw,
   ShieldCheck,
-  Upload,
 } from "lucide-react";
 import { DropdownSelect, Empty, Note, Panel, ViewLink } from "./components";
-import Dialog from "./Dialog";
 import * as service from "./service";
 import { useNetworkLive } from "./useNetworkLive";
 import {
@@ -34,11 +32,7 @@ import {
   sumTraffic,
   withLiveToday,
 } from "./network";
-import type {
-  NetworkDaily,
-  NetworkReport,
-  TrafficMonitorImportSummary,
-} from "./types";
+import type { NetworkDaily, NetworkReport } from "./types";
 
 const tooltipContentStyle: CSSProperties = {
   background: "var(--tooltip)",
@@ -95,76 +89,6 @@ function StatCard({
   );
 }
 
-/** Preview shown after picking a TrafficMonitor `history_traffic.dat` file. */
-export function TrafficMonitorImportDialog({
-  preview,
-  busy,
-  error,
-  onCancel,
-  onConfirm,
-}: {
-  preview: TrafficMonitorImportSummary;
-  busy: boolean;
-  error: string;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <Dialog
-      title="导入 TrafficMonitor 历史流量"
-      onClose={() => {
-        if (!busy) onCancel();
-      }}
-    >
-      <p>
-        文件包含 <b>{preview.days}</b> 天记录（{preview.first_date} —{" "}
-        {preview.last_date}）
-      </p>
-      <ul className="net-import-summary">
-        <li>
-          <span>下载合计</span>
-          <b>{formatBytes(preview.down_bytes)}</b>
-        </li>
-        <li>
-          <span>上传合计</span>
-          <b>{formatBytes(preview.up_bytes)}</b>
-        </li>
-      </ul>
-      <Note>
-        {preview.existing_days > 0
-          ? `FlowDesk 已记录其中 ${preview.existing_days} 天，导入后这些日期会改用文件中的数值。`
-          : "FlowDesk 尚未记录这些日期，导入后直接写入。"}
-        文件中没有的日期保持不变；晚于今天的记录会被忽略。数值按 TrafficMonitor 的
-        KB（1024 字节）换算为字节。
-      </Note>
-      {error && (
-        <div className="net-warning" role="alert">
-          <Info size={15} />
-          <span>{error}</span>
-        </div>
-      )}
-      <div className="button-row">
-        <button
-          type="button"
-          className="secondary-button"
-          disabled={busy}
-          onClick={onCancel}
-        >
-          取消
-        </button>
-        <button
-          type="button"
-          className="primary-button"
-          disabled={busy}
-          onClick={onConfirm}
-        >
-          {busy ? "正在导入…" : "确认导入"}
-        </button>
-      </div>
-    </Dialog>
-  );
-}
-
 export default function NetworkPage({
   report,
   error,
@@ -177,12 +101,6 @@ export default function NetworkPage({
   const liveFromHook = useNetworkLive(!demo);
   const [saving, setSaving] = useState(false);
   const [selectionError, setSelectionError] = useState("");
-  const [tmDraft, setTmDraft] = useState<{
-    text: string;
-    preview: TrafficMonitorImportSummary;
-  } | null>(null);
-  const [tmBusy, setTmBusy] = useState(false);
-  const [tmError, setTmError] = useState("");
   const live = demo ? report?.live : (liveFromHook ?? report?.live);
   const shown = useMemo(
     () => (report ? withLiveToday(report, live) : null),
@@ -254,47 +172,6 @@ export default function NetworkPage({
     } finally {
       setSaving(false);
     }
-  }
-
-  async function chooseTrafficMonitorImport() {
-    if (tmBusy) return;
-    setTmBusy(true);
-    setTmError("");
-    try {
-      const text = await service.selectTrafficMonitorHistory();
-      if (text === null) return;
-      const preview = await service.previewTrafficMonitorImport(text);
-      setTmDraft({ text, preview });
-    } catch (e) {
-      onToast("无法读取 TrafficMonitor 历史流量：" + String(e));
-    } finally {
-      setTmBusy(false);
-    }
-  }
-
-  async function confirmTrafficMonitorImport() {
-    if (!tmDraft || tmBusy) return;
-    setTmBusy(true);
-    setTmError("");
-    try {
-      const summary = await service.importTrafficMonitorHistory(tmDraft.text);
-      setTmDraft(null);
-      onToast(
-        `已导入 ${summary.days} 天 TrafficMonitor 历史流量（${summary.first_date} — ${summary.last_date}）`,
-      );
-      onRefresh();
-    } catch (e) {
-      setTmError(String(e));
-      onToast("导入 TrafficMonitor 历史流量失败：" + String(e));
-    } finally {
-      setTmBusy(false);
-    }
-  }
-
-  function closeTrafficMonitorImport() {
-    if (tmBusy) return;
-    setTmDraft(null);
-    setTmError("");
   }
 
   return (
@@ -629,18 +506,7 @@ export default function NetworkPage({
         <Panel
           title="每日明细"
           eyebrow="DAILY HISTORY"
-          hint="表格只列出有流量的日期，按日期倒序显示所选时段内的记录。"
-          action={
-            <button
-              type="button"
-              className="secondary-button net-import-button"
-              disabled={!service.desktop || tmBusy}
-              onClick={() => void chooseTrafficMonitorImport()}
-            >
-              <Upload size={13} aria-hidden="true" />
-              导入 TrafficMonitor
-            </button>
-          }
+          hint="表格只列出有流量的日期，按日期倒序显示所选时段内的记录。导入与导出 TrafficMonitor 历史流量请在「偏好设置 → 数据备份」中操作。"
         >
           {tableRows.length > 0 ? (
             <div className="net-table-wrap">
@@ -679,16 +545,6 @@ export default function NetworkPage({
           network-settings.json 中，网卡名称只存在于内存与当前界面。
         </span>
       </Note>
-
-      {tmDraft && (
-        <TrafficMonitorImportDialog
-          preview={tmDraft.preview}
-          busy={tmBusy}
-          error={tmError}
-          onCancel={closeTrafficMonitorImport}
-          onConfirm={() => void confirmTrafficMonitorImport()}
-        />
-      )}
     </div>
   );
 }

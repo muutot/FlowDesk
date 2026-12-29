@@ -30,6 +30,7 @@ const SOURCE_FILES = [
   "AppsPage.tsx",
   "ForegroundPage.tsx",
   "SessionsPage.tsx",
+  "TrafficMonitorImportDialog.tsx",
   "AppDialogs.tsx",
   "App.tsx",
 ];

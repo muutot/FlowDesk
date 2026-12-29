@@ -5,7 +5,8 @@ import { DateField } from "./DateField";
 import { Note } from "./components";
 import { isValidDateKey } from "./lib";
 import * as service from "./service";
-import type { Report } from "./types";
+import { TrafficMonitorImportDialog } from "./TrafficMonitorImportDialog";
+import type { Report, TrafficMonitorImportSummary } from "./types";
 
 export type AppModal =
   | "date"
@@ -13,6 +14,7 @@ export type AppModal =
   | "todos-export"
   | "todos-import"
   | "todos-restore"
+  | "traffic-import"
   | "import"
   | "quit";
 
@@ -33,6 +35,9 @@ export default function AppDialogs({
   setTodoExportRange,
   todoImportDraft,
   setTodoImportDraft,
+  trafficImportDraft,
+  setTrafficImportDraft,
+  onTrafficImported,
   importText,
 }: {
   modal: AppModal | null;
@@ -56,6 +61,14 @@ export default function AppDialogs({
   setTodoImportDraft: (
     d: { text: string; preview: service.TodoImportPreview } | null,
   ) => void;
+  trafficImportDraft: {
+    text: string;
+    preview: TrafficMonitorImportSummary;
+  } | null;
+  setTrafficImportDraft: (
+    d: { text: string; preview: TrafficMonitorImportSummary } | null,
+  ) => void;
+  onTrafficImported: (summary: TrafficMonitorImportSummary) => void;
   importText: string;
 }) {
   return (
@@ -249,6 +262,16 @@ export default function AppDialogs({
             </button>
           </div>
         </Dialog>
+      )}
+      {modal === "traffic-import" && trafficImportDraft && (
+        <TrafficMonitorImportDialog
+          draft={trafficImportDraft}
+          onCancel={() => {
+            setTrafficImportDraft(null);
+            onClose();
+          }}
+          onImported={onTrafficImported}
+        />
       )}
       {modal === "export" && (
         <Dialog title="导出你的数据" onClose={onClose}>

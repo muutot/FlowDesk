@@ -354,7 +354,7 @@ describe("统一的自绘悬浮提示", () => {
     // 应用里剩下的常显 Note 只有随状态出现的浏览器预览提示和破坏性操作
     // 弹窗里的确认警告；其余静态说明都改为 Panel 的 hint 悬浮卡片。
     const appNotes = noteBlocks(app);
-    expect(appNotes).toHaveLength(4);
+    expect(appNotes).toHaveLength(5);
     expect(appNotes.some((t) => t.includes("桌面端可用"))).toBe(true);
     expect(
       appNotes.some((t) => t.includes("导入会用文件内容整体替换当前清单")),
@@ -362,6 +362,11 @@ describe("统一的自绘悬浮提示", () => {
     expect(appNotes.some((t) => t.includes("这会用上一次导入"))).toBe(true);
     expect(
       appNotes.some((t) => t.includes("导入将替换文件中所含日期的日统计")),
+    ).toBe(true);
+    expect(
+      appNotes.some((t) =>
+        t.includes("文件中没有的日期保持不变；晚于今天的记录会被忽略"),
+      ),
     ).toBe(true);
     const appHints = [
       "提醒按待办截止时间与会议开始时间计算；待办只填日期时算到当天 23:59，周期会议按每次发生时间提醒。已完成的待办与已结束的会议不提醒，重启后不再补发已错过的提醒。",

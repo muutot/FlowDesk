@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { ArrowRight, Info, Keyboard, RefreshCw, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { installTip } from "./tip";
-import type { Page } from "./types";
+import type {
+  NetworkTrafficExportFormat,
+  Page,
+  TrafficMonitorImportSummary,
+} from "./types";
 import * as service from "./service";
 import FloatingOverview from "./FloatingOverview";
 import TodoPage from "./TodoPage";
@@ -66,6 +70,10 @@ export default function App() {
   const [todoImportDraft, setTodoImportDraft] = useState<{
     text: string;
     preview: service.TodoImportPreview;
+  } | null>(null);
+  const [trafficImportDraft, setTrafficImportDraft] = useState<{
+    text: string;
+    preview: TrafficMonitorImportSummary;
   } | null>(null);
   const [importText, setImportText] = useState("");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
@@ -230,6 +238,28 @@ export default function App() {
       setTodoImportDraft(draft);
       setModal("todos-import");
     });
+  const openTrafficImport = () =>
+    void act(async () => {
+      const draft = await service.readTrafficMonitorImport();
+      if (!draft) return;
+      setTrafficImportDraft(draft);
+      setModal("traffic-import");
+    });
+  const exportNetworkTraffic = (format: NetworkTrafficExportFormat) =>
+    void act(
+      async () => service.exportNetworkTraffic(format),
+      format === "csv"
+        ? "网络流量 CSV 已导出"
+        : "TrafficMonitor 历史流量已导出",
+    );
+  const trafficImported = (summary: TrafficMonitorImportSummary) => {
+    setTrafficImportDraft(null);
+    setModal(null);
+    setToast(
+      `已导入 ${summary.days} 天 TrafficMonitor 历史流量（${summary.first_date} — ${summary.last_date}）`,
+    );
+    refreshAll();
+  };
   if (panelMode)
     return (
       <FloatingOverview
@@ -360,6 +390,8 @@ export default function App() {
                 onExportTodoJson: exportTodoJson,
                 onOpenTodoImport: openTodoImport,
                 onOpenTodoRestore: () => setModal("todos-restore"),
+                onOpenTrafficImport: openTrafficImport,
+                onExportNetworkTraffic: exportNetworkTraffic,
               }}
               privacy={{ onQuitRequest: () => setModal("quit") }}
               foreground={foreground}
@@ -517,6 +549,9 @@ export default function App() {
         setTodoExportRange={setTodoExportRange}
         todoImportDraft={todoImportDraft}
         setTodoImportDraft={setTodoImportDraft}
+        trafficImportDraft={trafficImportDraft}
+        setTrafficImportDraft={setTrafficImportDraft}
+        onTrafficImported={trafficImported}
         importText={importText}
       />
     </WindowDragRegion>

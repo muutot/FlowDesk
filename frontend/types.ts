@@ -111,6 +111,8 @@ export type NetworkSelection = {
   mode: NetworkSelectionMode;
   adapter: string | null;
 };
+/** Formats FlowDesk can export its daily network traffic in. */
+export type NetworkTrafficExportFormat = "trafficmonitor" | "csv";
 export type NetworkDaily = {
   date: string;
   up_bytes: number;

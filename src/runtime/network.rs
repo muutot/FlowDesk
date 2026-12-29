@@ -71,6 +71,26 @@ impl Runtime {
         serde_json::to_value(summary).map_err(|e| e.to_string())
     }
 
+    /// Export every recorded daily row (including unflushed in-memory totals)
+    /// as text: `"trafficmonitor"` produces a `history_traffic.dat` that
+    /// TrafficMonitor can load, `"csv"` a UTF-8 CSV table with exact bytes.
+    pub fn export_network_traffic(&self, format: &str) -> Result<String, String> {
+        match format {
+            "trafficmonitor" | "csv" => {}
+            _ => return Err(format!("不支持的导出格式：{format}")),
+        }
+        let rows = self.network.snapshot()?;
+        if rows.is_empty() {
+            return Err("还没有可导出的网络流量记录".into());
+        }
+        match format {
+            "trafficmonitor" => Ok(crate::network_monitor::format_traffic_monitor_history(
+                &rows,
+            )),
+            _ => Ok(format_network_traffic_csv(&rows)),
+        }
+    }
+
     fn parse_traffic_monitor_rows(
         &self,
         text: &str,
@@ -81,4 +101,19 @@ impl Runtime {
         let today = Local::now().format("%Y-%m-%d").to_string();
         crate::network_monitor::parse_traffic_monitor_history(text, &today)
     }
+}
+
+/// UTF-8 CSV with BOM and CRLF, matching the report CSV style: ascending
+/// `date,up_bytes,down_bytes` rows so spreadsheets show exact stored bytes.
+fn format_network_traffic_csv(rows: &[crate::network_monitor::DailyTraffic]) -> String {
+    let mut sorted: Vec<_> = rows.iter().collect();
+    sorted.sort_by(|a, b| a.date.cmp(&b.date));
+    let mut out = String::from("\u{feff}\"date\",\"up_bytes\",\"down_bytes\"\r\n");
+    for row in sorted {
+        out.push_str(&format!(
+            "\"{}\",\"{}\",\"{}\"\r\n",
+            row.date, row.up_bytes, row.down_bytes
+        ));
+    }
+    out
 }

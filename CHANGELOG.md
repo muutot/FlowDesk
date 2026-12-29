@@ -1,7 +1,7 @@
 ## [3.8.0]
 
 - (reminders) 会议开始也会触发桌面提醒：与待办共用全局开关和提前分钟数（5–120），在每次会议开始前和开始时各通知一次，通知包含会议时间范围与当天地点；每天/每周/每月及带结束日期的周期会议按日历规则逐次提醒，修改会议会立即唤醒调度，关闭提醒时不读取会议列表，重启或重新开启后不补发已错过的会议时刻。
-- (network) 网络流量「每日明细」新增「导入 TrafficMonitor」：选择 TrafficMonitor 的 `history_traffic.dat` 后先预览天数、日期范围与上下行合计，确认后才写入；按 `YYYY/MM/DD 上传/下载` 行解析并以 KB（1024 字节）换算，旧版单值行按下载计、同一天多行相加、无法解析/全零/晚于今天的行忽略；只替换文件中出现日期的 FlowDesk 每日流量，其余日期保持不变，导入前暂停采集并落盘，写入后重载今日累计并重建基线；新增 `preview_traffic_monitor_import` 与 `import_traffic_monitor_history` IPC 命令。
+- (network) 偏好设置「数据备份」新增网络流量导入与导出（网络流量页「每日明细」不再放导入按钮）：导入 TrafficMonitor 的 `history_traffic.dat` 前先预览天数、日期范围与上下行合计，确认后才写入；按 `YYYY/MM/DD 上传/下载` 行解析并以 KB（1024 字节）换算，旧版单值行按下载计、同一天多行相加、无法解析/全零/晚于今天的行忽略；只替换文件中出现日期的 FlowDesk 每日流量，其余日期保持不变，导入前暂停采集并落盘，写入后重载今日累计并重建基线。导出可选 TrafficMonitor 兼容的 `history_traffic.dat`（`lines: "N"` 头、按日期倒序、字节按 KB 向下取整并省略不足 1 KB 的日期）或精确字节数的 CSV（`date,up_bytes,down_bytes`），均包含尚未落盘的今日数据；新增 `preview_traffic_monitor_import`、`import_traffic_monitor_history` 与 `export_network_traffic` IPC 命令。
 - (ui) 修复下拉选择框（含网络流量页「切换网卡」）长选项撑宽菜单网格后被横向滚动裁切的问题：菜单与列表改用 `minmax(0, 1fr)` 轨道，选项文字移入可省略的 `.app-sort-label`；网卡下拉菜单最小宽度提高到 320px 并按窗口宽度夹取，首行选项与搜索框不再被裁掉。
 - (ui) 悬浮总览网络流量区块与其他分区对齐：去掉残留的卡片内边距并补齐顶部分隔线；下载、上传与合计改为跟随顶部今天/本周/本月/近 7 天/近 30 天时段显示所选区间流量，当日尚未落库时实时流量也计入区间合计。
 - (refactor) 前端 `TodoPage.tsx` 进一步收敛为约 450 行的组合根：页签栏、演示提示与存储健康/错误横幅移入 `TodoPageHeader.tsx`，清单面板与工具栏移入 `TodoListPanel.tsx`，嵌套树与列表行渲染移入 `TodoListTree.tsx`，根层弹窗挂载移入 `TodoPageDialogs.tsx`，子项显示偏好与展开状态移入 `useTodoChildView.ts`，行内编辑与完成/我的今天/删除动作移入 `useTodoRowActions.tsx`；状态归属、弹窗挂载顺序与交互行为保持不变，源码断言测试同步 `todoPageSource` 组合顺序与所属模块。

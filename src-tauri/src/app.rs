@@ -99,6 +99,7 @@ pub(crate) fn run() {
             commands::network::set_network_live,
             commands::network::preview_traffic_monitor_import,
             commands::network::import_traffic_monitor_history,
+            commands::network::export_network_traffic,
             commands::icons::get_app_icons,
             commands::categories::list_categories,
             commands::categories::create_category,

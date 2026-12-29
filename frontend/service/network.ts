@@ -2,9 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   NetworkReport,
   NetworkSelection,
+  NetworkTrafficExportFormat,
   TrafficMonitorImportSummary,
 } from "../types";
 import { demoNetworkReport } from "../networkDemo";
+import { selectTrafficMonitorHistory } from "./files";
 import { desktop } from "./runtime";
 
 // ---- Aggregate daily network traffic (upload/download bytes) ---------------
@@ -58,4 +60,47 @@ export async function importTrafficMonitorHistory(
 ): Promise<TrafficMonitorImportSummary> {
   if (!desktop) throw new Error(TRAFFIC_MONITOR_IMPORT_UNAVAILABLE);
   return invoke("import_traffic_monitor_history", { text });
+}
+
+/** Pick a TrafficMonitor `history_traffic.dat` and preview what importing it
+ *  would replace. `null` means the user cancelled the file picker. */
+export async function readTrafficMonitorImport(): Promise<{
+  text: string;
+  preview: TrafficMonitorImportSummary;
+} | null> {
+  if (!desktop) throw new Error(TRAFFIC_MONITOR_IMPORT_UNAVAILABLE);
+  const text = await selectTrafficMonitorHistory();
+  if (text === null) return null;
+  const preview = await previewTrafficMonitorImport(text);
+  return { text, preview };
+}
+
+const NETWORK_TRAFFIC_EXPORT_UNAVAILABLE =
+  "请在 Tauri 桌面端连接真实采集数据后导出网络流量。";
+
+/** Export every recorded daily row (including unflushed today) as a
+ *  TrafficMonitor-compatible `history_traffic.dat` or a CSV table. Returns
+ *  `false` when the user cancels the save dialog. */
+export async function exportNetworkTraffic(
+  format: NetworkTrafficExportFormat,
+): Promise<boolean> {
+  if (!desktop) throw new Error(NETWORK_TRAFFIC_EXPORT_UNAVAILABLE);
+  const text = await invoke<string>("export_network_traffic", { format });
+  const name =
+    "flowdesk-network-" +
+    new Date().toISOString().slice(0, 10) +
+    (format === "csv" ? ".csv" : ".dat");
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+  const file = await save({
+    defaultPath: name,
+    filters: [
+      format === "csv"
+        ? { name: "网络流量 CSV", extensions: ["csv"] }
+        : { name: "TrafficMonitor 历史流量", extensions: ["dat"] },
+    ],
+  });
+  if (!file) return false;
+  await writeTextFile(file, text);
+  return true;
 }
