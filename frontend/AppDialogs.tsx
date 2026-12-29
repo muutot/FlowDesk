@@ -75,7 +75,9 @@ export default function AppDialogs({
     <>
       {modal === "date" && (
         <Dialog title="选择统计时段" onClose={onClose}>
-          <p>查询时段长度不限，与前一等长时段自动比较。</p>
+          <p>
+            查询时段长度不限。实际统计从所选开始日与最早有数据日期中较晚者开始；超过一年不对比前一时段，也不显示趋势图，只显示汇总数据。
+          </p>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -305,7 +307,8 @@ export default function AppDialogs({
             <div>
               <b>当前时段统计报表</b>
               <small>
-                {range.start} — {range.end} · 日总量与键位计数
+                {report?.start ?? range.start} — {report?.end ?? range.end} ·
+                日总量与键位计数
               </small>
             </div>
             <ArrowUpRight size={18} />

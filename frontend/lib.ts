@@ -23,27 +23,46 @@ export const isValidDateKey = (value: string): boolean => {
   );
 };
 const MIN_DATE_KEY = "0001-01-01";
-const rangeDayCount = (start: string, end: string) =>
+/** 最多与前一等长时段比较、并生成每日序列的天数；超过则不比较、不显示趋势图。 */
+export const MAX_COMPARE_DAYS = 366;
+/** 演示数据窗口的最早日期；所选开始日早于它时收缩到该日期。 */
+export const DEMO_DATA_START = "2024-01-01";
+export const rangeDayCount = (start: string, end: string) =>
   Math.round(
     (new Date(end + "T12:00:00").getTime() -
       new Date(start + "T12:00:00").getTime()) /
       86400000,
   ) + 1;
-/** 自定义统计时段：合法日期、开始不晚于结束、结束不晚于今天，且等长前一时段不早于 0001-01-01；跨度不限。 */
+export const isOverOneYear = (start: string, end: string): boolean =>
+  isValidDateKey(start) &&
+  isValidDateKey(end) &&
+  start <= end &&
+  rangeDayCount(start, end) > MAX_COMPARE_DAYS;
+/** 自定义统计时段：合法日期、开始不晚于结束、结束不晚于今天；跨度不限。 */
 export const isValidCustomRange = (
   start: string,
   end: string,
   today: string,
 ): boolean =>
-  isValidDateKey(start) &&
-  isValidDateKey(end) &&
-  start <= end &&
-  end <= today &&
-  shiftDate(start, -rangeDayCount(start, end)) >= MIN_DATE_KEY;
+  isValidDateKey(start) && isValidDateKey(end) && start <= end && end <= today;
 export const shiftDate = (date: string, days: number) => {
   const d = new Date(date + "T12:00:00");
   d.setDate(d.getDate() + days);
   return dateKey(d);
+};
+/** 可比较的等长前一时段；超过一年或前一时段早于 0001-01-01 时返回 null。 */
+export const previousRange = (
+  start: string,
+  end: string,
+): { start: string; end: string } | null => {
+  if (!isValidDateKey(start) || !isValidDateKey(end) || start > end) {
+    return null;
+  }
+  const days = rangeDayCount(start, end);
+  if (days < 1 || days > MAX_COMPARE_DAYS) return null;
+  const previousStart = shiftDate(start, -days);
+  if (previousStart < MIN_DATE_KEY) return null;
+  return { start: previousStart, end: shiftDate(start, -1) };
 };
 /** 本周起始（周一，本机时区）。date 为 YYYY-MM-DD。 */
 export const startOfWeek = (date: string) => {
@@ -372,13 +391,17 @@ export function sessionHours(sessions: Session[]) {
 }
 
 export function reportCSV(r: Report) {
-  const lines = [
-    ["date", "total_inputs"],
-    ...r.current.daily.map((d) => [d.date, d.total]),
-    [],
-    ["key", "count"],
-    ...Object.entries(r.current.counts).sort((a, b) => b[1] - a[1]),
-  ];
+  const lines: (string | number)[][] = [];
+  // Over one year no daily series is built; keep only aggregate key counts.
+  if (r.current.daily.length > 0) {
+    lines.push(["date", "total_inputs"]);
+    r.current.daily.forEach((d) => lines.push([d.date, d.total]));
+    lines.push([]);
+  }
+  lines.push(["key", "count"]);
+  Object.entries(r.current.counts)
+    .sort((a, b) => b[1] - a[1])
+    .forEach(([key, count]) => lines.push([key, count]));
   return (
     "\uFEFF" +
     lines
@@ -389,6 +412,25 @@ export function reportCSV(r: Report) {
   );
 }
 // Explicit opt-in preview fixture. No global input capture happens in a browser.
+export const demoDataEnd = () => {
+  const year = Math.max(new Date().getFullYear(), 2026);
+  return `${year}-12-31`;
+};
+/** 演示数据实际生效起点：所选开始日与最早有数据日期中较晚者；无数据时保持所选开始日。 */
+export const effectiveDemoStart = (start: string, end: string): string => {
+  if (!isValidDateKey(start) || !isValidDateKey(end) || start > end) {
+    return start;
+  }
+  const earliestAvailable = start < DEMO_DATA_START ? DEMO_DATA_START : start;
+  if (
+    earliestAvailable <= end &&
+    earliestAvailable <= demoDataEnd() &&
+    end >= DEMO_DATA_START
+  ) {
+    return earliestAvailable;
+  }
+  return start;
+};
 function demoPeriod(start: string, end: string): Period {
   const counts: Record<string, number> = {};
   const daily: Period["daily"] = [];
@@ -406,17 +448,40 @@ function demoPeriod(start: string, end: string): Period {
     ["Figma.exe", 0.08],
     ["explorer.exe", 0.04],
   ] as const;
+  const validRange =
+    isValidDateKey(start) && isValidDateKey(end) && start <= end;
+  const overYear = isOverOneYear(start, end);
+  // Demo history has data from DEMO_DATA_START through the end of the current
+  // (or at least 2026) year, so huge chosen ranges stay bounded.
+  const dataStart = start < DEMO_DATA_START ? DEMO_DATA_START : start;
+  const dataLast = end < demoDataEnd() ? end : demoDataEnd();
+  const dataDays: Period["daily"] = [];
   let total = 0;
-  let date = start;
-  while (date <= end && isValidDateKey(date)) {
-    const seed = new Date(date + "T12:00:00").getDate();
-    const n = Math.round(4800 + Math.sin(seed * 1.8) * 1800 + seed * 31);
-    daily.push({ date, total: n });
-    total += n;
-    const next = shiftDate(date, 1);
-    // Stop if a malformed date or the 9999-12-31 boundary stops advancing.
-    if (next <= date) break;
-    date = next;
+  if (validRange && dataStart <= dataLast) {
+    let date = dataStart;
+    while (date <= dataLast) {
+      const seed = new Date(date + "T12:00:00").getDate();
+      const n = Math.round(4800 + Math.sin(seed * 1.8) * 1800 + seed * 31);
+      dataDays.push({ date, total: n });
+      total += n;
+      const next = shiftDate(date, 1);
+      // Stop if a malformed date or the 9999-12-31 boundary stops advancing.
+      if (next <= date) break;
+      date = next;
+    }
+  }
+  if (validRange && !overYear) {
+    // Short ranges keep the zero-filled daily series the trend chart uses.
+    // Over one year only aggregate data is returned, so `daily` stays empty.
+    const byDate = new Map(dataDays.map((day) => [day.date, day]));
+    let cursor = start;
+    while (cursor <= end) {
+      daily.push(byDate.get(cursor) ?? { date: cursor, total: 0 });
+      if (cursor >= end) break;
+      const next = shiftDate(cursor, 1);
+      if (next <= cursor) break;
+      cursor = next;
+    }
   }
   const keyTotal = Math.round(total * 0.79),
     clicks = Math.round(total * 0.17);
@@ -472,7 +537,9 @@ function demoPeriod(start: string, end: string): Period {
     p.keys = Math.round((keyTotal * curve[h]) / curveSum);
     p.clicks = Math.round((clicks * curve[h]) / curveSum);
     p.scrolls = Math.round((counts.m_scroll_down * curve[h]) / curveSum);
-    p.active_seconds = Math.round((daily.length * 1800 * curve[h]) / curveSum);
+    p.active_seconds = Math.round(
+      (dataDays.length * 1800 * curve[h]) / curveSum,
+    );
   });
   const apps: AppStat[] = appDefs.map(([app, weight]) => ({
     app,
@@ -486,7 +553,7 @@ function demoPeriod(start: string, end: string): Period {
       minutes % 60,
     ).padStart(2, "0")}`;
   const allSessions: Session[] = [];
-  daily.forEach((day, dayIndex) => {
+  dataDays.forEach((day, dayIndex) => {
     const daySeed =
       dayIndex +
       Number(day.date.slice(5, 7)) * 31 +
@@ -520,18 +587,20 @@ function demoPeriod(start: string, end: string): Period {
     counts,
     daily,
     apps,
-    peak_kps: 12,
-    peak_cps: 6,
-    active_days: daily.length,
+    peak_kps: dataDays.length ? 12 : 0,
+    peak_cps: dataDays.length ? 6 : 0,
+    active_days: dataDays.length,
     activity: {
       hourly,
-      daily: daily.map((d) => ({
-        label: d.date,
-        keys: Math.round(d.total * 0.79),
-        clicks: Math.round(d.total * 0.17),
-        scrolls: Math.round(d.total * 0.04),
-        active_seconds: 1800,
-      })),
+      daily: overYear
+        ? []
+        : dataDays.map((d) => ({
+            label: d.date,
+            keys: Math.round(d.total * 0.79),
+            clicks: Math.round(d.total * 0.17),
+            scrolls: Math.round(d.total * 0.04),
+            active_seconds: 1800,
+          })),
       apps: apps.map((a) => ({
         ...a,
         active_seconds: inputTotal
@@ -540,30 +609,30 @@ function demoPeriod(start: string, end: string): Period {
         scrolls: 0,
       })),
       active_seconds: seconds,
-      active_minutes: daily.length * 126,
-      keys_per_active_minute: daily.length
-        ? keyTotal / (daily.length * 126)
+      active_minutes: dataDays.length * 126,
+      keys_per_active_minute: dataDays.length
+        ? keyTotal / (dataDays.length * 126)
         : 0,
       sessions,
-      session_count: daily.length * 3,
+      session_count: dataDays.length * 3,
       longest_session_seconds: sessions.reduce(
         (max, session) => Math.max(max, session.active_seconds),
         0,
       ),
-      coverage_start: shiftDate(end, -90),
+      coverage_start: dataDays.length ? shiftDate(end, -90) : null,
     },
   };
 }
 export function demoReport(start: string, end: string): Report {
-  const days = rangeDayCount(start, end);
-  const previous_start = shiftDate(start, -days),
-    previous_end = shiftDate(start, -1);
+  const effectiveStart = effectiveDemoStart(start, end);
+  const previous = previousRange(effectiveStart, end);
   return {
-    start,
+    start: effectiveStart,
     end,
-    previous_start,
-    previous_end,
-    current: demoPeriod(start, end),
-    previous: demoPeriod(previous_start, previous_end),
+    compare: previous !== null,
+    previous_start: previous?.start ?? null,
+    previous_end: previous?.end ?? null,
+    current: demoPeriod(effectiveStart, end),
+    previous: previous ? demoPeriod(previous.start, previous.end) : null,
   };
 }

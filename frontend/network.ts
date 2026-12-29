@@ -192,6 +192,30 @@ export function withLiveToday(
   };
 }
 
+/**
+ * Daily detail rows: only dates with traffic inside the effective range,
+ * newest first, with today's live totals folded in. Unlike the chart helper
+ * it never zero-fills the full range, so over-year ranges stay cheap.
+ */
+export function networkTableDays(
+  report: NetworkReport,
+  live: NetworkLive | null | undefined,
+): NetworkDaily[] {
+  const merged = withLiveToday(report, live);
+  const byDate = new Map(merged.days.map((row) => [row.date, row]));
+  if (
+    merged.today.date >= merged.start &&
+    merged.today.date <= merged.end &&
+    (merged.today.up_bytes > 0 || merged.today.down_bytes > 0)
+  ) {
+    byDate.set(merged.today.date, merged.today);
+  }
+  return [...byDate.values()]
+    .filter((row) => row.date >= merged.start && row.date <= merged.end)
+    .filter((row) => row.up_bytes > 0 || row.down_bytes > 0)
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+}
+
 /** Chart rows for `[start, end]` with today's live totals folded in. */
 export function networkChartDays(
   report: NetworkReport,

@@ -60,10 +60,11 @@ export type Period = {
 export type Report = {
   start: string;
   end: string;
-  previous_start: string;
-  previous_end: string;
+  compare: boolean;
+  previous_start: string | null;
+  previous_end: string | null;
   current: Period;
-  previous: Period;
+  previous: Period | null;
 };
 export type ForegroundApp = {
   app: string;

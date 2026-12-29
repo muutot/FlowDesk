@@ -89,6 +89,54 @@ impl Runtime {
             }
         }
     }
+    /// Earliest date with data inside `[start, end]` across persisted stats,
+    /// persisted minute activity (including archived days) and live state.
+    fn effective_start(&self, start: &str, end: &str) -> Result<String, String> {
+        let mut earliest: Option<String> = None;
+        let mut consider = |date: &str| {
+            if date >= start
+                && date <= end
+                && analytics::validate_range(date, date).is_ok()
+                && earliest.as_deref().is_none_or(|current| date < current)
+            {
+                earliest = Some(date.to_string());
+            }
+        };
+        let mut candidates: Vec<String> = {
+            let db = self.db.lock();
+            let dates = db.dates_checked()?;
+            self.ensure_day_bases_for_db(&db, true)?;
+            let data = self.data.read();
+            let live_counts = data
+                .counts_in_range(start, end)
+                .into_iter()
+                .filter(|(_, counts)| counts.values().any(|count| *count > 0))
+                .map(|(date, _)| date);
+            let live_activity = data
+                .pending_in_range(start, end)
+                .into_iter()
+                .filter(|bucket| {
+                    bucket.keys > 0
+                        || bucket.clicks > 0
+                        || bucket.scrolls > 0
+                        || bucket.active_mask != 0
+                })
+                .map(|bucket| bucket.date);
+            drop(data);
+            dates
+                .into_iter()
+                .chain(live_counts)
+                .chain(live_activity)
+                .collect()
+        };
+        if let Some(date) = self.activity.lock().earliest_date(start, end)? {
+            candidates.push(date);
+        }
+        for date in &candidates {
+            consider(date);
+        }
+        Ok(earliest.unwrap_or_else(|| start.to_string()))
+    }
     pub fn report(&self, start: &str, end: &str) -> Result<Arc<Value>, String> {
         let _operation = self.operation.lock();
         // Reuse the last report while in-memory data is unchanged. Revision is
@@ -126,36 +174,53 @@ impl Runtime {
             }
         }
         self.db.lock().reset_read_degraded();
-        let (a, b) = analytics::validate_comparable_range(start, end)?;
-        let days = (b - a).num_days() + 1;
-        let previous_start = (a - Duration::days(days)).to_string();
-        let previous_end = (a - Duration::days(1)).to_string();
-        let current = self.period(start, end)?;
+        analytics::validate_range(start, end)?;
+        // The effective start is the later of the chosen start and the
+        // earliest date with any data inside the range; an empty range keeps
+        // the chosen start.
+        let effective_start = self.effective_start(start, end)?;
+        let (a, b) = analytics::validate_range(&effective_start, end)?;
+        let comparison = analytics::previous_period(a, b);
+        let compare = comparison.is_some();
+        let current = self.period(&effective_start, end)?;
         // Historical previous period is immutable while typing: reuse the
         // cached result unless persisted data changed (flush/import/rollover).
         // Only a non-degraded result may enter the cache so fallback values do
         // not outlive the failure that required them.
         let prev_rev = self.data.read().persist_revision();
-        let (previous, new_previous_entry) = {
-            let cached = self.previous_cache.lock();
-            let hit = cached.as_ref().map_or(false, |((s, e, r), _)| {
-                *r == prev_rev && s == &previous_start && e == &previous_end
-            });
-            if hit {
-                (cached.as_ref().unwrap().1.clone(), None)
-            } else {
-                // Release the cache lock before the DB query (no reentrancy).
-                drop(cached);
-                let value = self.period(&previous_start, &previous_end)?;
-                let shared = Arc::new(value);
+        let (previous_start, previous_end, previous, new_previous_entry) = match comparison {
+            Some((previous_start, previous_end)) => {
+                let previous_start = previous_start.to_string();
+                let previous_end = previous_end.to_string();
+                let (previous, entry) = {
+                    let cached = self.previous_cache.lock();
+                    let hit = cached.as_ref().map_or(false, |((s, e, r), _)| {
+                        *r == prev_rev && s == &previous_start && e == &previous_end
+                    });
+                    if hit {
+                        (cached.as_ref().unwrap().1.clone(), None)
+                    } else {
+                        // Release the cache lock before the DB query (no reentrancy).
+                        drop(cached);
+                        let value = self.period(&previous_start, &previous_end)?;
+                        let shared = Arc::new(value);
+                        (
+                            shared.clone(),
+                            Some((
+                                (previous_start.clone(), previous_end.clone(), prev_rev),
+                                shared,
+                            )),
+                        )
+                    }
+                };
                 (
-                    shared.clone(),
-                    Some((
-                        (previous_start.clone(), previous_end.clone(), prev_rev),
-                        shared,
-                    )),
+                    Some(previous_start),
+                    Some(previous_end),
+                    Some(Arc::unwrap_or_clone(previous)),
+                    entry,
                 )
             }
+            None => (None, None, None, None),
         };
         let (degraded, needs_sync, health_revision) = {
             let db = self.db.lock();
@@ -178,11 +243,8 @@ impl Runtime {
                 *self.previous_cache.lock() = Some(entry);
             }
         }
-        // Unwrap the shared previous-period value once per cache miss (the
-        // previous_cache keeps its own Arc); `json!` needs an owned Value.
-        let previous = Arc::unwrap_or_clone(previous);
         let value = Arc::new(json!({
-            "start":start,"end":end,"previous_start":previous_start,"previous_end":previous_end,"current":current,"previous":previous,"degraded":degraded
+            "start":effective_start,"end":end,"compare":compare,"previous_start":previous_start,"previous_end":previous_end,"current":current,"previous":previous,"degraded":degraded
         }));
         if degraded {
             *self.report_cache.lock() = None;
@@ -340,23 +402,29 @@ pub(super)     fn period(&self, start: &str, end: &str) -> Result<Value, String>
         let mut peaks = history.peaks;
         peaks.0 = peaks.0.max(live_peaks.0);
         peaks.1 = peaks.1.max(live_peaks.1);
-        let report = {
+        let mut report = {
             let activity = self.activity.lock();
             activity.report_with_base(&history.activity, start, end, &pending)?
         };
         let mut ranked:Vec<_>=apps.into_iter().map(|(app,(keys,clicks))|json!({"app":app,"keys":keys,"clicks":clicks,"total":keys+clicks})).collect();
         ranked.sort_by_key(|a| std::cmp::Reverse(a["total"].as_u64().unwrap_or(0)));
         let (a, b) = analytics::validate_range(start, end)?;
-        let daily: Vec<_> = (0..=(b - a).num_days())
-            .map(|offset| {
-                let date = (a + Duration::days(offset)).to_string();
-                json!({"date":date,"total":daily.get(&date).copied().unwrap_or(0)})
-            })
-            .collect();
-        let active_days = daily
-            .iter()
-            .filter(|d| d["total"].as_u64().unwrap_or(0) > 0)
-            .count();
+        let span_days = (b - a).num_days() + 1;
+        // Daily sequences feed the trend chart, daily detail rows and CSV
+        // export. Ranges over one year only return aggregate data, so skip
+        // both the zero-filled series and per-day activity points.
+        let active_days = daily.values().filter(|total| **total > 0).count();
+        let daily: Vec<_> = if span_days > analytics::MAX_COMPARE_DAYS {
+            report.daily.clear();
+            Vec::new()
+        } else {
+            (0..=(b - a).num_days())
+                .map(|offset| {
+                    let date = (a + Duration::days(offset)).to_string();
+                    json!({"date":date,"total":daily.get(&date).copied().unwrap_or(0)})
+                })
+                .collect()
+        };
         Ok(
             json!({"live_counts":live_snapshot,"totals":classify(&counts),"counts":counts,"daily":daily,"apps":ranked,"peak_kps":peaks.0,"peak_cps":peaks.1,"active_days":active_days,"activity":report}),
         )

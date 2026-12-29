@@ -1,5 +1,5 @@
-import { Metrics, Panel, TrendChart } from "./components";
-import { duration, number } from "./lib";
+import { Empty, Metrics, Panel, TrendChart } from "./components";
+import { duration, isOverOneYear, number } from "./lib";
 import type { Period, Report } from "./types";
 
 export default function AnalyticsPage({
@@ -9,6 +9,7 @@ export default function AnalyticsPage({
   report: Report;
   current: Period;
 }) {
+  const overYear = isOverOneYear(report.start, report.end);
   return (
     <>
       <Metrics report={report} />
@@ -17,9 +18,16 @@ export default function AnalyticsPage({
           className="wide-panel"
           title="每日趋势与时段对比"
           eyebrow="THE BIGGER PICTURE"
-          hint={`前一时段：${report.previous_start} 至 ${report.previous_end}。按相对日序比较，零基期不显示增长百分比。`}
+          hint="与等长前一时段按相对日序比较，零基期不显示增长百分比；超过一年的时段不对比前一时段，也不显示每日趋势图。"
         >
-          <TrendChart report={report} daily />
+          {overYear ? (
+            <Empty
+              text="超过一年的自定义时段不显示趋势图"
+              detail="缩小日期范围到一年以内即可查看每日趋势与时段对比。"
+            />
+          ) : (
+            <TrendChart report={report} daily />
+          )}
         </Panel>
         <Panel title="输入结构" eyebrow="INPUT COMPOSITION">
           <div className="composition">

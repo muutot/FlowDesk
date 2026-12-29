@@ -132,6 +132,37 @@ describe("网络流量页面", () => {
     expect(html).not.toContain('aria-label="每日下载与上传流量趋势"');
   });
 
+  it("超过一年的自定义时段只显示汇总，不渲染趋势图与每日明细", () => {
+    const base = emptyReport();
+    const report = emptyReport({
+      start: "2024-01-01",
+      end: "2026-01-01",
+      days: [],
+      range_up_bytes: 5120,
+      range_down_bytes: 10240,
+      today: { date: "2026-01-01", up_bytes: 0, down_bytes: 0 },
+      live: { ...base.live, today_date: "2026-01-01" },
+    });
+    const html = renderPage(report);
+    expect(html).toContain("每日流量趋势");
+    expect(html).toContain("超过一年的自定义时段不显示每日流量趋势图");
+    expect(html).toContain("缩小日期范围到一年以内即可查看每日流量趋势。");
+    expect(html).not.toContain('aria-label="每日下载与上传流量趋势"');
+    expect(html).not.toContain("下载（接收）");
+    // Panel tag uses the effective range.
+    expect(html).toContain("2024.01.01 — 2026.01.01");
+    // Aggregate cards still show range totals, but no daily detail rows.
+    expect(html).toContain('aria-label="流量汇总"');
+    expect(html).toContain("超过一年的自定义时段仅显示汇总数据");
+    expect(html).toContain("缩小日期范围到一年以内即可查看每日明细。");
+    expect(html).not.toContain("所选时段暂无每日明细");
+    expect(html).not.toContain('<table class="net-table">');
+    expect(html).toContain("10.0 KB");
+    expect(html).toContain("5.00 KB");
+    expect(html).not.toContain("NaN");
+    expect(html).not.toContain("undefined");
+  });
+
   it("读取失败时显示重试警告", () => {
     const html = renderPage(null, { error: "网卡读取失败", demo: false });
     expect(html).toContain('role="alert"');
@@ -233,14 +264,16 @@ function emptyPeriod(): Period {
   };
 }
 
-function inputReport(): Report {
+function inputReport(overrides: Partial<Report> = {}): Report {
   return {
     start: START,
     end: END,
+    compare: true,
     previous_start: "2026-12-13",
     previous_end: "2026-12-19",
     current: emptyPeriod(),
     previous: emptyPeriod(),
+    ...overrides,
   };
 }
 
@@ -319,6 +352,34 @@ describe("悬浮总览网络流量区块", () => {
     expect(week).toContain("2.00 KB");
     expect(week).toContain("本周合计");
     expect(week).toContain("6.00 KB");
+  });
+
+  it("超过一年的输入时段在悬浮总览隐藏趋势图", () => {
+    const longReport = inputReport({
+      start: "2024-01-01",
+      end: "2026-01-01",
+      compare: false,
+      previous_start: null,
+      previous_end: null,
+      previous: null,
+    });
+    const html = renderToStaticMarkup(
+      <FloatingOverview
+        report={longReport}
+        status={null}
+        loading={false}
+        error=""
+        demo
+        rangePreset="custom"
+        onRangeChange={() => {}}
+        onClose={() => {}}
+        onOpenMain={() => {}}
+      />,
+    );
+    expect(html).toContain("近期输入趋势");
+    expect(html).toContain("超过一年的自定义时段不显示趋势图");
+    expect(html).not.toContain('aria-label="每日输入趋势');
+    expect(html).not.toContain("上一时段");
   });
 
   it("没有网络数据且不在加载时不占位", () => {

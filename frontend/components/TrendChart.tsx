@@ -43,6 +43,7 @@ function TrendChartImpl({
   daily?: boolean;
 }) {
   const id = useId().replaceAll(":", "");
+  const hasPrevious = report.previous !== null;
   const firstDate = report.current.daily[0]?.date ?? "";
   const lastDate =
     report.current.daily[report.current.daily.length - 1]?.date ?? "";
@@ -62,7 +63,7 @@ function TrendChartImpl({
           ? d.date.slice(0, 7)
           : d.date.slice(5).replace("-", "/"),
         current: d.total,
-        previous: report.previous.daily[i]?.total ?? 0,
+        previous: report.previous?.daily[i]?.total ?? 0,
       }))
     : report.current.activity.hourly.map((p) => ({
         label: p.label,
@@ -76,7 +77,9 @@ function TrendChartImpl({
         role="img"
         aria-label={
           daily
-            ? "每日输入趋势，与前一等长时段比较"
+            ? hasPrevious
+              ? "每日输入趋势，与前一等长时段比较"
+              : "每日输入趋势"
             : "24 小时键盘与鼠标活动分布"
         }
       >
@@ -119,16 +122,18 @@ function TrendChartImpl({
                 activeDot={{ r: 5 }}
                 isAnimationActive={false}
               />
-              <Line
-                name="上一时段"
-                type="monotone"
-                dataKey="previous"
-                stroke="var(--accent-lavender)"
-                strokeWidth={1.5}
-                strokeDasharray="5 5"
-                dot={false}
-                isAnimationActive={false}
-              />
+              {hasPrevious && (
+                <Line
+                  name="上一时段"
+                  type="monotone"
+                  dataKey="previous"
+                  stroke="var(--accent-lavender)"
+                  strokeWidth={1.5}
+                  strokeDasharray="5 5"
+                  dot={false}
+                  isAnimationActive={false}
+                />
+              )}
             </LineChart>
           ) : (
             <AreaChart
@@ -196,18 +201,24 @@ function TrendChartImpl({
           />
           {daily ? "本时段" : "键盘输入"}
         </span>
-        <span>
-          <i
-            className="chart-swatch"
-            style={{
-              background: daily ? "var(--accent-lavender)" : "var(--mint)",
-            }}
-            aria-hidden="true"
-          />
-          {daily ? "上一时段" : "鼠标点击"}
-        </span>
+        {(!daily || hasPrevious) && (
+          <span>
+            <i
+              className="chart-swatch"
+              style={{
+                background: daily ? "var(--accent-lavender)" : "var(--mint)",
+              }}
+              aria-hidden="true"
+            />
+            {daily ? "上一时段" : "鼠标点击"}
+          </span>
+        )}
         <small className="chart-legend-note">
-          {daily ? "等长时段 · 按相对日序比较" : "本时段按本机小时汇总"}
+          {daily
+            ? hasPrevious
+              ? "等长时段 · 按相对日序比较"
+              : "仅显示本时段"
+            : "本时段按本机小时汇总"}
         </small>
       </div>
     </>

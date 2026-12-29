@@ -88,20 +88,25 @@ pub fn validate_range(start: &str, end: &str) -> Result<(NaiveDate, NaiveDate), 
     Ok((a, b))
 }
 
-/// Validate a range that is compared with its equal-length previous period:
-/// the span is unbounded, but that previous period must not start before
-/// `0001-01-01`, the earliest representable `YYYY-MM-DD` date.
-pub fn validate_comparable_range(
-    start: &str,
-    end: &str,
-) -> Result<(NaiveDate, NaiveDate), String> {
-    let (a, b) = validate_range(start, end)?;
+/// Longest inclusive range that is compared with an equal-length previous
+/// period and rendered as a zero-filled daily series. Longer ranges skip both.
+pub const MAX_COMPARE_DAYS: i64 = 366;
+
+/// Equal-length previous period of `[a, b]` for comparison, or `None` when
+/// the span exceeds `MAX_COMPARE_DAYS` or the previous period would start
+/// before `0001-01-01`, the earliest representable `YYYY-MM-DD` date.
+pub fn previous_period(a: NaiveDate, b: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
     let days = (b - a).num_days() + 1;
-    let earliest = NaiveDate::from_ymd_opt(1, 1, 1).expect("0001-01-01 is a valid date");
-    match a.checked_sub_days(chrono::Days::new(days as u64)) {
-        Some(previous_start) if previous_start >= earliest => Ok((a, b)),
-        _ => Err("查询时段过长，前一时段早于 0001-01-01".into()),
+    if days <= 0 || days > MAX_COMPARE_DAYS {
+        return None;
     }
+    let earliest = NaiveDate::from_ymd_opt(1, 1, 1)?;
+    let previous_start = a.checked_sub_days(chrono::Days::new(days as u64))?;
+    if previous_start < earliest {
+        return None;
+    }
+    let previous_end = a.checked_sub_days(chrono::Days::new(1))?;
+    Some((previous_start, previous_end))
 }
 
 pub fn merge_pending(

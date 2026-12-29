@@ -1,6 +1,7 @@
 import { Activity, ShieldCheck } from "lucide-react";
 import {
   AppList,
+  Empty,
   HeatScale,
   KeyboardMap,
   Metrics,
@@ -10,7 +11,7 @@ import {
 } from "./components";
 import { NetworkOverviewCard } from "./NetworkPage";
 import { keyCapCount } from "./compactCount";
-import { number, type RangePreset } from "./lib";
+import { isOverOneYear, number, type RangePreset } from "./lib";
 import type { NetworkReport, Page, Period, Report } from "./types";
 
 export default function OverviewPage({
@@ -44,6 +45,7 @@ export default function OverviewPage({
   onOpenNetwork: () => void;
   onNavigate: (page: Page) => void;
 }) {
+  const overYear = isOverOneYear(report.start, report.end);
   return (
     <>
       <Metrics report={report} />
@@ -65,7 +67,9 @@ export default function OverviewPage({
             <span className="panel-tag">
               {rangePreset === "day"
                 ? "24 小时分布"
-                : "与上一时段比较"}
+                : overYear
+                  ? "超过一年 · 不比较"
+                  : "与上一时段比较"}
             </span>
           }
         >
@@ -74,10 +78,14 @@ export default function OverviewPage({
             <span>次输入事件</span>
             <small>键盘 · 点击 · 滚动</small>
           </div>
-          <TrendChart
-            report={report}
-            daily={rangePreset !== "day"}
-          />
+          {rangePreset !== "day" && overYear ? (
+            <Empty
+              text="超过一年的自定义时段不显示趋势图"
+              detail="缩小日期范围到一年以内即可查看每日趋势。"
+            />
+          ) : (
+            <TrendChart report={report} daily={rangePreset !== "day"} />
+          )}
         </Panel>
         <Panel
           className="insight-panel"

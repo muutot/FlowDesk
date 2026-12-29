@@ -413,13 +413,16 @@ pub(super)     fn merged_days_locked(&self, inner: &Inner) -> Result<BTreeMap<St
     }
 
     pub fn report(&self, start: &str, end: &str) -> Result<NetworkReport, String> {
-        crate::analytics::validate_range(start, end)?;
+        let (start_date, end_date) = crate::analytics::validate_range(start, end)?;
+        let over_year =
+            (end_date - start_date).num_days() + 1 > crate::analytics::MAX_COMPARE_DAYS;
         let paused = (self.paused)();
         let today_date = local_today();
         let month_prefix: String = today_date.chars().take(7).collect();
         let inner = self.inner.lock();
         let map = self.merged_days_locked(&inner)?;
         let mut days = Vec::new();
+        let mut range_start: Option<String> = None;
         let mut range_up = 0u64;
         let mut range_down = 0u64;
         let mut total_up = 0u64;
@@ -437,11 +440,18 @@ pub(super)     fn merged_days_locked(&self, inner: &Inner) -> Result<BTreeMap<St
                 && row.date.as_str() <= end
                 && (row.up_bytes > 0 || row.down_bytes > 0)
             {
+                range_start.get_or_insert_with(|| row.date.clone());
                 range_up = range_up.saturating_add(row.up_bytes);
                 range_down = range_down.saturating_add(row.down_bytes);
-                days.push(row.clone());
+                if !over_year {
+                    days.push(row.clone());
+                }
             }
         }
+        // Effective range start: the later of the chosen start and the
+        // earliest date with traffic inside the range; an empty range keeps
+        // the chosen start. Over one year only aggregate totals are returned.
+        let report_start = range_start.unwrap_or_else(|| start.to_string());
         let today = map.get(&today_date).cloned().unwrap_or(DailyTraffic {
             date: today_date.clone(),
             up_bytes: 0,
@@ -455,7 +465,7 @@ pub(super)     fn merged_days_locked(&self, inner: &Inner) -> Result<BTreeMap<St
         live.today_up_bytes = today.up_bytes;
         live.today_down_bytes = today.down_bytes;
         Ok(NetworkReport {
-            start: start.to_string(),
+            start: report_start,
             end: end.to_string(),
             days,
             range_up_bytes: range_up,

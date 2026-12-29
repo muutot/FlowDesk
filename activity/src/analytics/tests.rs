@@ -83,15 +83,34 @@ fn ranges_longer_than_a_year_are_accepted() {
     assert_eq!(b.to_string(), "9999-12-31");
 }
 #[test]
-fn comparable_ranges_keep_previous_period_inside_the_calendar() {
-    assert!(validate_comparable_range("1014-01-01", "2026-12-29").is_ok());
-    assert!(validate_comparable_range("5001-01-01", "9999-12-31").is_ok());
-    assert!(validate_comparable_range("0001-01-02", "0001-01-02").is_ok());
-    let err = validate_comparable_range("0001-01-01", "9999-12-31").unwrap_err();
-    assert!(err.contains("0001-01-01"), "{err}");
-    let err = validate_comparable_range("1013-12-31", "2026-12-29").unwrap_err();
-    assert!(err.contains("0001-01-01"), "{err}");
-    assert!(validate_comparable_range("0001-01-01", "0001-01-01").is_err());
+fn previous_period_is_limited_to_one_year_and_the_calendar() {
+    let date = |value: &str| NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap();
+    let previous = |start: &str, end: &str| {
+        previous_period(date(start), date(end)).map(|(a, b)| (a.to_string(), b.to_string()))
+    };
+    // 2024 is a leap year: 366 days still compares, 367 days does not.
+    assert_eq!(
+        previous("2024-01-01", "2024-12-31"),
+        Some(("2022-12-31".into(), "2023-12-31".into()))
+    );
+    assert_eq!(
+        previous("2025-01-01", "2025-12-31"),
+        Some(("2024-01-02".into(), "2024-12-31".into()))
+    );
+    assert_eq!(previous("2024-01-01", "2025-01-01"), None);
+    assert_eq!(previous("2024-02-28", "2025-02-28"), None);
+    // The previous period must stay inside the representable calendar.
+    assert_eq!(
+        previous("0001-01-02", "0001-01-02"),
+        Some(("0001-01-01".into(), "0001-01-01".into()))
+    );
+    assert_eq!(previous("0001-01-01", "0001-01-01"), None);
+    assert_eq!(previous("1013-12-31", "2026-12-29"), None);
+    assert_eq!(
+        previous("9999-12-31", "9999-12-31"),
+        Some(("9999-12-30".into(), "9999-12-30".into()))
+    );
+    assert_eq!(previous("0001-01-01", "9999-12-31"), None);
 }
 #[test]
 fn pending_merges_without_double_counting() {

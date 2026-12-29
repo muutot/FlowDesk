@@ -13,6 +13,10 @@ import {
   heatRgb,
   isValidDateKey,
   isValidCustomRange,
+  isOverOneYear,
+  previousRange,
+  effectiveDemoStart,
+  MAX_COMPARE_DAYS,
   startOfWeek,
   startOfMonth,
   presetRange,
@@ -57,7 +61,7 @@ describe("统计口径", () => {
     expect(isValidDateKey("9999-12-31")).toBe(true);
     expect(isValidDateKey("10000-01-01")).toBe(false);
   });
-  it("自定义时段不限跨度，校验日期、顺序、今天上限与前一时段", () => {
+  it("自定义时段不限跨度，校验日期、顺序与今天上限", () => {
     expect(isValidCustomRange("2020-01-01", "2026-11-01", "2026-11-01")).toBe(
       true,
     );
@@ -70,14 +74,11 @@ describe("统计口径", () => {
     expect(isValidCustomRange("0001-01-02", "0001-01-02", "0001-01-02")).toBe(
       true,
     );
-    expect(isValidCustomRange("1013-12-31", "2026-12-29", "2026-12-29")).toBe(
-      false,
-    );
-    expect(isValidCustomRange("0001-01-01", "2026-12-29", "2026-12-29")).toBe(
-      false,
-    );
     expect(isValidCustomRange("0001-01-01", "0001-01-01", "0001-01-01")).toBe(
-      false,
+      true,
+    );
+    expect(isValidCustomRange("1013-12-31", "2026-12-29", "2026-12-29")).toBe(
+      true,
     );
     expect(isValidCustomRange("2026-11-02", "2026-11-01", "2026-11-01")).toBe(
       false,
@@ -90,6 +91,24 @@ describe("统计口径", () => {
     );
     expect(isValidCustomRange("bad", "2026-11-01", "2026-11-01")).toBe(false);
   });
+  it("超过一年不比较，前一时段保持在日历内", () => {
+    expect(MAX_COMPARE_DAYS).toBe(366);
+    expect(isOverOneYear("2024-01-01", "2024-12-31")).toBe(false);
+    expect(isOverOneYear("2024-01-01", "2025-01-01")).toBe(true);
+    expect(previousRange("2024-01-01", "2024-12-31")).toEqual({
+      start: "2022-12-31",
+      end: "2023-12-31",
+    });
+    expect(previousRange("2024-01-01", "2025-01-01")).toBeNull();
+    expect(previousRange("0001-01-02", "0001-01-02")).toEqual({
+      start: "0001-01-01",
+      end: "0001-01-01",
+    });
+    expect(previousRange("0001-01-01", "0001-01-01")).toBeNull();
+    expect(effectiveDemoStart("2020-01-01", "2026-12-29")).toBe("2024-01-01");
+    expect(effectiveDemoStart("2025-06-01", "2026-12-29")).toBe("2025-06-01");
+    expect(effectiveDemoStart("2010-01-01", "2010-12-31")).toBe("2010-01-01");
+  });
   it("日期跨月跨年正确", () => {
     expect(shiftDate("2026-01-01", -1)).toBe("2025-12-31");
     expect(shiftDate("2024-03-01", -1)).toBe("2024-02-29");
@@ -99,34 +118,72 @@ describe("统计口径", () => {
   });
   it("比较等长且日总量一致", () => {
     const r = demoReport("2026-11-22", "2026-11-28");
+    expect(r.compare).toBe(true);
     expect(r.previous_start).toBe("2026-11-15");
+    expect(r.previous_end).toBe("2026-11-21");
     expect(r.current.daily.length).toBe(7);
     expect(r.current.daily.reduce((s, d) => s + d.total, 0)).toBe(
       r.current.totals.total,
     );
   });
-  it("演示报表支持超过一年的时段与等长前一时段", () => {
+  it("演示报表超过一年不比较，只返回汇总数据", () => {
     const r = demoReport("2024-01-01", "2025-12-31");
-    expect(r.current.daily).toHaveLength(731);
-    expect(r.current.daily[0].date).toBe("2024-01-01");
-    expect(r.current.daily[730].date).toBe("2025-12-31");
-    expect(r.previous_start).toBe("2021-12-31");
-    expect(r.previous_end).toBe("2023-12-31");
-    expect(r.previous.daily).toHaveLength(731);
+    expect(r.compare).toBe(false);
+    expect(r.previous).toBeNull();
+    expect(r.previous_start).toBeNull();
+    expect(r.previous_end).toBeNull();
+    expect(r.current.daily).toEqual([]);
+    expect(r.current.activity.daily).toEqual([]);
+    expect(r.current.totals.total).toBeGreaterThan(0);
+    expect(r.current.active_days).toBe(731);
+
+    // Chosen start before the demo window shrinks to the earliest data date;
+    // over one year no daily series is generated at all.
+    const clamped = demoReport("2023-01-01", "2025-12-31");
+    expect(clamped.start).toBe("2024-01-01");
+    expect(clamped.end).toBe("2025-12-31");
+    expect(clamped.compare).toBe(false);
+    expect(clamped.previous).toBeNull();
+    expect(clamped.current.daily).toEqual([]);
+    expect(clamped.current.activity.daily).toEqual([]);
+    expect(clamped.current.totals.total).toBe(r.current.totals.total);
   });
-  it("演示报表不把早于 0001-01-01 的前一时段变成 NaN", () => {
+  it("演示报表在 0001-01-01 边界不比较且不产生 NaN", () => {
     const r = demoReport("0001-01-01", "0001-01-01");
-    expect(r.previous.daily).toEqual([]);
-    expect(r.previous.totals.total).toBe(0);
-    expect(r.previous.activity.keys_per_active_minute).toBe(0);
+    expect(r.start).toBe("0001-01-01");
+    expect(r.compare).toBe(false);
+    expect(r.previous).toBeNull();
+    expect(r.previous_start).toBeNull();
+    expect(r.previous_end).toBeNull();
+    expect(r.current.daily).toHaveLength(1);
+    expect(r.current.daily[0]).toEqual({ date: "0001-01-01", total: 0 });
+    expect(r.current.totals.total).toBe(0);
+    expect(r.current.activity.keys_per_active_minute).toBe(0);
     expect(
-      r.previous.activity.apps.every((a) => Number.isFinite(a.active_seconds)),
+      r.current.activity.apps.every((a) => Number.isFinite(a.active_seconds)),
     ).toBe(true);
+  });
+  it("演示报表在数据窗口之前返回空时段", () => {
+    const r = demoReport("2010-01-01", "2010-12-31");
+    expect(r.compare).toBe(true);
+    expect(r.current.daily).toHaveLength(365);
+    expect(r.current.daily.every((day) => day.total === 0)).toBe(true);
+    expect(r.current.totals.total).toBe(0);
+    expect(r.current.active_days).toBe(0);
+    expect(r.current.activity.coverage_start).toBeNull();
+    expect(r.previous?.totals.total).toBe(0);
   });
   it("导出保留 CSV BOM 与键位", () => {
     const csv = reportCSV(demoReport("2026-11-28", "2026-11-28"));
     expect(csv.charCodeAt(0)).toBe(0xfeff);
+    expect(csv).toContain('"date","total_inputs"');
     expect(csv).toContain('"space"');
+    // Over one year has no daily series; CSV keeps the aggregate key counts.
+    const longCsv = reportCSV(demoReport("2024-01-01", "2025-12-31"));
+    expect(longCsv.charCodeAt(0)).toBe(0xfeff);
+    expect(longCsv).not.toContain("total_inputs");
+    expect(longCsv).toContain('"key","count"');
+    expect(longCsv).toContain('"space"');
   });
   it("应用洞察保留输入占比、活跃占比与强度", () => {
     const period = demoReport("2026-11-22", "2026-11-28").current;

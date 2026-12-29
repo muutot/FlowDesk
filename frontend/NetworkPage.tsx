@@ -26,6 +26,7 @@ import {
   networkAdapterOptions,
   networkChartDays,
   networkStatusLabel,
+  networkTableDays,
   optionSelection,
   selectionLabel,
   selectionOption,
@@ -33,6 +34,7 @@ import {
   withLiveToday,
 } from "./network";
 import type { NetworkDaily, NetworkReport } from "./types";
+import { isOverOneYear } from "./lib";
 
 const tooltipContentStyle: CSSProperties = {
   background: "var(--tooltip)",
@@ -106,9 +108,10 @@ export default function NetworkPage({
     () => (report ? withLiveToday(report, live) : null),
     [report, live],
   );
+  const overYear = shown ? isOverOneYear(shown.start, shown.end) : false;
   const chartDays = useMemo(
-    () => (shown ? networkChartDays(shown, live) : []),
-    [shown, live],
+    () => (shown && !overYear ? networkChartDays(shown, live) : []),
+    [shown, live, overYear],
   );
   const chartData = useMemo(() => {
     const firstDate = chartDays[0]?.date ?? "";
@@ -123,13 +126,19 @@ export default function NetworkPage({
       up: row.up_bytes,
     }));
   }, [chartDays]);
-  const rangeTotals = useMemo(() => sumTraffic(chartDays), [chartDays]);
   const tableRows = useMemo(
+    () => (shown && !overYear ? networkTableDays(shown, live) : []),
+    [shown, live, overYear],
+  );
+  const rangeTotals = useMemo(
     () =>
-      [...chartDays]
-        .reverse()
-        .filter((row) => row.up_bytes > 0 || row.down_bytes > 0),
-    [chartDays],
+      shown && overYear
+        ? {
+            down_bytes: shown.range_down_bytes,
+            up_bytes: shown.range_up_bytes,
+          }
+        : sumTraffic(chartDays),
+    [shown, overYear, chartDays],
   );
   const options = useMemo(() => {
     const base = networkAdapterOptions(shown?.interfaces ?? []);
@@ -144,9 +153,7 @@ export default function NetworkPage({
     }
     return base;
   }, [shown]);
-  const hasTraffic = chartDays.some(
-    (row) => row.down_bytes > 0 || row.up_bytes > 0,
-  );
+  const hasTraffic = tableRows.length > 0;
   const stateText = demo
     ? "演示数据"
     : shown
@@ -309,6 +316,11 @@ export default function NetworkPage({
             <RefreshCw size={18} className="spinning" />
             <span>正在读取网络流量记录…</span>
           </div>
+        ) : shown && overYear ? (
+          <Empty
+            text="超过一年的自定义时段不显示每日流量趋势图"
+            detail="缩小日期范围到一年以内即可查看每日流量趋势。"
+          />
         ) : shown && hasTraffic ? (
           <>
             <div
@@ -511,7 +523,12 @@ export default function NetworkPage({
           eyebrow="DAILY HISTORY"
           hint="表格只列出有流量的日期，按日期倒序显示所选时段内的记录。导入与导出 TrafficMonitor 历史流量请在「偏好设置 → 数据备份」中操作。"
         >
-          {tableRows.length > 0 ? (
+          {overYear ? (
+            <Empty
+              text="超过一年的自定义时段仅显示汇总数据"
+              detail="缩小日期范围到一年以内即可查看每日明细。"
+            />
+          ) : tableRows.length > 0 ? (
             <div className="net-table-wrap">
               <table className="net-table">
                 <thead>

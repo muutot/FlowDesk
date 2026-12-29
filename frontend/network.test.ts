@@ -10,6 +10,7 @@ import {
   networkAdapterOptions,
   networkChartDays,
   networkStatusLabel,
+  networkTableDays,
   optionSelection,
   selectionLabel,
   selectionOption,
@@ -18,7 +19,7 @@ import {
   withLiveToday,
 } from "./network";
 import { demoNetworkDay, demoNetworkReport } from "./networkDemo";
-import { dateKey } from "./lib";
+import { dateKey, shiftDate } from "./lib";
 import type {
   NetworkDaily,
   NetworkInterfaceInfo,
@@ -394,6 +395,63 @@ describe("实时数据叠加", () => {
   });
 });
 
+describe("每日明细行", () => {
+  it("只返回有流量日期并按日期倒序折叠今日实时值", () => {
+    const report = makeReport({
+      start: "2026-12-20",
+      end: "2026-12-27",
+      days: [
+        { date: "2026-12-20", up_bytes: 0, down_bytes: 0 },
+        { date: "2026-12-22", up_bytes: 10, down_bytes: 20 },
+        { date: "2026-12-25", up_bytes: 30, down_bytes: 40 },
+      ],
+    });
+    const rows = networkTableDays(
+      report,
+      makeLive({ today_up_bytes: 70, today_down_bytes: 80 }),
+    );
+    expect(rows.map((row) => row.date)).toEqual([
+      "2026-12-27",
+      "2026-12-25",
+      "2026-12-22",
+    ]);
+    expect(rows[0]).toEqual({
+      date: "2026-12-27",
+      up_bytes: 70,
+      down_bytes: 80,
+    });
+    expect(rows.some((row) => row.date === "2026-12-20")).toBe(false);
+  });
+
+  it("今日不在时段内时不追加今日行，超长空时段不发散", () => {
+    const report = makeReport({
+      start: "2026-12-20",
+      end: "2026-12-26",
+      days: [{ date: "2026-12-22", up_bytes: 10, down_bytes: 20 }],
+    });
+    const rows = networkTableDays(
+      report,
+      makeLive({ today_up_bytes: 70, today_down_bytes: 80 }),
+    );
+    expect(rows.map((row) => row.date)).toEqual(["2026-12-22"]);
+
+    const empty = networkTableDays(
+      makeReport({
+        start: "0001-01-01",
+        end: "9999-12-31",
+        days: [],
+        today: { date: "0001-01-01", up_bytes: 0, down_bytes: 0 },
+      }),
+      makeLive({
+        today_date: "0001-01-01",
+        today_up_bytes: 1,
+        today_down_bytes: 1,
+      }),
+    );
+    expect(empty.map((row) => row.date)).toEqual(["0001-01-01"]);
+  });
+});
+
 describe("网络状态文案", () => {
   it("按配置关闭、验证模式、暂停、未运行、正在采集依次判断", () => {
     expect(
@@ -487,14 +545,43 @@ describe("网络演示数据", () => {
     expect(demoNetworkReport(start, end)).toEqual(report);
   });
 
-  it("演示报表不再按固定天数截断长时段", () => {
+  it("演示报表 366 天保留每日序列，超过一年只返回汇总数据", () => {
+    const year = demoNetworkReport("2024-01-01", "2024-12-31");
+    expect(year.start).toBe("2024-01-01");
+    expect(year.days).toHaveLength(366);
+    const sums = sumTraffic(year.days);
+    expect(year.range_up_bytes).toBe(sums.up_bytes);
+    expect(year.range_down_bytes).toBe(sums.down_bytes);
+
     const report = demoNetworkReport("2010-01-01", "2025-12-31");
-    expect(report.days).toHaveLength(5844);
-    expect(report.days[0].date).toBe("2010-01-01");
-    expect(report.days[report.days.length - 1].date).toBe("2025-12-31");
-    const sums = sumTraffic(report.days);
-    expect(report.range_up_bytes).toBe(sums.up_bytes);
-    expect(report.range_down_bytes).toBe(sums.down_bytes);
+    expect(report.start).toBe("2024-01-01");
+    expect(report.end).toBe("2025-12-31");
+    expect(report.days).toEqual([]);
+    // Range totals still cover 2024-01-01 through 2025-12-31 (731 days).
+    let expectedUp = 0;
+    let expectedDown = 0;
+    let cursor = "2024-01-01";
+    while (cursor <= "2025-12-31") {
+      const row = demoNetworkDay(cursor);
+      expectedUp += row.up_bytes;
+      expectedDown += row.down_bytes;
+      const next = shiftDate(cursor, 1);
+      if (next <= cursor) break;
+      cursor = next;
+    }
+    expect(report.range_up_bytes).toBe(expectedUp);
+    expect(report.range_down_bytes).toBe(expectedDown);
+    expect(report.total.up_bytes).toBeGreaterThanOrEqual(expectedUp);
+    expect(report.total.down_bytes).toBeGreaterThanOrEqual(expectedDown);
+  });
+
+  it("演示报表在数据窗口之前返回空时段并保留所选开始日", () => {
+    const report = demoNetworkReport("2010-01-01", "2010-12-31");
+    expect(report.start).toBe("2010-01-01");
+    expect(report.end).toBe("2010-12-31");
+    expect(report.days).toEqual([]);
+    expect(report.range_up_bytes).toBe(0);
+    expect(report.range_down_bytes).toBe(0);
   });
 
   it("演示网卡选择改变实时速率与回显策略", () => {

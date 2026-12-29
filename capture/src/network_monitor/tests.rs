@@ -496,11 +496,29 @@ fn monitor_report_merges_range_month_total_and_imports() {
     assert!(!report.sampling);
     assert!(!report.paused);
 
-    // Ranges longer than a year are accepted and still return every row.
+    // 366 inclusive days still returns daily rows.
+    let year = monitor.report("2020-01-02", "2021-01-01").unwrap();
+    assert_eq!(year.start, "2020-01-02");
+    assert_eq!(year.days.len(), 1);
+    assert_eq!(year.range_up_bytes, 1_000);
+    assert_eq!(year.range_down_bytes, 2_000);
+
+    // Ranges longer than a year are accepted and keep aggregate totals and
+    // the effective start, but skip the daily series entirely.
     let long = monitor.report("2019-01-01", &today).unwrap();
-    assert_eq!(long.days.len(), 3);
+    assert_eq!(long.start, "2020-01-02");
+    assert_eq!(long.end, today);
+    assert!(long.days.is_empty());
     assert_eq!(long.range_up_bytes, 1_040);
     assert_eq!(long.range_down_bytes, 2_060);
+
+    // A range without traffic keeps the chosen start and returns no rows.
+    let empty = monitor.report("2018-01-01", "2018-12-31").unwrap();
+    assert_eq!(empty.start, "2018-01-01");
+    assert_eq!(empty.end, "2018-12-31");
+    assert!(empty.days.is_empty());
+    assert_eq!(empty.range_up_bytes, 0);
+    assert_eq!(empty.range_down_bytes, 0);
 
     // Merge adds to the existing day and keeps other days intact.
     monitor

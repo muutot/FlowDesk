@@ -8,10 +8,11 @@ import {
   Mouse,
   X,
 } from "lucide-react";
-import { KeyboardMap, TrendChart } from "./components";
+import { Empty, KeyboardMap, TrendChart } from "./components";
 import {
   appName,
   duration,
+  isOverOneYear,
   keyboardEntries,
   number,
   presetLabel,
@@ -67,6 +68,7 @@ export default function FloatingOverview({
     ? withLiveToday(networkReport, networkLive)
     : null;
   const current = report?.current;
+  const overYear = report ? isOverOneYear(report.start, report.end) : false;
   const keyEntries = current ? keyboardEntries(current.counts) : [];
   const topKeys = keyEntries.slice(0, 5);
   const topApps = current?.apps.slice(0, 4) ?? [];
@@ -293,7 +295,11 @@ export default function FloatingOverview({
                   </div>
                   <b>{number(current.totals.total)}</b>
                 </div>
-                <TrendChart report={report} daily={rangePreset !== "day"} />
+                {overYear ? (
+                  <Empty text="超过一年的自定义时段不显示趋势图" />
+                ) : (
+                  <TrendChart report={report} daily={rangePreset !== "day"} />
+                )}
               </section>
 
               <section

@@ -119,6 +119,10 @@ fn live_events_reuse_persisted_report_and_archived_day_summaries() {
     }
     let second = rt.report(&archived_date, &today).unwrap();
     assert_eq!(second["current"]["totals"]["total"], 3);
+    // Archived activity still counts as data, so the effective range keeps
+    // its start even though the only live events are today's.
+    assert_eq!(second["start"], archived_date);
+    assert_eq!(second["current"]["activity"]["apps"][0]["app"], "old.exe");
     assert_eq!(rt.activity.lock().persisted_base_calls_for_test(), base_calls);
     assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 1);
 
@@ -438,48 +442,118 @@ fn release_ui_memory_clears_decoded_archive_cache() {
 }
 
 #[test]
-fn report_accepts_ranges_longer_than_a_year_with_equal_length_previous_period() {
+fn report_compares_up_to_366_days_and_skips_longer_ranges() {
     let rt = runtime();
-    seed(&rt);
+    let seed_day = |date: &str, count: u64| {
+        rt.db
+            .lock()
+            .upsert_day_snapshot(
+                date,
+                &HashMap::from([("a".to_string(), count)]),
+                (0, 0),
+                &HashMap::new(),
+            )
+            .unwrap();
+    };
+    seed_day("2024-01-01", 5);
+    seed_day("2024-12-31", 3);
+    seed_day("2023-06-01", 7);
+
+    // 2024 is a leap year: 366 inclusive days still compare with the equal
+    // length previous period, zero-filled to all 366 dates.
+    let report = rt.report("2024-01-01", "2024-12-31").unwrap();
+    assert_eq!(report["start"], "2024-01-01");
+    assert_eq!(report["compare"], true);
+    assert_eq!(report["previous_start"], "2022-12-31");
+    assert_eq!(report["previous_end"], "2023-12-31");
+    assert_eq!(report["current"]["totals"]["total"], 8);
+    assert_eq!(report["previous"]["totals"]["total"], 7);
+    assert_eq!(report["current"]["daily"].as_array().unwrap().len(), 366);
+    assert_eq!(report["previous"]["daily"].as_array().unwrap().len(), 366);
+    assert_eq!(report["previous"]["daily"][0]["date"], "2022-12-31");
+
+    // 367 days stops comparing and returns aggregate data only: no daily
+    // series (neither zero-filled nor sparse) and no per-day activity points.
+    let long = rt.report("2024-01-01", "2025-01-01").unwrap();
+    assert_eq!(long["start"], "2024-01-01");
+    assert_eq!(long["compare"], false);
+    assert!(long["previous"].is_null());
+    assert!(long["previous_start"].is_null());
+    assert!(long["previous_end"].is_null());
+    assert!(long["current"]["daily"].as_array().unwrap().is_empty());
+    assert!(long["current"]["activity"]["daily"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(long["current"]["totals"]["total"], 8);
+    assert_eq!(long["current"]["active_days"], 2);
+}
+
+#[test]
+fn report_start_is_the_later_of_chosen_start_and_earliest_data_date() {
+    let rt = runtime();
     let today = Local::now().date_naive();
-    let start = (today - Duration::days(400)).to_string();
+    let chosen_start = (today - Duration::days(30)).to_string();
+    let data_date = (today - Duration::days(20)).to_string();
     let end = today.to_string();
-    let previous_start = (today - Duration::days(801)).to_string();
-    let previous_end = (today - Duration::days(401)).to_string();
-    let previous_day = (today - Duration::days(500)).to_string();
     rt.db
         .lock()
         .upsert_day_snapshot(
-            &previous_day,
+            &data_date,
             &HashMap::from([("a".to_string(), 5u64)]),
             (0, 0),
             &HashMap::new(),
         )
         .unwrap();
-    let report = rt.report(&start, &end).unwrap();
-    assert_eq!(report["previous_start"], previous_start);
-    assert_eq!(report["previous_end"], previous_end);
-    let current_daily = report["current"]["daily"].as_array().unwrap();
-    let previous_daily = report["previous"]["daily"].as_array().unwrap();
-    assert_eq!(current_daily.len(), 401);
-    assert_eq!(previous_daily.len(), 401);
-    assert_eq!(current_daily[0]["date"], start);
-    assert_eq!(current_daily[400]["date"], end);
-    assert_eq!(previous_daily[0]["date"], previous_start);
-    assert_eq!(previous_daily[400]["date"], previous_end);
-    assert_eq!(report["current"]["totals"]["total"], 11);
-    assert_eq!(report["previous"]["totals"]["total"], 5);
+    seed(&rt);
+
+    let report = rt.report(&chosen_start, &end).unwrap();
+    assert_eq!(report["start"], data_date);
+    assert_eq!(report["end"], end);
+    let daily = report["current"]["daily"].as_array().unwrap();
+    // Effective span is 21 days, so the daily series is zero-filled from the
+    // effective start and the previous period uses that same length.
+    assert_eq!(daily.len(), 21);
+    assert_eq!(daily[0]["date"], data_date);
+    assert_eq!(daily[0]["total"], 5);
+    assert_eq!(daily[20]["date"], end);
+    assert_eq!(daily[20]["total"], 11);
+    assert_eq!(report["compare"], true);
+    assert_eq!(
+        report["previous_end"],
+        (today - Duration::days(21)).to_string()
+    );
+
+    // An empty range keeps the chosen start and zero-fills the short series.
+    let empty_start = (today - Duration::days(40)).to_string();
+    let empty_end = (today - Duration::days(31)).to_string();
+    let empty = rt.report(&empty_start, &empty_end).unwrap();
+    assert_eq!(empty["start"], empty_start);
+    assert_eq!(empty["compare"], true);
+    let daily = empty["current"]["daily"].as_array().unwrap();
+    assert_eq!(daily.len(), 10);
+    assert!(daily.iter().all(|day| day["total"] == 0));
+    assert_eq!(empty["current"]["totals"]["total"], 0);
 }
 
 #[test]
-fn report_rejects_ranges_whose_previous_period_predates_year_one() {
+fn report_accepts_calendar_edge_ranges_without_comparison() {
+    // No data exists, so effective starts stay at the chosen dates.
     let rt = runtime();
-    for (start, end) in [
-        ("0001-01-01", "9999-12-31"),
-        ("0001-01-01", "0001-01-01"),
-        ("1013-12-31", "2026-12-29"),
-    ] {
-        let err = rt.report(start, end).unwrap_err();
-        assert!(err.contains("0001-01-01"), "{start}..{end}: {err}");
-    }
+    let single = rt.report("0001-01-01", "0001-01-01").unwrap();
+    assert_eq!(single["start"], "0001-01-01");
+    assert_eq!(single["compare"], false);
+    assert!(single["previous"].is_null());
+    assert_eq!(single["current"]["daily"].as_array().unwrap().len(), 1);
+
+    let huge = rt.report("0001-01-01", "9999-12-31").unwrap();
+    assert_eq!(huge["start"], "0001-01-01");
+    assert_eq!(huge["compare"], false);
+    assert!(huge["previous"].is_null());
+    // Over one year the daily array contains only days with data (none here).
+    assert!(huge["current"]["daily"].as_array().unwrap().is_empty());
+
+    let edge = rt.report("1013-12-31", "2026-12-29").unwrap();
+    assert_eq!(edge["compare"], false);
+    assert!(edge["previous"].is_null());
 }

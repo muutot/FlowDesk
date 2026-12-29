@@ -1,4 +1,11 @@
-import { dateKey, shiftDate } from "./lib";
+import {
+  dateKey,
+  DEMO_DATA_START,
+  demoDataEnd,
+  effectiveDemoStart,
+  isOverOneYear,
+  shiftDate,
+} from "./lib";
 import type {
   NetworkDaily,
   NetworkInterfaceInfo,
@@ -132,18 +139,24 @@ export function demoNetworkReport(
 ): NetworkReport {
   const todayKey = dateKey(new Date());
   const today = demoNetworkDay(todayKey);
-  const days: NetworkDaily[] = [];
+  const reportStart = effectiveDemoStart(start, end);
+  const dataStart =
+    reportStart < DEMO_DATA_START ? DEMO_DATA_START : reportStart;
+  const dataLast = end < demoDataEnd() ? end : demoDataEnd();
+  const dataDays: NetworkDaily[] = [];
   let rangeUp = 0;
   let rangeDown = 0;
-  let cursor = start;
-  while (cursor <= end) {
-    const row = demoNetworkDay(cursor);
-    days.push(row);
-    rangeUp += row.up_bytes;
-    rangeDown += row.down_bytes;
-    const next = shiftDate(cursor, 1);
-    if (next <= cursor) break;
-    cursor = next;
+  if (reportStart <= end && dataStart <= dataLast) {
+    let cursor = dataStart;
+    while (cursor <= dataLast) {
+      const row = demoNetworkDay(cursor);
+      dataDays.push(row);
+      rangeUp += row.up_bytes;
+      rangeDown += row.down_bytes;
+      const next = shiftDate(cursor, 1);
+      if (next <= cursor) break;
+      cursor = next;
+    }
   }
 
   const monthPrefix = todayKey.slice(0, 7);
@@ -169,7 +182,7 @@ export function demoNetworkReport(
     const row = demoNetworkDay(cursor);
     totals.set(row.date, row);
   }
-  for (const row of days) totals.set(row.date, row);
+  for (const row of dataDays) totals.set(row.date, row);
   let totalUp = 0;
   let totalDown = 0;
   for (const row of totals.values()) {
@@ -178,9 +191,11 @@ export function demoNetworkReport(
   }
 
   return {
-    start,
+    start: reportStart,
     end,
-    days,
+    // Over one year the report returns aggregate totals only, matching the
+    // backend which skips the per-day series for long ranges.
+    days: isOverOneYear(reportStart, end) ? [] : dataDays,
     range_up_bytes: rangeUp,
     range_down_bytes: rangeDown,
     today,

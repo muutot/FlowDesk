@@ -15,11 +15,13 @@ import { showTipFor } from "../tip";
 export function Change({
   value,
   previous,
+  compare = true,
 }: {
   value: number;
-  previous: number;
+  previous: number | null;
+  compare?: boolean;
 }) {
-  const d = delta(value, previous);
+  const d = compare && previous !== null ? delta(value, previous) : null;
   return (
     <span
       className={
@@ -33,8 +35,18 @@ export function Change({
       ) : (
         <ArrowDownRight size={12} />
       )}{" "}
-      {d === null ? "无可比数据" : Math.abs(d).toFixed(1) + "%"}
-      <span className="change-caption">较上一时段</span>
+      {!compare
+        ? "未对比"
+        : d === null
+          ? "无可比数据"
+          : Math.abs(d).toFixed(1) + "%"}
+      <span className="change-caption">
+        {!compare
+          ? "超过一年"
+          : previous === null
+            ? "无可比时段"
+            : "较上一时段"}
+      </span>
     </span>
   );
 }
@@ -46,7 +58,7 @@ export function Metrics({ report }: { report: Report }) {
       label: "键盘输入",
       value: number(a.totals.keys),
       unit: "次",
-      previous: b.totals.keys,
+      previous: b?.totals.keys ?? null,
       raw: a.totals.keys,
       icon: Keyboard,
       color: "gold",
@@ -56,7 +68,7 @@ export function Metrics({ report }: { report: Report }) {
       label: "鼠标点击",
       value: number(a.totals.clicks),
       unit: "次",
-      previous: b.totals.clicks,
+      previous: b?.totals.clicks ?? null,
       raw: a.totals.clicks,
       icon: Mouse,
       color: "blue",
@@ -66,7 +78,7 @@ export function Metrics({ report }: { report: Report }) {
       label: "输入活跃时长",
       value: duration(a.activity.active_seconds).split(" ")[0],
       unit: duration(a.activity.active_seconds).split(" ")[1],
-      previous: b.activity.active_seconds,
+      previous: b?.activity.active_seconds ?? null,
       raw: a.activity.active_seconds,
       icon: Clock3,
       color: "mint",
@@ -76,7 +88,7 @@ export function Metrics({ report }: { report: Report }) {
       label: "峰值输入速率",
       value: number(a.peak_kps),
       unit: "键/秒",
-      previous: b.peak_kps,
+      previous: b?.peak_kps ?? null,
       raw: a.peak_kps,
       icon: Activity,
       color: "silver",
@@ -108,7 +120,11 @@ export function Metrics({ report }: { report: Report }) {
             {m.value}
             <small>{m.unit}</small>
           </div>
-          <Change value={m.raw} previous={m.previous} />
+          <Change
+            value={m.raw}
+            previous={m.previous}
+            compare={report.compare}
+          />
         </article>
       ))}
     </div>

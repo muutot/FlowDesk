@@ -192,6 +192,43 @@ pub(super)     fn archive_fragments(
         );
         Ok(fragments)
     }
+    /// Earliest local date with persisted activity inside `[start, end]`.
+    /// Archive headers are inspected without decoding payloads unless the
+    /// range starts in the middle of an archived UTC day.
+    pub fn earliest_date(&self, start: &str, end: &str) -> Result<Option<String>, String> {
+        let mut earliest: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT MIN(date) FROM minute_activity WHERE date BETWEEN ?1 AND ?2",
+                params![start, end],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !crate::activity_archive::table_exists(&self.conn)? {
+            return Ok(earliest);
+        }
+        let (_, headers) = crate::activity_archive::validate_archive_headers(&self.conn)?;
+        for header in headers.iter().filter(|header| {
+            header.min_date.as_str() <= end && header.max_date.as_str() >= start
+        }) {
+            let candidate = if header.min_date.as_str() >= start {
+                Some(header.min_date.clone())
+            } else {
+                self.archive_fragments(header)?
+                    .into_iter()
+                    .map(|(date, _)| date)
+                    .filter(|date| date.as_str() >= start && date.as_str() <= end)
+                    .min()
+            };
+            if let Some(date) = candidate {
+                earliest = Some(match earliest {
+                    Some(current) => current.min(date),
+                    None => date,
+                });
+            }
+        }
+        Ok(earliest)
+    }
     /// Build the persisted portion of a report exactly once per data revision.
     /// Archived UTC days contribute cached per-local-date rollups, so a live
     /// event or an unrelated save never decompresses history again. The raw
