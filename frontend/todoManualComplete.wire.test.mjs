@@ -30,8 +30,10 @@ describe("手动完成接线", () => {
     expect(todos).toContain("next.manual_complete = draft.manual_complete;");
   });
 
-  it("演示模式镜像后端的向上级联开关与 v8 导出", () => {
-    expect(service).toContain("manual_complete: false,");
+  it("演示模式镜像后端的向上级联开关与 v10 导出", () => {
+    expect(service).toContain(
+      "manual_complete: input.manual_complete ?? true,",
+    );
     expect(service).toContain("if (parent.manual_complete) break;");
     expect(service).toContain(
       "JSON.stringify({ version: 10, items: await listAllTodos() }, null, 2)",

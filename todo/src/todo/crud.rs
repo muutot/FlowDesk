@@ -76,7 +76,9 @@ pub(super) fn create(store: &TodoStore, input: TodoInput) -> Result<TodoItem, St
         tags,
         parent_id: input.parent_id,
         sort_order,
-        manual_complete: input.manual_complete,
+        // New items require an explicit click by default; an omitted field
+        // means "on" and only an explicit false restores auto-completion.
+        manual_complete: input.manual_complete.unwrap_or(true),
         progress: Vec::new(),
     };
     let mut next = items.clone();

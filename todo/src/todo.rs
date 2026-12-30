@@ -186,9 +186,11 @@ pub struct TodoInput {
     pub tags: Vec<String>,
     #[serde(default)]
     pub parent_id: Option<String>,
-    /// Opt out of auto-completion by the last finished child (default off).
+    /// Whether finishing every child leaves the item open until it is clicked
+    /// explicitly. `None` uses the default for new items (on); `Some(false)`
+    /// opts out of manual completion.
     #[serde(default)]
-    pub manual_complete: bool,
+    pub manual_complete: Option<bool>,
 }
 
 fn default_priority() -> u8 {

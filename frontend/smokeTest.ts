@@ -66,6 +66,9 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
     const cascadedParent = await service.createTodo({
       title: "父项",
       due_date: "2026-12-12",
+      // New items default to manual completion; the auto-completion cascade
+      // below needs the explicit opt-out.
+      manual_complete: false,
     });
     const childA = await service.createTodo({
       title: "子项 A",
@@ -129,6 +132,9 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
     ).find((item) => item.id === manualParent.id);
     const removedManual = await service.deleteTodo(manualParent.id);
     const switchItem = await service.createTodo({ title: "开关待办" });
+    const switchCleared = await service.updateTodo(switchItem.id, {
+      manual_complete: false,
+    });
     const switchUpdated = await service.updateTodo(switchItem.id, {
       manual_complete: true,
     });
@@ -286,6 +292,8 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
         createdFirst.title === "写周报" &&
         !createdFirst.done &&
         createdFirst.done_at === null &&
+        createdFirst.manual_complete === true &&
+        cascadedParent.manual_complete === false &&
         createdSecond.priority === 3 &&
         createdSecond.tags[0] === "工作" &&
         patched.notes === "备注内容" &&
@@ -341,6 +349,8 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
         manualParentAfterClick?.done === true &&
         manualParentAfterClick?.archived === false &&
         removedManual === 2 &&
+        switchItem.manual_complete === true &&
+        switchCleared.manual_complete === false &&
         switchUpdated.manual_complete === true &&
         removedSwitch === 1 &&
         removedWithParent === 4 &&

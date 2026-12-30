@@ -12,6 +12,9 @@ fn reload_round_trips_every_field() {
             due_time: Some("18:30".into()),
             priority: 2,
             tags: vec!["工作".into()],
+            // Opt out of the default manual completion so the last child
+            // still finishes the parent below.
+            manual_complete: Some(false),
             ..Default::default()
         })
         .unwrap();

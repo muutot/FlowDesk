@@ -24,7 +24,12 @@ fn finishing_parent_cascades_to_children() {
 fn finishing_last_child_finishes_parent() {
     let dir = TempDir::new("cascade-up");
     let s = store(&dir);
-    let parent = s.create(input("父")).unwrap();
+    let parent = s
+        .create(TodoInput {
+            manual_complete: Some(false),
+            ..input("父")
+        })
+        .unwrap();
     let a = child(&s, &parent, "子 A");
     let b = child(&s, &parent, "子 B");
 
@@ -61,7 +66,7 @@ fn manual_parent_waits_for_explicit_completion() {
     let parent = s
         .create(TodoInput {
             title: "父".to_string(),
-            manual_complete: true,
+            manual_complete: Some(true),
             ..Default::default()
         })
         .unwrap();
@@ -98,7 +103,12 @@ fn manual_parent_waits_for_explicit_completion() {
 fn manual_middle_node_blocks_upward_cascade_until_clicked() {
     let dir = TempDir::new("manual-middle");
     let s = store(&dir);
-    let root = s.create(input("根")).unwrap();
+    let root = s
+        .create(TodoInput {
+            manual_complete: Some(false),
+            ..input("根")
+        })
+        .unwrap();
     let a = child(&s, &root, "A");
     let a1 = child(&s, &a, "A1");
     let b = child(&s, &root, "B");
@@ -135,7 +145,7 @@ fn clearing_manual_flag_does_not_retroactively_complete_parent() {
     let parent = s
         .create(TodoInput {
             title: "父".to_string(),
-            manual_complete: true,
+            manual_complete: Some(true),
             ..Default::default()
         })
         .unwrap();
@@ -170,7 +180,7 @@ fn manual_repeating_parent_only_schedules_next_when_clicked() {
             title: "每周清理".to_string(),
             due_date: Some("2026-12-09".to_string()),
             repeat_rule: Some("weekly".to_string()),
-            manual_complete: true,
+            manual_complete: Some(true),
             ..Default::default()
         })
         .unwrap();
@@ -203,7 +213,7 @@ fn manual_complete_roundtrips_through_disk_and_import() {
     let parent = s
         .create(TodoInput {
             title: "手动父项".to_string(),
-            manual_complete: true,
+            manual_complete: Some(true),
             ..Default::default()
         })
         .unwrap();
@@ -240,7 +250,12 @@ fn repeated_toggle_is_idempotent() {
 fn nested_completion_cascades_down_and_up_the_whole_chain() {
     let dir = TempDir::new("nested-cascade");
     let s = store(&dir);
-    let root = s.create(input("根")).unwrap();
+    let root = s
+        .create(TodoInput {
+            manual_complete: Some(false),
+            ..input("根")
+        })
+        .unwrap();
     let a = child(&s, &root, "A");
     let a1 = child(&s, &a, "A1");
     let a2 = child(&s, &a, "A2");

@@ -155,7 +155,8 @@ export function demoCreateTodo(input: TodoInput): TodoItem {
     priority: input.priority ?? 0,
     tags,
     parent_id: parentId,
-    manual_complete: input.manual_complete ?? false,
+    // New items require manual completion by default, matching the Rust store.
+    manual_complete: input.manual_complete ?? true,
   });
   if (item.parent_id) {
     // New sub-items go to the top of their sibling group, mirroring the

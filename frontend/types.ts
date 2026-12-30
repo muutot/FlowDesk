@@ -242,6 +242,7 @@ export type TodoInput = {
   priority?: number;
   tags?: string[];
   parent_id?: string | null;
+  /** Omitted defaults to manual completion on for newly created items. */
   manual_complete?: boolean;
 };
 /** Sparse update. An omitted key leaves the field alone, `null` clears it. */

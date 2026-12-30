@@ -46,7 +46,7 @@ function renderDetail(item: TodoItem, items: TodoItem[] = [item]) {
 }
 
 describe("待办详情「手动完成」开关", () => {
-  it("父项详情显示开关，默认关闭", () => {
+  it("父项详情显示开关，旧条目缺省关闭", () => {
     const parent = todo("p", { title: "父项" });
     const child = todo("c", { title: "子项", parent_id: "p" });
     const html = renderDetail(parent, [parent, child]);
@@ -200,9 +200,39 @@ describe("浏览器演示模式的手动完成级联", () => {
     expect(items.find((item) => item.id === parent.id)?.done).toBe(true);
   });
 
+  it("新建条目默认开启手动完成，显式关闭后恢复自动完成", async () => {
+    const service = await loadDemoService();
+    const parent = await service.createTodo({ title: "默认手动父项" });
+    expect(parent.manual_complete).toBe(true);
+    const child = await service.createTodo({
+      title: "默认子项",
+      parent_id: parent.id,
+    });
+    expect(child.manual_complete).toBe(true);
+    await service.setTodoDone(child.id, true);
+    let items = await service.listAllTodos();
+    expect(items.find((item) => item.id === parent.id)?.done).toBe(false);
+
+    const auto = await service.createTodo({
+      title: "自动父项",
+      manual_complete: false,
+    });
+    expect(auto.manual_complete).toBe(false);
+    const autoChild = await service.createTodo({
+      title: "自动子项",
+      parent_id: auto.id,
+    });
+    await service.setTodoDone(autoChild.id, true);
+    items = await service.listAllTodos();
+    expect(items.find((item) => item.id === auto.id)?.done).toBe(true);
+  });
+
   it("多层子树中手动完成的中间父项挡住向上级联，显式完成后根节点才自动完成", async () => {
     const service = await loadDemoService();
-    const root = await service.createTodo({ title: "演示根" });
+    const root = await service.createTodo({
+      title: "演示根",
+      manual_complete: false,
+    });
     const mid = await service.createTodo({
       title: "演示中间",
       parent_id: root.id,

@@ -1010,6 +1010,9 @@ describe("演示模式：待办与会议演示数据", () => {
       due_date: "2026-12-10",
       repeat_rule: "daily",
       planned_date: "2026-12-10",
+      // New items default to manual completion; this test covers the
+      // auto-completion cascade when it is explicitly turned off.
+      manual_complete: false,
     });
     const childA = await service.createTodo({
       title: "A",

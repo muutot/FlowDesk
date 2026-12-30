@@ -4,7 +4,12 @@ use super::*;
 fn active_completed_and_archived_lists_split_without_losing_rows() {
     let dir = TempDir::new("split-active-archived");
     let s = store(&dir);
-    let parent = s.create(input("父")).unwrap();
+    let parent = s
+        .create(TodoInput {
+            manual_complete: Some(false),
+            ..input("父")
+        })
+        .unwrap();
     let a = child(&s, &parent, "子 A");
     let b = child(&s, &parent, "子 B");
     s.set_done(&a.id, true).unwrap();
@@ -163,7 +168,12 @@ fn clear_archived_with_snapshot_can_restore_archived_rows() {
 fn summary_counts_active_completed_archived_today_and_child_progress() {
     let dir = TempDir::new("todo-summary");
     let s = store(&dir);
-    let parent = s.create(input("父")).unwrap();
+    let parent = s
+        .create(TodoInput {
+            manual_complete: Some(false),
+            ..input("父")
+        })
+        .unwrap();
     let a = child(&s, &parent, "子 A");
     let b = child(&s, &parent, "子 B");
     s.set_done(&a.id, true).unwrap();
@@ -270,7 +280,12 @@ fn subtrees_by_ids_includes_completed_and_archived_children_of_an_active_parent(
 fn clear_done_promotes_archived_orphans_and_allows_create() {
     let dir = TempDir::new("clear-done-promote");
     let s = store(&dir);
-    let parent = s.create(input("父")).unwrap();
+    let parent = s
+        .create(TodoInput {
+            manual_complete: Some(false),
+            ..input("父")
+        })
+        .unwrap();
     let c1 = child(&s, &parent, "C1");
     let c2 = child(&s, &parent, "C2");
     s.set_done(&c1.id, true).unwrap();

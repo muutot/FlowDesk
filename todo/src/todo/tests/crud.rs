@@ -17,6 +17,21 @@ fn create_trims_and_persists() {
 }
 
 #[test]
+fn new_items_require_manual_completion_by_default() {
+    let dir = TempDir::new("manual-default");
+    let s = store(&dir);
+    // The wire payload the create dialog sends omits the field; omitted means
+    // manual completion is on for every new item.
+    let created: TodoInput = serde_json::from_str(r#"{"title":"默认手动完成"}"#).unwrap();
+    assert_eq!(created.manual_complete, None);
+    assert!(s.create(created).unwrap().manual_complete);
+
+    let auto: TodoInput =
+        serde_json::from_str(r#"{"title":"显式自动完成","manual_complete":false}"#).unwrap();
+    assert!(!s.create(auto).unwrap().manual_complete);
+}
+
+#[test]
 fn ids_are_unique_within_process() {
     let dir = TempDir::new("ids-unique");
     let s = store(&dir);

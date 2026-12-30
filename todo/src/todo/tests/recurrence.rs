@@ -278,6 +278,7 @@ fn repeating_parent_auto_completion_generates_next_occurrence() {
         title: "每周清理".to_string(),
         due_date: Some("2026-12-09".to_string()),
         repeat_rule: Some("weekly".to_string()),
+        manual_complete: Some(false),
         ..Default::default()
     }).unwrap();
     let first = child(&s, &parent, "子项一");
@@ -324,6 +325,7 @@ fn repeating_parent_auto_completion_preserves_monthly_anchor() {
         title: "月底对账".to_string(),
         due_date: Some("2026-01-31".to_string()),
         repeat_rule: Some("monthly".to_string()),
+        manual_complete: Some(false),
         ..Default::default()
     }).unwrap();
     let only_child = child(&s, &parent, "子项");
