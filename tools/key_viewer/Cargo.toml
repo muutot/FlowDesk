@@ -9,7 +9,7 @@ rdev = "0.5"
 
 [target.'cfg(windows)'.dependencies]
 flowdesk-rawinput = { path = "../../rawinput" }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
