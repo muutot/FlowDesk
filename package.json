@@ -20,7 +20,7 @@
     "hooks:install": "node scripts/install-git-hooks.mjs"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-dialog": "^2.4.0",
     "@tauri-apps/plugin-fs": "^2.4.0",
     "lucide-react": "^0.468.0",
