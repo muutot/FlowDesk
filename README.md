@@ -301,7 +301,7 @@ The `rawinput` backend captures keyboard and mouse through the same hidden top-l
 | `GET`  | `/api/export/progress?session=<id>`                                            | Polling endpoint: `{"current":N,"total":M,"done":bool}`                                                |
 | `GET`  | `/api/export/progress/stream?session=<id>`                                     | SSE stream of export progress for the given session                                                    |
 | `POST` | `/api/import?mode=overwrite\|merge`                                            | Import JSON data from export format                                                                    |
-| `GET`  | `/api/version`                                                                 | `{"version": "4.0.0", "name": "flowdesk"}`                                                             |
+| `GET`  | `/api/version`                                                                 | `{"version": "4.0.1", "name": "flowdesk"}`                                                             |
 
 The server binds to `127.0.0.1` by default. Every request passes a header guard: the `Host` header must match the configured `host` (or a loopback alias, or any IP literal when bound to a wildcard address) on the configured `port`; any `Origin` header must be the same plain-HTTP origin, and `Sec-Fetch-Site: cross-site` / `same-site` requests are rejected with 403. Set `api_token` in `config.json` to require `Authorization: Bearer <token>` or `X-API-Token` on sensitive routes (`/api/export`, `/api/import`, `/events`, `/keycounts`, `/history`, `/api/daily-totals`, `/api/daily-summary`, `/api/daily-app-stats`, `/api/network` and export progress); missing or wrong tokens return 401. Binding to a non-loopback `host` is still allowed but prints a startup warning because the API becomes reachable from other machines; set `api_token` when doing so. `/api/import` accepts up to 100 MB; date-range routes validate `YYYY-MM-DD` parameters.
 
@@ -402,5 +402,5 @@ curl -X POST "http://localhost:5000/api/import?mode=merge" -d @backup.json -H "C
 ├── RELEASE.md                # 当前版本 GitHub Release 正文；docs/RELEASE.md 记录完整发布流程
 ├── .githooks/                # commit-msg 与 pre-commit 门禁（npm run hooks:install）
 ├── rust-toolchain.toml · .nvmrc  # Rust 1.101.0 / Node 24.19.0 工具链 pin
-└── version                   # 4.0.0
+└── version                   # 4.0.1
 ```
