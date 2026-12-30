@@ -11,6 +11,7 @@ import {
   Palette,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { Empty } from "../layout";
 import { appName, duration } from "../../lib";
 import type { ForegroundApp } from "../../types";
 import type { Cat } from "./ForegroundCharts";
@@ -150,57 +151,68 @@ export function ForegroundRanking({
   filterCategory?: string | null;
 }) {
   const denom = Math.max(1, total);
-  const visible = filterCategory
-    ? apps.filter((a) => a.category === filterCategory)
-    : apps;
-  const shown = visible.length > 0 ? visible : [];
+  // The builtin "other" (No Kind) bucket is the catch-all for unclassified
+  // processes; keep its apps out of the top-applications ranking.
+  const ranked = apps.filter((a) => a.category !== "other");
+  const shown = filterCategory
+    ? ranked.filter((a) => a.category === filterCategory)
+    : ranked;
   return (
     <>
       {filterCategory && (
         <div className="fg-filter-bar">
           <span>只看 {fgLabel(filterCategory)}</span>
           <small>
-            {shown.length} / {apps.length} 个应用
+            {shown.length} / {ranked.length} 个应用
           </small>
         </div>
       )}
-      <ol className="fg-rank-list">
-        {shown.map((app, i) => (
-          <li key={app.app} className="fg-rank-item">
-            <span className="fg-rank-no">{i + 1}</span>
-            <AppIcon
-              app={app.app}
-              icon={icons[app.app]}
-              iconClass="fg-rank-icon"
-              letterClass="fg-rank-icon"
-              letterStyle={{ background: fgColor(app.category) }}
-            />
-            <span className="fg-rank-meta">
-              <span className="fg-rank-title">
-                <b>{appName(app.app)}</b>
-                {(() => {
-                  const cat = fgLabel(app.category);
-                  const name = appName(app.app);
-                  // Same text (e.g. built-in label equals display name):
-                  // showing both would render the word twice in a row.
-                  return cat.toLowerCase() === name.toLowerCase() ? null : (
-                    <small>{cat}</small>
-                  );
-                })()}
+      {shown.length > 0 ? (
+        <ol className="fg-rank-list">
+          {shown.map((app, i) => (
+            <li key={app.app} className="fg-rank-item">
+              <span className="fg-rank-no">{i + 1}</span>
+              <AppIcon
+                app={app.app}
+                icon={icons[app.app]}
+                iconClass="fg-rank-icon"
+                letterClass="fg-rank-icon"
+                letterStyle={{ background: fgColor(app.category) }}
+              />
+              <span className="fg-rank-meta">
+                <span className="fg-rank-title">
+                  <b>{appName(app.app)}</b>
+                  {(() => {
+                    const cat = fgLabel(app.category);
+                    const name = appName(app.app);
+                    // Same text (e.g. built-in label equals display name):
+                    // showing both would render the word twice in a row.
+                    return cat.toLowerCase() === name.toLowerCase() ? null : (
+                      <small>{cat}</small>
+                    );
+                  })()}
+                </span>
+                <span className="fg-rank-track">
+                  <i
+                    style={{
+                      width: `${(app.seconds / denom) * 100}%`,
+                      background: fgColor(app.category),
+                    }}
+                  />
+                </span>
               </span>
-              <span className="fg-rank-track">
-                <i
-                  style={{
-                    width: `${(app.seconds / denom) * 100}%`,
-                    background: fgColor(app.category),
-                  }}
-                />
-              </span>
-            </span>
-            <span className="fg-rank-secs">{duration(app.seconds)}</span>
-          </li>
-        ))}
-      </ol>
+              <span className="fg-rank-secs">{duration(app.seconds)}</span>
+            </li>
+          ))}
+        </ol>
+      ) : ranked.length === 0 && apps.length > 0 ? (
+        <Empty
+          text="仅记录到归入「其它」分类的应用"
+          detail="「其它」分类的应用不显示在排行中，可在「偏好设置 → 应用分类」中调整归类。"
+        />
+      ) : (
+        <Empty text="暂无应用记录" />
+      )}
     </>
   );
 }
@@ -233,42 +245,59 @@ export function ForegroundCategories({
   };
   return (
     <ol className="fg-cat-list">
-      {categories.map((cat, i) => (
-        <li key={cat.category} className="fg-cat-item">
-          <button
-            type="button"
-            className={`fg-cat-btn${selected === cat.category ? " selected" : ""}`}
-            aria-pressed={selected === cat.category}
-            data-tip={`只看 ${fgLabel(cat.category)} 的应用`}
-            onClick={() =>
-              onSelect?.(selected === cat.category ? null : cat.category)
-            }
-          >
-            <span className="fg-rank-no">{i + 1}</span>
-            <span
-              className="fg-cat-icon"
-              style={{ background: fgColor(cat.category) }}
+      {categories.map((cat, i) => {
+        // Builtin "other" apps are hidden from the ranking, so selecting that
+        // bucket could never show any apps; keep the share row visible but
+        // disable its filter action.
+        const otherBucket = cat.category === "other";
+        const filterable = Boolean(onSelect) && !otherBucket;
+        return (
+          <li key={cat.category} className="fg-cat-item">
+            <button
+              type="button"
+              className={`fg-cat-btn${selected === cat.category ? " selected" : ""}`}
+              aria-pressed={selected === cat.category}
+              // aria-disabled (not native disabled) keeps the row focusable so
+              // keyboard and screen-reader users still reach the data-tip.
+              aria-disabled={
+                Boolean(onSelect) && otherBucket ? true : undefined
+              }
+              data-tip={
+                otherBucket
+                  ? "内置「其它」分类的应用不显示在排行中"
+                  : `只看 ${fgLabel(cat.category)} 的应用`
+              }
+              onClick={() => {
+                if (!filterable) return;
+                onSelect?.(selected === cat.category ? null : cat.category);
+              }}
             >
-              {ICONS[cat.category] ?? ICONS.other}
-            </span>
-            <span className="fg-rank-meta">
-              <b>{fgLabel(cat.category)}</b>
-              <span className="fg-rank-track">
-                <i
-                  style={{
-                    width: `${(cat.seconds / denom) * 100}%`,
-                    background: fgColor(cat.category),
-                  }}
-                />
+              <span className="fg-rank-no">{i + 1}</span>
+              <span
+                className="fg-cat-icon"
+                style={{ background: fgColor(cat.category) }}
+              >
+                {ICONS[cat.category] ?? ICONS.other}
               </span>
-            </span>
-            <span className="fg-rank-secs">
-              {Math.round((cat.seconds / denom) * 100)}%
-              <small>{duration(cat.seconds)}</small>
-            </span>
-          </button>
-        </li>
-      ))}
+              <span className="fg-rank-meta">
+                <b>{fgLabel(cat.category)}</b>
+                <span className="fg-rank-track">
+                  <i
+                    style={{
+                      width: `${(cat.seconds / denom) * 100}%`,
+                      background: fgColor(cat.category),
+                    }}
+                  />
+                </span>
+              </span>
+              <span className="fg-rank-secs">
+                {Math.round((cat.seconds / denom) * 100)}%
+                <small>{duration(cat.seconds)}</small>
+              </span>
+            </button>
+          </li>
+        );
+      })}
     </ol>
   );
 }

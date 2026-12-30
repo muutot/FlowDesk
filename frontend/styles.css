@@ -4218,6 +4218,8 @@ textarea { font-size: inherit; }
   cursor: pointer; transition: background .15s ease;
 }
 .fg-cat-btn:hover { background: rgb(var(--glass-rgb) / .08); }
+.fg-cat-btn[aria-disabled="true"] { cursor: default; }
+.fg-cat-btn[aria-disabled="true"]:hover { background: transparent; }
 .fg-cat-btn.selected {
   background: rgb(var(--glass-rgb) / .14);
   outline: 1px solid rgb(var(--glass-rgb) / .28);

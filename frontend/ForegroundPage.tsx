@@ -103,11 +103,7 @@ export default function ForegroundPage({
                 </button>
               ))}
             </div>
-            <div
-              className="fg-range-nav"
-              role="group"
-              aria-label="周期导航"
-            >
+            <div className="fg-range-nav" role="group" aria-label="周期导航">
               <button
                 aria-label="上一时段"
                 onClick={() =>
@@ -168,9 +164,7 @@ export default function ForegroundPage({
               <div className="fg-legend" aria-label="分类图例">
                 {foreground.categories.map((cat) => (
                   <span key={cat.category}>
-                    <i
-                      style={{ background: fgColor(cat.category) }}
-                    />
+                    <i style={{ background: fgColor(cat.category) }} />
                     {fgLabel(cat.category)}
                   </span>
                 ))}
@@ -186,9 +180,7 @@ export default function ForegroundPage({
       <div className="fg-overview-cards">
         <div className="fg-overview-card">
           <span>前台总时长</span>
-          <strong>
-            {duration(foreground?.total_seconds ?? 0)}
-          </strong>
+          <strong>{duration(foreground?.total_seconds ?? 0)}</strong>
         </div>
         <div className="fg-overview-card">
           <span>占用应用</span>
@@ -211,6 +203,7 @@ export default function ForegroundPage({
         <Panel
           title="最常占用应用"
           eyebrow="TOP APPLICATIONS"
+          hint="不显示归入内置「其它」（No Kind）分类的应用，可在「偏好设置 → 应用分类」中调整归类。"
           action={
             fgCatFilter ? (
               <button

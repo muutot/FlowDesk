@@ -228,7 +228,9 @@ describe("统一的自绘悬浮提示", () => {
   });
 
   it("禁用控件的提示命中优先 O(1) 且只在缓存失效时扫描 DOM", () => {
-    expect(tip).toContain("export function hitDisabledTip<T extends DisabledTipRect>(");
+    expect(tip).toContain(
+      "export function hitDisabledTip<T extends DisabledTipRect>(",
+    );
     expect(tip).toContain("export type DisabledTipRect");
     expect(tip).toContain("document.elementFromPoint(x, y)");
     expect(tip).toContain("hitDisabledTip({ x, y }, entries)");
@@ -377,6 +379,7 @@ describe("统一的自绘悬浮提示", () => {
       "完整热力页包含 F 区、导航/方向键、数字小键盘和鼠标全部热区；总览只保留主键盘与鼠标输入摘要。",
       "应用名称取自前台进程，不记录窗口标题。输入强度按应用内输入的活跃秒计算；活跃时长不等于应用运行时长。",
       "前台占用 = 应用处于焦点的时间，不要求有键鼠输入；空闲超过 3 分钟或系统睡眠不计入。与「应用洞察」页的输入活跃是两种口径，互不混用。仅记录进程名，不读取窗口标题。",
+      "不显示归入内置「其它」（No Kind）分类的应用，可在「偏好设置 → 应用分类」中调整归类。",
       "按每段会话的输入活跃时长分组；会话跨度包含停顿，不作为专注时间。",
       "按本机时间统计最近返回的会话，用于观察开始工作的高频时段。",
       "连续 5 分钟无输入则划分为新会话。时间边界精确到分钟，活跃时长只累加有输入的秒；不将会话跨度当成专注时间。",
