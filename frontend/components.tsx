@@ -3,7 +3,14 @@ export {
   filterDropdownOptions,
   nextOptionIndex,
 } from "./components/DropdownSelect";
-export { Panel, HeatScale, Empty, Note, ViewLink } from "./components/layout";
+export {
+  Panel,
+  HeatScale,
+  Empty,
+  Note,
+  MinuteCoverageNote,
+  ViewLink,
+} from "./components/layout";
 export { Change, Metrics } from "./components/Metrics";
 export { TrendChart } from "./components/TrendChart";
 export { KeyboardMap } from "./components/KeyboardMap";

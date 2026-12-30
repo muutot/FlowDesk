@@ -8,7 +8,7 @@ import {
   Minus,
   Mouse,
 } from "lucide-react";
-import { delta, duration, number } from "../lib";
+import { delta, duration, minuteCoverage, number } from "../lib";
 import type { Report } from "../types";
 import { showTipFor } from "../tip";
 
@@ -53,6 +53,18 @@ export function Change({
 export function Metrics({ report }: { report: Report }) {
   const a = report.current,
     b = report.previous;
+  const coverage = minuteCoverage(report);
+  // Active time only exists since the minute journal started; name the limit
+  // when the chosen range reaches further back than the journal does.
+  const activeFoot =
+    "仅累加有输入的秒 · 非使用时长" +
+    (coverage.kind === "partial"
+      ? ` · 分钟明细自 ${coverage.from} 起`
+      : coverage.kind === "none"
+        ? coverage.from
+          ? ` · 所选时段早于分钟明细记录（${coverage.from}）`
+          : " · 尚未产生分钟明细"
+        : "");
   const items = [
     {
       label: "键盘输入",
@@ -82,7 +94,7 @@ export function Metrics({ report }: { report: Report }) {
       raw: a.activity.active_seconds,
       icon: Clock3,
       color: "mint",
-      foot: "仅累加有输入的秒 · 非使用时长",
+      foot: activeFoot,
     },
     {
       label: "峰值输入速率",

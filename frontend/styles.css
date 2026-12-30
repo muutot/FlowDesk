@@ -997,7 +997,6 @@ input.effect-range:focus-visible { outline: 2px solid var(--range-fill); outline
 .input-summary > div:nth-child(1) svg { color:var(--accent-blue-text); }
 .input-summary > div:nth-child(2) svg { color:var(--accent-peach-text); }
 .input-summary > div:nth-child(3) svg { color:var(--accent-mint-text); }
-.composition-row i:nth-child(1) { color:var(--accent-blue-text); }
 .key::before { opacity:calc(var(--heat) * .24); background:linear-gradient(135deg,rgba(127,188,208,.9),rgba(183,166,214,.55) 56%,rgba(226,190,168,.35)); }
 .nav-group-label { color:var(--accent-lavender-text); }
 .mouse-zone { background:linear-gradient(145deg,rgba(56,189,248,calc(.10 + var(--heat) * .30)),rgba(167,139,250,calc(.06 + var(--heat) * .20))); }

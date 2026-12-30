@@ -12,6 +12,7 @@ import {
   YAxis,
 } from "recharts";
 import type { Report } from "../types";
+import { minuteCoverage } from "../lib";
 
 // Recharts' default tooltip card is styled inline, so it mirrors the shared
 // .fg-tip surface (see styles.css): the wrapperClassName adds the class-only
@@ -44,6 +45,13 @@ function TrendChartImpl({
 }) {
   const id = useId().replaceAll(":", "");
   const hasPrevious = report.previous !== null;
+  // Hourly buckets come from the minute journal, which may start after the
+  // chosen range; say so instead of calling it "this period".
+  const coverage = daily ? null : minuteCoverage(report);
+  const hourlyNote =
+    coverage?.kind === "partial"
+      ? `分钟明细 ${coverage.from} 起 · 按本机小时汇总`
+      : "本时段按本机小时汇总";
   const firstDate = report.current.daily[0]?.date ?? "";
   const lastDate =
     report.current.daily[report.current.daily.length - 1]?.date ?? "";
@@ -218,7 +226,7 @@ function TrendChartImpl({
             ? hasPrevious
               ? "等长时段 · 按相对日序比较"
               : "仅显示本时段"
-            : "本时段按本机小时汇总"}
+            : hourlyNote}
         </small>
       </div>
     </>

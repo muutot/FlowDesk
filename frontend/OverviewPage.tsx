@@ -5,6 +5,7 @@ import {
   HeatScale,
   KeyboardMap,
   Metrics,
+  MinuteCoverageNote,
   Panel,
   TrendChart,
   ViewLink,
@@ -49,6 +50,7 @@ export default function OverviewPage({
   return (
     <>
       <Metrics report={report} />
+      <MinuteCoverageNote report={report} />
       <NetworkOverviewCard
         report={networkReport}
         loading={networkLoading}
@@ -59,9 +61,7 @@ export default function OverviewPage({
       <div className="overview-grid">
         <Panel
           className="trend-panel"
-          title={
-            rangePreset === "day" ? "一天中的输入节奏" : "输入趋势"
-          }
+          title={rangePreset === "day" ? "一天中的输入节奏" : "输入趋势"}
           eyebrow="ACTIVITY OVER TIME"
           action={
             <span className="panel-tag">
@@ -96,9 +96,7 @@ export default function OverviewPage({
             <span className="insight-orbit">
               <Activity size={28} />
             </span>
-            <h3>
-              {hasActivity ? "你的活跃时段" : "等待第一份活动记录"}
-            </h3>
+            <h3>{hasActivity ? "你的活跃时段" : "等待第一份活动记录"}</h3>
             <strong>
               {hasActivity && peakHour
                 ? `${peakHour.label} — ${String((peakHourIndex + 1) % 24).padStart(2, "0")}:00`
@@ -116,9 +114,7 @@ export default function OverviewPage({
               <span>有记录天数</span>
             </div>
             <div>
-              <b>
-                {current.activity.keys_per_active_minute.toFixed(1)}
-              </b>
+              <b>{current.activity.keys_per_active_minute.toFixed(1)}</b>
               <span>键 / 活跃分钟</span>
             </div>
           </div>
@@ -155,16 +151,10 @@ export default function OverviewPage({
           className="apps-panel wide-panel"
           title="输入发生在哪里"
           eyebrow="TOP APPLICATIONS"
-          action={
-            <ViewLink onClick={() => onNavigate("apps")}>
-              全部
-            </ViewLink>
-          }
+          action={<ViewLink onClick={() => onNavigate("apps")}>全部</ViewLink>}
         >
           <AppList period={current} icons={appIcons} />
-          <div className="panel-footnote">
-            按键与点击总量排行 · 不含滚动
-          </div>
+          <div className="panel-footnote">按键与点击总量排行 · 不含滚动</div>
         </Panel>
       </div>
       <div className="footer-note">

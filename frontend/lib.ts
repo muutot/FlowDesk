@@ -38,6 +38,21 @@ export const isOverOneYear = (start: string, end: string): boolean =>
   isValidDateKey(end) &&
   start <= end &&
   rangeDayCount(start, end) > MAX_COMPARE_DAYS;
+/**
+ * 分钟明细（活跃时长、按小时统计等）相对所选时段的覆盖情况。日统计有完整
+ * 历史，分钟明细从 `minute_activity` 的最早日期起才有记录。
+ */
+export type MinuteCoverage =
+  | { kind: "full"; from: string }
+  | { kind: "partial"; from: string }
+  | { kind: "none"; from: string | null };
+export const minuteCoverage = (report: Report): MinuteCoverage => {
+  const from = report.current.activity.coverage_start;
+  if (!from) return { kind: "none", from: null };
+  if (from > report.end) return { kind: "none", from };
+  if (from > report.start) return { kind: "partial", from };
+  return { kind: "full", from };
+};
 /** 自定义统计时段：合法日期、开始不晚于结束、结束不晚于今天；跨度不限。 */
 export const isValidCustomRange = (
   start: string,

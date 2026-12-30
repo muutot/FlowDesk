@@ -14,6 +14,7 @@ import {
   isValidDateKey,
   isValidCustomRange,
   isOverOneYear,
+  minuteCoverage,
   previousRange,
   effectiveDemoStart,
   MAX_COMPARE_DAYS,
@@ -108,6 +109,31 @@ describe("统计口径", () => {
     expect(effectiveDemoStart("2020-01-01", "2026-12-29")).toBe("2024-01-01");
     expect(effectiveDemoStart("2025-06-01", "2026-12-29")).toBe("2025-06-01");
     expect(effectiveDemoStart("2010-01-01", "2010-12-31")).toBe("2010-01-01");
+  });
+  it("分钟明细覆盖范围按所选时段判定", () => {
+    expect(minuteCoverage(demoReport("2026-11-22", "2026-11-28"))).toEqual({
+      kind: "full",
+      from: "2026-08-30",
+    });
+    expect(minuteCoverage(demoReport("2024-01-01", "2025-12-31"))).toEqual({
+      kind: "partial",
+      from: "2025-10-02",
+    });
+    expect(minuteCoverage(demoReport("2010-01-01", "2010-12-31"))).toEqual({
+      kind: "none",
+      from: null,
+    });
+    const report = demoReport("2026-11-22", "2026-11-28");
+    report.current.activity.coverage_start = "2026-11-27";
+    expect(minuteCoverage(report)).toEqual({
+      kind: "partial",
+      from: "2026-11-27",
+    });
+    report.current.activity.coverage_start = "2026-12-05";
+    expect(minuteCoverage(report)).toEqual({
+      kind: "none",
+      from: "2026-12-05",
+    });
   });
   it("日期跨月跨年正确", () => {
     expect(shiftDate("2026-01-01", -1)).toBe("2025-12-31");
