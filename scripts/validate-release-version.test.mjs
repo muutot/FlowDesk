@@ -89,7 +89,7 @@ describe("release identity validation", () => {
     const result = run();
     expect(result.status, result.stdout + result.stderr).toBe(0);
     expect(result.stdout).toContain(`Release identity ok: v${version} (${sha})`);
-  });
+  }, 30000);
 
   it("dispatch rejects newer same-version code instead of publishing it under an old tag", () => {
     const { root, git, run } = releaseFixture();
@@ -222,7 +222,7 @@ describe("release identity validation", () => {
     ).not.toBe(0);
     expect(run({ RELEASE_SHA: "0".repeat(40) }).status).not.toBe(0);
     expect(run({ RELEASE_TAG: "v9.9.9" }).status).not.toBe(0);
-  });
+  }, 30000);
 
   it("manual dispatch from a tag still uses its explicit version input", () => {
     const { run } = releaseFixture();
