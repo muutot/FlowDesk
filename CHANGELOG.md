@@ -1,3 +1,7 @@
+## [Unreleased]
+
+- (build) 对齐 Tauri 前端包与 Rust crate 版本：将 `@tauri-apps/api` 恢复到 2.12.5、`@tauri-apps/plugin-fs` 与 `@tauri-apps/plugin-dialog` 恢复到与 Rust crate（tauri 2.12.7、tauri-plugin-fs 2.7.1、tauri-plugin-dialog 2.8.4）相同的次版本，修复发布构建因 Tauri 前端包与 Rust crate 版本不匹配（version mismatched Tauri packages）而失败、无法生成安装包的问题。
+
 ## [4.0.1]
 
 - (ui) 趋势分析与总览页说明分钟明细的覆盖范围并修复「输入结构」图例色点：所选时段早于分钟明细开始记录的日期时，指标卡下方提示分钟明细起点与两类统计各自的日期范围（时段完全早于分钟明细时 24 小时分布改为占位说明），24 小时分布图例与面板标签标注「分钟明细 YYYY-MM-DD 起」，输入活跃时长的说明补充分钟明细起点；「输入结构」图例色点改用与环形图一致的 gold/mint/blue 色块（原类名在重构中被移除，色点不显示）。
