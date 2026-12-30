@@ -55,7 +55,8 @@
 .net-stat-row small { margin-left: auto; color: var(--faint); font-size: var(--font-caption); }
 .net-page .net-chart { height: 250px; }
 .net-detail-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
-.net-adapter-control { position: relative; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.net-adapter-panel .panel-heading { align-items: center; }
+.net-adapter-control { position: relative; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px; min-width: 0; max-width: 100%; margin-left: auto; }
 .net-adapter-current { color: var(--muted); font-size: var(--font-caption); min-width: 0; overflow-wrap: anywhere; }
 .net-adapter-current b { color: var(--text); font-weight: 500; }
 .net-adapter-list { position: relative; z-index: 2; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }

@@ -63,6 +63,52 @@ function renderPage(
 
 const error = "";
 
+/** 从 start 处的 `<div` 起按嵌套深度截取到配对的 `</div>`。 */
+function divAt(html: string, start: number): string {
+  let depth = 0;
+  const tag = /<div\b|<\/div>/g;
+  tag.lastIndex = start;
+  for (let match = tag.exec(html); match; match = tag.exec(html)) {
+    depth += match[0] === "</div>" ? -1 : 1;
+    if (depth === 0) return html.slice(start, tag.lastIndex);
+  }
+  throw new Error("unclosed <div>");
+}
+
+describe("网卡选择面板标题行", () => {
+  it("当前策略与切换网卡放在面板头部 action，与标题共行", () => {
+    const html = renderPage(demoReport());
+    const panelStart = html.indexOf(
+      '<section class="panel net-adapter-panel">',
+    );
+    expect(panelStart).toBeGreaterThan(-1);
+    const headingStart = html.indexOf(
+      '<div class="panel-heading">',
+      panelStart,
+    );
+    expect(headingStart).toBeGreaterThan(panelStart);
+    const heading = divAt(html, headingStart);
+    expect(heading).toContain("<h2>网卡选择</h2>");
+    expect(heading).toContain("当前策略：<b>自动选择</b>");
+    expect(heading).toContain('aria-label="网络网卡选择"');
+    expect(heading).not.toContain("net-adapter-list");
+    // 原先单独占一行的控件不再出现在正文里，正文直接从网卡列表开始。
+    const body = html.slice(
+      headingStart + heading.length,
+      html.indexOf("</section>", headingStart),
+    );
+    expect(body).not.toContain("net-adapter-control");
+    expect(body).not.toContain("当前策略");
+    expect(body).toContain('class="net-adapter-list"');
+  });
+
+  it("尚未读取到数据时标题行不渲染空的网卡控件", () => {
+    const html = renderPage(null, { demo: false, error: "读取失败" });
+    expect(html).not.toContain("net-adapter-control");
+    expect(html).not.toContain("当前策略");
+  });
+});
+
 describe("网络流量页面", () => {
   it("演示数据渲染实时速度、汇总、图例、网卡列表与每日明细", () => {
     const report = demoReport();

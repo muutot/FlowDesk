@@ -275,6 +275,25 @@ describe("网络流量界面接线", () => {
     expect(hasRule(".floating-net-section", "border-top:")).toBe(true);
   });
 
+  it("网卡选择控件与面板标题共行：放进面板头部 action 并去掉单独行的下边距", () => {
+    const headingRule =
+      css.match(/\.net-adapter-panel \.panel-heading\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(headingRule).toContain("align-items: center");
+    const control = css.match(/\.net-adapter-control\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(control).toContain("display: flex");
+    expect(control).toContain("flex-wrap: wrap");
+    expect(control).toContain("justify-content: flex-end");
+    // 标题行放不下时整组换到下一行：margin-left:auto 让控件仍贴住面板右侧。
+    expect(control).toContain("margin-left: auto");
+    expect(control).not.toMatch(/margin-bottom:\s*[1-9]/);
+    const panel = page.indexOf('title="网卡选择"');
+    expect(panel).toBeGreaterThan(-1);
+    const action = page.indexOf("action={", panel);
+    const controlAt = page.indexOf("net-adapter-control", panel);
+    expect(action).toBeGreaterThan(panel);
+    expect(controlAt).toBeGreaterThan(action);
+  });
+
   it("网络样式所有字号不小于 12px 且动画走 reduced-motion 兼容写法", () => {
     const clean = css.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(clean).not.toContain("@keyframes");

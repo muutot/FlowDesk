@@ -428,12 +428,12 @@ export default function NetworkPage({
 
       <div className="net-detail-grid">
         <Panel
+          className="net-adapter-panel"
           title="网卡选择"
           eyebrow="ADAPTERS"
           hint="自动：优先选择累计流量最大的物理网卡，连续 30 秒无流量且另一张网卡累计更多时切换。全部：汇总所有已连接网卡（VPN/隧道与物理网卡可能重复计数）。指定：只统计所选网卡。"
-        >
-          {shown ? (
-            <>
+          action={
+            shown ? (
               <div className="net-adapter-control">
                 <span className="net-adapter-current">
                   当前策略：<b>{selectionLabel(shown.selection, shown.interfaces)}</b>
@@ -449,6 +449,11 @@ export default function NetworkPage({
                   menuMinWidth={320}
                 />
               </div>
+            ) : undefined
+          }
+        >
+          {shown ? (
+            <>
               {selectionError && (
                 <div className="net-warning" role="alert">
                   <Info size={15} />
