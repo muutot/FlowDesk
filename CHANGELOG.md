@@ -1,13 +1,10 @@
-## [Unreleased]
-
-- (build) 对齐 Tauri 前端包与 Rust crate 版本：将 `@tauri-apps/api` 恢复到 2.12.5、`@tauri-apps/plugin-fs` 与 `@tauri-apps/plugin-dialog` 恢复到与 Rust crate（tauri 2.12.7、tauri-plugin-fs 2.7.1、tauri-plugin-dialog 2.8.4）相同的次版本，修复发布构建因 Tauri 前端包与 Rust crate 版本不匹配（version mismatched Tauri packages）而失败、无法生成安装包的问题。
-
-## [4.0.1]
+## [4.0.2]
 
 - (ui) 趋势分析与总览页说明分钟明细的覆盖范围并修复「输入结构」图例色点：所选时段早于分钟明细开始记录的日期时，指标卡下方提示分钟明细起点与两类统计各自的日期范围（时段完全早于分钟明细时 24 小时分布改为占位说明），24 小时分布图例与面板标签标注「分钟明细 YYYY-MM-DD 起」，输入活跃时长的说明补充分钟明细起点；「输入结构」图例色点改用与环形图一致的 gold/mint/blue 色块（原类名在重构中被移除，色点不显示）。
 - (ui) 网络流量页「网卡选择」面板的当前策略与「切换网卡」下拉不再单独占一行，而是移入面板标题行右侧与「网卡选择」标题共行（控件相对两行标题块垂直居中；面板宽度不足或网卡名称过长时整组自动换行到标题下方并保持右对齐，不会挤压标题）。
 - (ui) 前台时长页「最常占用应用」不再显示归入内置「其它」（No Kind）分类的应用，序号按剩余应用连续排列，标题旁说明注明该规则；全部应用都属「其它」时提示已按规则隐藏而不是没有记录。「最常占用分类」的「其它」行保留时长占比但不可筛选，悬停或键盘聚焦时说明原因。
 - (todos) 新建待办默认开启「手动完成」：通过「新增」弹窗或详情「子项」页签新建的条目默认要求手动勾选完成，子项全部完成后不再自动完成父项（详情页开关显示为开启，可随时关闭恢复自动完成）；`create_todo` 省略 `manual_complete` 时沿用新默认、显式传 `false` 仍可关闭；旧文件与已有条目的设置保持不变，浏览器演示模式、冒烟测试与文档同步。
+- (build) 对齐 Tauri 前端包与 Rust crate 版本：将 `@tauri-apps/api` 恢复到 2.12.5、`@tauri-apps/plugin-fs` 与 `@tauri-apps/plugin-dialog` 恢复到与 Rust crate（tauri 2.12.7、tauri-plugin-fs 2.7.1、tauri-plugin-dialog 2.8.4）相同的次版本，修复发布构建因 Tauri 前端包与 Rust crate 版本不匹配（version mismatched Tauri packages）而失败、无法生成安装包的问题。
 
 ## [4.0.0]
 

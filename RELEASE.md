@@ -1,4 +1,4 @@
-# FlowDesk v4.0.1
+# FlowDesk v4.0.2
 
 > 新建待办默认开启「手动完成」、前台时长「最常占用应用」隐藏内置「其它」分类应用，并说明分钟明细的覆盖范围、修复「输入结构」图例色点与网络流量页网卡选择控件布局。
 >
@@ -25,5 +25,5 @@
 ## 构建产物
 
 - **主程序**: `flowdesk-desktop.exe`
-- **NSIS 安装包**: `FlowDesk_4.0.1_x64-setup.exe`
+- **NSIS 安装包**: `FlowDesk_4.0.2_x64-setup.exe`
 - **校验和**: `sha256sums.txt`
