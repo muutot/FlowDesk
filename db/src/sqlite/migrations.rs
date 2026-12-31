@@ -1,7 +1,7 @@
 use super::*;
 
 impl SqliteBackend {
-pub(super)     fn migrate_legacy_schema(&self) -> Result<(), String> {
+    pub(super) fn migrate_legacy_schema(&self) -> Result<(), String> {
         let columns = self.table_columns();
         let has_data = columns.iter().any(|c| c.eq_ignore_ascii_case("data"));
         if !has_data {
@@ -21,30 +21,19 @@ pub(super)     fn migrate_legacy_schema(&self) -> Result<(), String> {
             .filter(|c| is_data_column(c))
             .cloned()
             .collect();
-        if !wide_columns.is_empty() {
-            let sql = format!("ALTER TABLE {} DROP COLUMN data", self.table_name);
-            match self.conn.execute_batch(&sql) {
-                Ok(()) => {
-                    tinfo!(
-                        "sqlite",
-                        "Dropped legacy 'data' column from '{}'.",
-                        self.table_name
-                    );
-                    return Ok(());
-                }
-                Err(err) => {
-                    twarn!(
-                        "sqlite",
-                        "直接移除旧版 data 列失败（{}），改用事务重建表迁移。",
-                        err
-                    );
-                }
-            }
-        }
+        // A legacy `data` column can still hold real counts even when wide
+        // columns already exist (a partially migrated/hybrid table). Always
+        // rebuild transactionally so the JSON is parsed, merged by max, and
+        // preserved in the backup table instead of dropping it blindly.
         if wide_columns.is_empty() {
             twarn!(
                 "sqlite",
                 "检测到旧版长格式数据库（仅含 data 列），正在事务内迁移到宽表并保留备份表。"
+            );
+        } else {
+            twarn!(
+                "sqlite",
+                "检测到同时含 data 列与宽列的旧版日统计表，正在事务内迁移到宽表并保留备份表。"
             );
         }
         self.rebuild_legacy_table(&wide_columns)
@@ -55,7 +44,7 @@ pub(super)     fn migrate_legacy_schema(&self) -> Result<(), String> {
     /// the wide schema, parse every legacy JSON map (validating counts), copy
     /// rows, then commit. Any parse/validation error rolls back so startup can
     /// report an actionable error without leaving a half-migrated schema.
-pub(super)     fn rebuild_legacy_table(&self, wide_columns: &[String]) -> Result<(), String> {
+    pub(super) fn rebuild_legacy_table(&self, wide_columns: &[String]) -> Result<(), String> {
         let backup_table = format!("{}_legacy_backup", self.table_name);
         let backup_exists: bool = self
             .conn

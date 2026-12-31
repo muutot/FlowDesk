@@ -389,6 +389,60 @@ fn legacy_table_drop_column_failure_uses_transactional_rebuild() {
 }
 
 #[test]
+fn legacy_hybrid_table_without_index_still_rebuilds_and_merges_data() {
+    let dir = std::env::temp_dir().join(format!(
+        "km-legacy-hybrid-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("legacy.sqlite");
+    let a_col = label_to_column("a").unwrap().into_owned();
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TABLE daily_stats (date TEXT PRIMARY KEY, {a_col} INTEGER NOT NULL DEFAULT 0, data TEXT NOT NULL); \
+         INSERT INTO daily_stats VALUES ('2024-01-01', 7, '{{\"a\":10,\"enter\":5}}');"
+    ))
+    .unwrap();
+    drop(conn);
+    let backend = SqliteBackend::new(&test_cfg(path.to_str().unwrap()));
+    let stats = backend.get_stats_for_day("2024-01-01").unwrap();
+    assert_eq!(stats.get("a"), Some(&10), "JSON count must win over stale wide column");
+    assert_eq!(stats.get("enter"), Some(&5));
+    let conn = Connection::open(&path).unwrap();
+    let has_data: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('daily_stats') WHERE name='data'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(has_data, 0);
+    let backup_rows: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM daily_stats_legacy_backup",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(backup_rows, 1);
+    let backup_data: String = conn
+        .query_row(
+            "SELECT data FROM daily_stats_legacy_backup WHERE date='2024-01-01'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(backup_data, "{\"a\":10,\"enter\":5}");
+    drop(conn);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn legacy_flat_v2_table_migrates_and_stays_writable() {
     let dir = std::env::temp_dir().join(format!(
         "km-legacy-flat-{}-{}",
