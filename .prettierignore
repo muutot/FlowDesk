@@ -1,0 +1,3 @@
+# Legacy compact stylesheet: verified by scripts/check-css.mjs and asserted as
+# literal text by style tests, so Prettier must not reflow the whole file.
+frontend/styles.css

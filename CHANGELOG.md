@@ -42,6 +42,7 @@
 - (api/db) 修复导出会话在客户端断连（处理器 future 被丢弃）时永不完成、进度 SSE 永久挂起并泄漏会话，以及导出任务在后台继续占住数据库锁的问题：导出处理器改用 RAII 完成守卫，在成功、失败与 future 丢弃路径统一取消导出并发布终态哨兵；`ExportProgress` 增加可协作取消标记与原子终态写入，SQLite/MongoDB/安全导出循环在行/文档边界检查取消并尽快返回；会话条目增加唯一令牌与创建时间，旧导出完成不会把复用同一 session 的新会话标记为完成，并设置活动会话兜底过期；补充断连取消并释放锁、SSE 正常终止、会话 ID 复用、数据库层取消提前停止等回归测试。
 - (desktop) 修复主窗口在启动早期（数据库/单实例初始化前）就被 Tauri 自动创建、创建失败或 WebView2 不可用时会直接 panic 的问题：`tauri.conf.json` 为主窗口设置 `create: false`，改为启动成功后再按模式手动创建/显示（托盘模式不创建，非交互冒烟创建隐藏窗口）；`--notify-test` 的上下文同时关闭全部窗口自动创建，避免为通知测试额外构建隐藏 WebView2；补充配置与窗口创建辅助函数单测。
 - (ci) 新增 Tauri 前端包与 Rust crate 主次版本一致性校验脚本：`scripts/check-tauri-versions.mjs` 对比 `package-lock.json` 中 `@tauri-apps/api`、CLI、dialog/fs 插件与 `Cargo.lock` 中对应 `tauri*` 的 major.minor，避免 Dependabot 单独升级 npm 侧导致 Tauri 构建报版本不匹配；已接入 `npm run check` 与 CI，并补充当前仓库通过、次版本漂移、缺失包等单测。
+- (frontend) 修复 `frontend/styles.css` 中无效 CSS 值（`.insight-main`/`.connection-icon` 多余的 `)`、浅色 `box-shadow` 尾逗号、多组背景光球缺少 `radial-gradient()` 前缀），清理 17 个已无任何引用的浮动窗口死选择器；新增基于 css-tree 的 `scripts/check-css.mjs` 校验 CSS 语法、括号配平和声明尾逗号并接入 `npm run check`，补充预修复失败/修复后通过、仓库样式通过及 CLI 失败用例。
 
 ## [4.0.2]
 
