@@ -190,7 +190,7 @@ pub(super)     fn import_from_json(
                         }
                         Ok::<(), String>(())
                     })
-                    .map_err(ImportFailure::remote)?;
+                    .map_err(ImportFailure::remote_partial)?;
             }
             ImportMode::Merge => {
                 // Merge into this device's own snapshot: the logical-day
@@ -259,7 +259,7 @@ pub(super)     fn import_from_json(
                         }
                         Ok::<(), String>(())
                     })
-                    .map_err(ImportFailure::remote)?;
+                    .map_err(ImportFailure::remote_partial)?;
             }
         }
         tinfo!(

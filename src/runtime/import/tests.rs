@@ -617,3 +617,159 @@ fn overwrite_import_replaces_activity_for_every_covered_date() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].keys, 5);
 }
+
+#[test]
+fn merge_import_remote_partial_day_stats_failure_keeps_pending_intent() {
+    use crate::database::tests::{database_with_fake_backends, FakeBackend};
+    use crate::database::BackendType;
+
+    let dir = config_test_dir("merge-remote-partial");
+    let primary = FakeBackend::new(BackendType::MongoDb);
+    let fallback = FakeBackend::new(BackendType::Sqlite);
+    let mut rt = runtime_with_db(database_with_fake_backends(primary.clone(), fallback));
+    rt.data_dir = dir.clone();
+    let day1 = "2025-01-01";
+    let day2 = "2025-01-02";
+    primary.seed_day(day1, HashMap::from([("a".into(), 10)]), None, HashMap::new());
+    primary.set_fail_write(day2, true);
+    let backup = json!({
+        "schema": "flowdesk-desktop/v1",
+        "legacy": { "records": { day1: { "a": 5u64 }, day2: { "a": 7u64 } } },
+        "metadata": [],
+        "activity": []
+    })
+    .to_string();
+
+    rt.import(&backup, ImportMode::Merge)
+        .expect_err("second date fails after the first date committed");
+    assert_eq!(
+        primary.day(day1).get("a"),
+        Some(&15),
+        "the first date was already merged on the remote primary"
+    );
+    assert!(!primary.has_day(day2));
+    let journal_path = dir.join("import_journal.json");
+    let on_disk: ImportJournal =
+        serde_json::from_str(&std::fs::read_to_string(&journal_path).unwrap()).unwrap();
+    assert_eq!(on_disk.pending_stage.as_deref(), Some("day_stats"));
+    assert!(!on_disk.import_id.is_empty());
+
+    // Retrying the same Merge must be refused before touching the remote
+    // primary, because its first date has already been merged once.
+    primary.set_fail_write(day2, false);
+    let err = rt
+        .import(&backup, ImportMode::Merge)
+        .expect_err("a partially committed Merge requires Overwrite");
+    assert!(err.contains("Overwrite") || err.contains("覆盖"), "{err}");
+    assert_eq!(primary.day(day1).get("a"), Some(&15));
+    assert!(!primary.has_day(day2));
+
+    rt.db.lock().clear_remote_backoff_for_test();
+    rt.import(&backup, ImportMode::Overwrite).unwrap();
+    assert_eq!(primary.day(day1).get("a"), Some(&5));
+    assert_eq!(primary.day(day2).get("a"), Some(&7));
+    assert!(!journal_path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn merge_import_metadata_retry_reuses_app_stats_op_id() {
+    use crate::database::tests::{database_with_fake_backends, FakeBackend};
+    use crate::database::{BackendType, DatabaseBackend};
+
+    let dir = config_test_dir("merge-metadata-op-id");
+    let primary = FakeBackend::new(BackendType::MongoDb);
+    let fallback = FakeBackend::new(BackendType::Sqlite);
+    let mut rt = runtime_with_db(database_with_fake_backends(
+        primary.clone(),
+        fallback.clone(),
+    ));
+    rt.data_dir = dir.clone();
+    let day = "2025-01-03";
+    let backup = json!({
+        "schema": "flowdesk-desktop/v1",
+        "legacy": { "records": {} },
+        "metadata": [{
+            "date": day,
+            "peak_kps": 50u64,
+            "peak_cps": 40u64,
+            "apps": { "test.exe": [3u64, 2u64] }
+        }],
+        "activity": []
+    })
+    .to_string();
+
+    // The remote applies the app-stats Merge but reports an error; the
+    // fallback is also unavailable, so the stage fails after committing.
+    fallback.set_fail_all_writes(true);
+    primary.set_fail_import_app_after_apply(true);
+    rt.import(&backup, ImportMode::Merge)
+        .expect_err("ambiguous app-stats failure");
+    assert_eq!(
+        primary
+            .get_daily_app_stats_range(day, day)
+            .unwrap()
+            .get("test.exe"),
+        Some(&(3, 2))
+    );
+    let journal_path = dir.join("import_journal.json");
+    let on_disk: ImportJournal =
+        serde_json::from_str(&std::fs::read_to_string(&journal_path).unwrap()).unwrap();
+    assert!(
+        on_disk.pending_stage.is_none(),
+        "idempotent metadata stage can retry from the journal"
+    );
+    assert!(on_disk.completed.iter().any(|stage| stage == "day_stats"));
+
+    primary.set_fail_import_app_after_apply(false);
+    fallback.set_fail_all_writes(false);
+    rt.db.lock().clear_remote_backoff_for_test();
+    rt.import(&backup, ImportMode::Merge).unwrap();
+    assert_eq!(
+        primary
+            .get_daily_app_stats_range(day, day)
+            .unwrap()
+            .get("test.exe"),
+        Some(&(3, 2)),
+        "retry must reuse the journal import id and not merge app stats twice"
+    );
+    assert_eq!(primary.get_daily_summary(day).unwrap(), Some((50, 40)));
+    assert!(!journal_path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn local_import_failure_does_not_leave_pending_intent() {
+    use crate::database::tests::{database_with_fake_backends, FakeBackend};
+    use crate::database::BackendType;
+
+    let dir = config_test_dir("merge-local-failure");
+    let primary = FakeBackend::new(BackendType::MongoDb);
+    let fallback = FakeBackend::new(BackendType::Sqlite);
+    let mut rt = runtime_with_db(database_with_fake_backends(primary.clone(), fallback));
+    rt.data_dir = dir.clone();
+    let day = "2025-01-04";
+    let backup = json!({
+        "schema": "flowdesk-desktop/v1",
+        "legacy": { "records": { day: { "a": 4u64 } } },
+        "metadata": [],
+        "activity": []
+    })
+    .to_string();
+    primary.set_fail_import(true);
+    rt.import(&backup, ImportMode::Merge)
+        .expect_err("local validation failure");
+    let journal_path = dir.join("import_journal.json");
+    let on_disk: ImportJournal =
+        serde_json::from_str(&std::fs::read_to_string(&journal_path).unwrap()).unwrap();
+    assert!(
+        on_disk.pending_stage.is_none(),
+        "a locally rejected import never wrote any date"
+    );
+
+    primary.set_fail_import(false);
+    rt.import(&backup, ImportMode::Merge).unwrap();
+    assert_eq!(primary.day(day).get("a"), Some(&4));
+    assert!(!journal_path.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

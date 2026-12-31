@@ -912,7 +912,7 @@ impl DatabaseBackend for MongoBackend {
                 }
                 Ok::<(), String>(())
             })
-            .map_err(ImportFailure::remote)?;
+            .map_err(ImportFailure::remote_partial)?;
 
         tinfo!(
             "mongodb",

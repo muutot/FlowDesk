@@ -215,6 +215,7 @@ fn import_journal_write_failure_preserves_previous_checkpoint() {
         mode: "merge".into(),
         completed: vec!["day_stats".into()],
         pending_stage: None,
+        import_id: "old-import".into(),
     };
     Runtime::persist_import_journal_at(Some(&path), Some(&old)).unwrap();
     let old_text = std::fs::read_to_string(&path).unwrap();
@@ -225,6 +226,7 @@ fn import_journal_write_failure_preserves_previous_checkpoint() {
         mode: "merge".into(),
         completed: Vec::new(),
         pending_stage: Some("day_stats".into()),
+        import_id: "new-import".into(),
     };
     let err = Runtime::persist_import_journal_at(Some(&path), Some(&next)).unwrap_err();
     assert!(err.contains("写入导入日志失败"), "{err}");

@@ -16,23 +16,55 @@ pub(super) struct ImportJournal {
     /// journal. Legacy journals omit this field and load as `None`.
     #[serde(default)]
     pub(super) pending_stage: Option<String>,
+    /// Identity of this import attempt, stable across retries of the same
+    /// journal. Used to derive idempotency keys for database operations that
+    /// can be retried after an ambiguous failure. Legacy journals omit it.
+    #[serde(default)]
+    pub(super) import_id: String,
+}
+
+/// Error returned by one import stage. `may_have_committed` distinguishes an
+/// atomic local store rollback from a partially committed remote Merge.
+pub(super) struct ImportStageError {
+    pub(super) message: String,
+    pub(super) may_have_committed: bool,
+}
+
+impl From<String> for ImportStageError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            may_have_committed: false,
+        }
+    }
 }
 
 impl ImportJournal {
-pub(super)     fn is_done(&self, stage: &str) -> bool {
+    fn is_done(&self, stage: &str) -> bool {
         self.completed.iter().any(|done| done == stage)
     }
 }
 
 impl Runtime {
-pub(super)     fn import_mode_name(mode: ImportMode) -> &'static str {
+    fn next_import_id() -> String {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_IMPORT_ID: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = NEXT_IMPORT_ID.fetch_add(1, Ordering::Relaxed);
+        format!("{:x}-{:x}-{:x}", std::process::id(), nanos, seq)
+    }
+
+    fn import_mode_name(mode: ImportMode) -> &'static str {
         match mode {
             ImportMode::Overwrite => "overwrite",
             ImportMode::Merge => "merge",
         }
     }
 
-pub(super)     fn import_signature(text: &str, mode: ImportMode) -> String {
+    pub(super) fn import_signature(text: &str, mode: ImportMode) -> String {
         let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
         let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
         for &byte in text.as_bytes() {
@@ -50,7 +82,7 @@ pub(super)     fn import_signature(text: &str, mode: ImportMode) -> String {
         )
     }
 
-pub(super)     fn import_journal_path(&self) -> Option<PathBuf> {
+    fn import_journal_path(&self) -> Option<PathBuf> {
         if self.data_dir.as_os_str().is_empty() {
             None
         } else {
@@ -58,7 +90,7 @@ pub(super)     fn import_journal_path(&self) -> Option<PathBuf> {
         }
     }
 
-pub(super)     fn persist_import_journal_at(
+    fn persist_import_journal_at(
         path: Option<&Path>,
         journal: Option<&ImportJournal>,
     ) -> Result<(), String> {
@@ -96,7 +128,7 @@ pub(super)     fn persist_import_journal_at(
     }
 
     /// Resume the checkpoint for the same backup/mode, or start a new one.
-pub(super)     fn prepare_import_journal(
+    pub(super) fn prepare_import_journal(
         &self,
         signature: &str,
         mode: ImportMode,
@@ -124,19 +156,26 @@ pub(super)     fn prepare_import_journal(
         }
         if let Some(existing) = (*guard).clone() {
             if existing.signature == signature && existing.mode == mode_name {
-                if let Some(stage) = &existing.pending_stage {
+                let mut resumed = existing;
+                let mut changed = false;
+                if resumed.import_id.is_empty() {
+                    resumed.import_id = Self::next_import_id();
+                    changed = true;
+                }
+                if let Some(stage) = resumed.pending_stage.clone() {
                     if mode == ImportMode::Merge {
                         return Err(format!(
                             "上次合并导入在阶段 {stage} 完成前中断，无法确认该阶段是否已写入；请确认数据后改用覆盖导入（Overwrite）重试"
                         ));
                     }
-                    let mut cleared = existing.clone();
-                    cleared.pending_stage = None;
-                    Self::persist_import_journal_at(path.as_deref(), Some(&cleared))?;
-                    *guard = Some(cleared.clone());
-                    return Ok(cleared);
+                    resumed.pending_stage = None;
+                    changed = true;
                 }
-                return Ok(existing);
+                if changed {
+                    Self::persist_import_journal_at(path.as_deref(), Some(&resumed))?;
+                    *guard = Some(resumed.clone());
+                }
+                return Ok(resumed);
             }
         }
         let fresh = ImportJournal {
@@ -144,13 +183,14 @@ pub(super)     fn prepare_import_journal(
             mode: mode_name.to_string(),
             completed: Vec::new(),
             pending_stage: None,
+            import_id: Self::next_import_id(),
         };
         Self::persist_import_journal_at(path.as_deref(), Some(&fresh))?;
         *guard = Some(fresh.clone());
         Ok(fresh)
     }
 
-pub(super)     fn run_import_stage<F>(
+    pub(super) fn run_import_stage<F>(
         &self,
         journal: &mut ImportJournal,
         stage: &str,
@@ -158,7 +198,7 @@ pub(super)     fn run_import_stage<F>(
         commit: F,
     ) -> Result<(), String>
     where
-        F: FnOnce() -> Result<(), String>,
+        F: FnOnce() -> Result<(), ImportStageError>,
     {
         if journal.is_done(stage) {
             return Ok(());
@@ -194,10 +234,11 @@ pub(super)     fn run_import_stage<F>(
                 )
             }
             Err(error) => {
-                // The stage transaction failed before committing; clear the
-                // unconfirmed intent so an explicit retry can resume from the
-                // previously completed stages.
-                if journal.pending_stage.is_some() {
+                // A confirmed rollback can clear the pending intent so an
+                // explicit retry resumes from completed stages. A remote
+                // failure that may have committed some dates must keep the
+                // intent: repeating the same Merge would double-apply them.
+                if journal.pending_stage.is_some() && !error.may_have_committed {
                     journal.pending_stage = None;
                     *self.import_journal.lock() = Some(journal.clone());
                     if let Err(clear_error) = Self::persist_import_journal_at(
@@ -212,13 +253,13 @@ pub(super)     fn run_import_stage<F>(
                         );
                     }
                 }
-                Err(error)
+                Err(error.message)
             }
         }
     }
 
     #[cfg(test)]
-pub(super)     fn take_journal_completion_failure(&self, stage: &str) -> bool {
+    fn take_journal_completion_failure(&self, stage: &str) -> bool {
         let mut hook = self.journal_completion_failure.lock();
         if hook.as_deref() == Some(stage) {
             *hook = None;
@@ -229,11 +270,11 @@ pub(super)     fn take_journal_completion_failure(&self, stage: &str) -> bool {
     }
 
     #[cfg(not(test))]
-pub(super)     fn take_journal_completion_failure(&self, _stage: &str) -> bool {
+    fn take_journal_completion_failure(&self, _stage: &str) -> bool {
         false
     }
 
-pub(super)     fn clear_import_journal(&self) {
+    pub(super) fn clear_import_journal(&self) {
         *self.import_journal.lock() = None;
         if let Err(err) =
             Self::persist_import_journal_at(self.import_journal_path().as_deref(), None)

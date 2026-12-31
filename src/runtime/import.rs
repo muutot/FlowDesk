@@ -134,12 +134,21 @@ impl Runtime {
         let result = (|| {
             self.run_import_stage(&mut journal, "day_stats", mode, || {
                 db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates)
+                    .map_err(|failure| ImportStageError {
+                        message: failure.message,
+                        may_have_committed: failure.possibly_partial,
+                    })
             })?;
             for (index, meta) in metadata.into_iter().enumerate() {
                 let stage = format!("metadata:{index}:{}", meta.date);
+                // A retry of this journal reuses the same import id, so a
+                // Merge app-stats write that committed before an ambiguous
+                // remote failure is recognized instead of added twice.
+                let op_id = format!("{}:{}", journal.import_id, stage);
                 self.run_import_stage(&mut journal, &stage, mode, || {
                     db.import_daily_summary(&meta.date, meta.peak_kps, meta.peak_cps, mode)?;
-                    db.import_daily_app_stats(&meta.date, &meta.apps, mode)
+                    db.import_daily_app_stats_with_op_id(&meta.date, &meta.apps, mode, &op_id)?;
+                    Ok(())
                 })?;
             }
             self.run_import_stage(&mut journal, "activity", mode, || {
@@ -150,15 +159,20 @@ impl Runtime {
                         activity.replace_import_dates(&rows, &affected_dates)
                     }
                 }
+                .map_err(ImportStageError::from)
             })?;
             if let Some(fg) = &foreground_rows {
                 self.run_import_stage(&mut journal, "foreground", mode, || {
-                    self.foreground.import_backup(fg, mode)
+                    self.foreground
+                        .import_backup(fg, mode)
+                        .map_err(ImportStageError::from)
                 })?;
             }
             if let Some(net) = &network_rows {
                 self.run_import_stage(&mut journal, "network", mode, || {
-                    self.network.import_backup(net, mode)
+                    self.network
+                        .import_backup(net, mode)
+                        .map_err(ImportStageError::from)
                 })?;
             }
             Ok::<_, String>(())

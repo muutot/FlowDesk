@@ -13,11 +13,14 @@ pub struct DayRow {
 
 /// Failure returned by a backend JSON import. `remote` is true only when the
 /// remote (MongoDB) side actually failed, so a local validation error never
-/// extends the remote circuit breaker's backoff.
+/// extends the remote circuit breaker's backoff. `possibly_partial` is true
+/// when the failure happened after some dates may already have been written,
+/// so a Merge retry cannot safely re-run the whole stage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportFailure {
     pub message: String,
     pub remote: bool,
+    pub possibly_partial: bool,
 }
 
 impl ImportFailure {
@@ -25,6 +28,7 @@ impl ImportFailure {
         Self {
             message: message.into(),
             remote: false,
+            possibly_partial: false,
         }
     }
 
@@ -32,6 +36,15 @@ impl ImportFailure {
         Self {
             message: message.into(),
             remote: true,
+            possibly_partial: false,
+        }
+    }
+
+    pub fn remote_partial(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            remote: true,
+            possibly_partial: true,
         }
     }
 }

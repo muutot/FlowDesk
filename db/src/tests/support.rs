@@ -500,10 +500,14 @@ impl DatabaseBackend for FakeBackend {
             .get("records")
             .and_then(|r| r.as_object())
             .ok_or_else(|| ImportFailure::local("missing records".to_string()))?;
-        for (date, cols) in records {
+        let mut entries: Vec<_> = records.iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (date, cols) in entries {
             self.write_allowed(date).map_err(|e| {
                 if self.kind == BackendType::MongoDb {
-                    ImportFailure::remote(e)
+                    // A remote write failure can happen after earlier dates
+                    // were already replaced/merged.
+                    ImportFailure::remote_partial(e)
                 } else {
                     ImportFailure::local(e)
                 }
