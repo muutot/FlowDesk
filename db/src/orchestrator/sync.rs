@@ -452,15 +452,35 @@ impl Database {
                     // Read the full-day rows from the local primary, then
                     // hand the whole set to the remote backend as one batch so
                     // reconnect cost does not scale as 6 remote round trips
-                    // per dirty date.
-                    let batch_result: Result<(usize, usize), String> =
-                        self.inner.read_day_rows(&dirty).and_then(|rows| {
-                            let fb = self
-                                .fallback
-                                .as_ref()
-                                .expect("checked fallback is_some");
-                            Self::write_remote_backup_rows(fb.as_ref(), &rows)
-                        });
+                    // per dirty date. A local primary read failure is not a
+                    // remote outage: queue the dates again without tripping
+                    // the remote circuit breaker.
+                    let rows = match self.inner.read_day_rows(&dirty) {
+                        Ok(rows) => rows,
+                        Err(e) => {
+                            twarn!(
+                                "database",
+                                "Local read for backup batch sync failed: {}",
+                                e
+                            );
+                            self.dirty_dates.extend(dirty);
+                            self.disconnected = true;
+                            let _ = self.persist_sync_state_or_degrade(false);
+                            twarn!(
+                                "database",
+                                "Backup sync incomplete: {} dates still pending",
+                                self.dirty_dates.len()
+                            );
+                            return;
+                        }
+                    };
+                    let batch_result = {
+                        let fb = self
+                            .fallback
+                            .as_ref()
+                            .expect("checked fallback is_some");
+                        Self::write_remote_backup_rows(fb.as_ref(), &rows)
+                    };
                     match batch_result {
                         Ok((total, count)) => {
                             self.disconnected = false;

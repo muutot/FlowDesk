@@ -555,6 +555,41 @@ pub(super) fn initial_sync_batches_remote_rows_and_uses_watermark() {
 }
 
 #[test]
+pub(super) fn reconnect_local_read_failure_does_not_trip_remote_breaker() {
+    let primary = FakeBackend::new(BackendType::Sqlite);
+    primary.seed_day(
+        "2024-01-01",
+        HashMap::from([("a".into(), 1)]),
+        None,
+        HashMap::new(),
+    );
+    let backup = FakeBackend::new(BackendType::MongoDb);
+    let mut db = Database::with_backends(
+        Box::new(primary.clone()),
+        Some(Box::new(backup.clone())),
+        None,
+    );
+    db.dirty_dates.insert("2024-01-01".into());
+    db.disconnected = true;
+    primary.set_fail_reads(true);
+    assert!(!db.try_reconnect());
+    assert_eq!(db.dirty_dates, HashSet::from(["2024-01-01".into()]));
+    assert!(db.disconnected);
+    assert_eq!(
+        db.health_guard().failures,
+        0,
+        "local SQLite read failure must not mark the remote backup unhealthy"
+    );
+    assert!(db.remote_can_attempt());
+    assert!(!backup.has_day("2024-01-01"));
+    primary.set_fail_reads(false);
+    assert!(db.try_reconnect());
+    assert!(db.dirty_dates.is_empty());
+    assert!(!db.disconnected);
+    assert_eq!(backup.day("2024-01-01").get("a"), Some(&1));
+}
+
+#[test]
 pub(super) fn sync_date_to_replaces_lowered_peak() {
     let src = FakeBackend::new(BackendType::Sqlite);
     src.seed_day(
