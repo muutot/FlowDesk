@@ -6,10 +6,26 @@ mod tests;
 /// Maximum accepted backup JSON size for desktop and HTTP imports.
 pub const MAX_IMPORT_BYTES: usize = 100 * 1024 * 1024;
 
+fn ensure_import_size(text: &str) -> Result<(), String> {
+    if text.len() > MAX_IMPORT_BYTES {
+        return Err("导入文件超过 100MB 限制".into());
+    }
+    Ok(())
+}
+
 impl Runtime {
-    /// Single import entry point shared by the desktop command and the HTTP
-    /// compat API. The desktop passes `Overwrite` (restore backup); the HTTP
-    /// layer forwards the caller's mode (overwrite / merge).
+    /// Parse a backup JSON text and import it. The desktop command uses this
+    /// entry point; the HTTP compat API parses once and calls `import_value`
+    /// so a large body is not scanned and parsed twice.
+    pub fn import(&self, text: &str, mode: ImportMode) -> Result<(), String> {
+        ensure_import_size(text)?;
+        let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        self.import_value(text, value, mode)
+    }
+
+    /// Import an already-parsed backup `value` while keeping `text` for the
+    /// journal signature. The desktop passes `Overwrite` (restore backup); the
+    /// HTTP layer forwards the caller's mode (overwrite / merge).
     ///
     /// Guard discipline: pause capture, flush the pending snapshot so it
     /// cannot later overwrite imported rows, hold `operation` for the whole
@@ -17,11 +33,13 @@ impl Runtime {
     /// the database. The previous HTTP path skipped all of this and raced the
     /// save loop: a flush batch captured before the import replayed a stale
     /// full-day replace over the imported day and silently dropped it.
-    pub fn import(&self, text: &str, mode: ImportMode) -> Result<(), String> {
-        if text.len() > MAX_IMPORT_BYTES {
-            return Err("导入文件超过 100MB 限制".into());
-        }
-        let value: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    pub(crate) fn import_value(
+        &self,
+        text: &str,
+        value: Value,
+        mode: ImportMode,
+    ) -> Result<(), String> {
+        ensure_import_size(text)?;
         let metadata: Vec<DayMetadata> = if value["schema"] == "flowdesk-desktop/v1"
             || value["schema"] == "keymouse-desktop/v1"
         {
