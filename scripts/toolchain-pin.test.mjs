@@ -1,7 +1,7 @@
 // Keep every workflow's Rust and Node toolchain pin aligned with the single
 // repository source of truth: rust-toolchain.toml and .nvmrc.
 import { describe, expect, it } from "vitest";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -44,12 +44,20 @@ function workflowTexts() {
 }
 
 describe("toolchain pins", () => {
+  it("uses npm as the single frontend package manager", () => {
+    expect(existsSync(path.join(repoRoot, "package-lock.json"))).toBe(true);
+    expect(existsSync(path.join(repoRoot, "pnpm-lock.yaml"))).toBe(false);
+  });
+
   it("keeps rust-toolchain.toml and .nvmrc on concrete versions", () => {
     const rustChannel = readFileSync(
       path.join(repoRoot, "rust-toolchain.toml"),
       "utf8",
     ).match(/^channel\s*=\s*"([^"]+)"/m)?.[1];
-    const nodeVersion = readFileSync(path.join(repoRoot, ".nvmrc"), "utf8").trim();
+    const nodeVersion = readFileSync(
+      path.join(repoRoot, ".nvmrc"),
+      "utf8",
+    ).trim();
     expect(rustChannel).toMatch(/^\d+\.\d+\.\d+$/);
     expect(nodeVersion).toMatch(/^\d+\.\d+\.\d+$/);
   });
@@ -64,7 +72,10 @@ describe("toolchain pins", () => {
     for (const { name, text } of workflowTexts()) {
       for (const block of actionStepBlocks(text, "dtolnay/rust-toolchain")) {
         steps++;
-        expect(block, `${name}: toolchain must match rust-toolchain.toml`).toMatch(
+        expect(
+          block,
+          `${name}: toolchain must match rust-toolchain.toml`,
+        ).toMatch(
           new RegExp(
             `^\\s+toolchain:\\s*["']?${channel.replaceAll(".", "\\.")}["']?\\s*$`,
             "m",
@@ -76,7 +87,10 @@ describe("toolchain pins", () => {
   });
 
   it("runs every actions/setup-node step with the .nvmrc version", () => {
-    const nodeVersion = readFileSync(path.join(repoRoot, ".nvmrc"), "utf8").trim();
+    const nodeVersion = readFileSync(
+      path.join(repoRoot, ".nvmrc"),
+      "utf8",
+    ).trim();
     expect(nodeVersion).toBeTruthy();
     let steps = 0;
     for (const { name, text } of workflowTexts()) {
