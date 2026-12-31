@@ -72,72 +72,107 @@ function regKeyPath(appId) {
   return `HKCU\\Software\\Classes\\AppUserModelId\\${appId}`;
 }
 
-function regQueryValue(appId, name) {
-  const run = spawnSync("reg", ["query", regKeyPath(appId), "/v", name], {
+/** Default `reg` runner; injectable for tests without touching the registry. */
+const defaultRunReg = (args) =>
+  spawnSync("reg", args, {
     encoding: "utf8",
     windowsHide: true,
   });
-  if (run.status !== 0) return undefined;
+
+function describeRegFailure(run) {
+  const status = run?.error ? run.error.message : `exit ${run?.status}`;
+  const detail = [run?.stderr, run?.stdout].filter(Boolean).join(" ").trim();
+  return detail ? `${status}: ${detail}` : status;
+}
+
+function regQueryValue(appId, name, runReg = defaultRunReg) {
+  const run = runReg(["query", regKeyPath(appId), "/v", name]);
+  if (run.error || run.status !== 0) return undefined;
   return parseRegQueryValue(run.stdout, name);
 }
 
-function snapshotToastRegistration(appId, backupPath) {
-  if (process.platform !== "win32") return { supported: false };
+/**
+ * Snapshot the existing toast AppUserModelId key before the smoke child runs.
+ * An existing key that cannot be exported is fatal: launching anyway would let
+ * the child overwrite it with the debug exe path and leave no way to restore.
+ */
+export function snapshotToastRegistration(
+  appId,
+  backupPath,
+  { platform = process.platform, runReg = defaultRunReg } = {},
+) {
+  if (platform !== "win32") return { supported: false };
   const key = regKeyPath(appId);
-  const query = spawnSync("reg", ["query", key], {
-    encoding: "utf8",
-    windowsHide: true,
-  });
+  const query = runReg(["query", key]);
   if (query.error) return { supported: false };
   if (query.status !== 0) {
     return { supported: true, keyExisted: false, backupPath: undefined };
   }
-  const exported = spawnSync("reg", ["export", key, backupPath, "/y"], {
-    encoding: "utf8",
-    windowsHide: true,
-  });
-  if (exported.status !== 0) {
-    // An existing key we could not snapshot is left untouched after the run.
-    return { supported: false };
+  const exported = runReg(["export", key, backupPath, "/y"]);
+  if (exported.error || exported.status !== 0) {
+    throw new Error(
+      `cannot export existing toast registry key ${key} to ${backupPath} ` +
+        `(${describeRegFailure(exported)}); aborting smoke test before launch`,
+    );
   }
   return { supported: true, keyExisted: true, backupPath };
 }
 
-function restoreToastRegistration(appId, snapshot) {
-  if (!snapshot?.supported) return;
+/**
+ * Undo the smoke child's toast registration changes. A failed restore keeps
+ * the exported backup and reports its path instead of deleting the only copy.
+ */
+export function restoreToastRegistration(
+  appId,
+  snapshot,
+  { runReg = defaultRunReg } = {},
+) {
+  if (!snapshot?.supported) return { ok: true, failures: [] };
   const key = regKeyPath(appId);
+  const failures = [];
   if (snapshot.keyExisted) {
     // Deleting first makes the imported backup an exact restore rather than a
     // merge that would keep a value the smoke run added.
-    spawnSync("reg", ["delete", key, "/f"], {
-      encoding: "utf8",
-      windowsHide: true,
-    });
-    spawnSync("reg", ["import", snapshot.backupPath], {
-      encoding: "utf8",
-      windowsHide: true,
-    });
-    rmSync(snapshot.backupPath, { force: true });
+    const deleted = runReg(["delete", key, "/f"]);
+    if (deleted.error || deleted.status !== 0) {
+      failures.push(
+        `could not delete ${key} before restoring the toast registration: ` +
+          describeRegFailure(deleted),
+      );
+    }
+    const imported = runReg(["import", snapshot.backupPath]);
+    if (imported.error || imported.status !== 0) {
+      failures.push(
+        `could not import toast registry backup ${snapshot.backupPath}: ` +
+          `${describeRegFailure(imported)}; backup preserved at ${snapshot.backupPath}`,
+      );
+    } else if (failures.length === 0) {
+      rmSync(snapshot.backupPath, { force: true });
+    }
   } else {
-    spawnSync("reg", ["delete", key, "/f"], {
-      encoding: "utf8",
-      windowsHide: true,
-    });
+    const deleted = runReg(["delete", key, "/f"]);
+    if (deleted.error || deleted.status !== 0) {
+      failures.push(
+        `could not remove ${key} created by the smoke run: ` +
+          describeRegFailure(deleted),
+      );
+    }
   }
+  return { ok: failures.length === 0, failures };
 }
 
-function verifyToastRegistration(appId) {
-  if (process.platform !== "win32") return { ok: true, failures: [] };
+function verifyToastRegistration(
+  appId,
+  { platform = process.platform, runReg = defaultRunReg } = {},
+) {
+  if (platform !== "win32") return { ok: true, failures: [] };
   const failures = [];
-  const key = spawnSync("reg", ["query", regKeyPath(appId)], {
-    encoding: "utf8",
-    windowsHide: true,
-  });
-  if (key.status !== 0) {
+  const key = runReg(["query", regKeyPath(appId)]);
+  if (key.error || key.status !== 0) {
     failures.push(`HKCU AppUserModelId key is missing: ${regKeyPath(appId)}`);
   }
-  const displayName = regQueryValue(appId, "DisplayName");
-  const iconUri = regQueryValue(appId, "IconUri");
+  const displayName = regQueryValue(appId, "DisplayName", runReg);
+  const iconUri = regQueryValue(appId, "IconUri", runReg);
   if (displayName !== TOAST_DISPLAY_NAME) {
     failures.push(
       `DisplayName is ${JSON.stringify(displayName)}, expected ${JSON.stringify(TOAST_DISPLAY_NAME)}`,
@@ -154,11 +189,18 @@ function toastAppId() {
   return config.identifier;
 }
 
-async function runSmoke() {
-  const exe = path.resolve(
-    process.argv[2] ?? "target/debug/flowdesk-desktop.exe",
-  );
-  const tempDir = path.resolve("build/smoke-tmp");
+export async function runSmoke({
+  argv = process.argv,
+  platform = process.platform,
+  runReg = defaultRunReg,
+  spawnChild = spawn,
+  tempDir: tempDirOption = "build/smoke-tmp",
+  setExitCode = (code) => {
+    process.exitCode = code;
+  },
+} = {}) {
+  const exe = path.resolve(argv[2] ?? "target/debug/flowdesk-desktop.exe");
+  const tempDir = path.resolve(tempDirOption);
   await mkdir(tempDir, { recursive: true });
   // Verification must never inherit real config/data/profile overrides.
   const isolatedEnv = Object.fromEntries(
@@ -167,11 +209,19 @@ async function runSmoke() {
     ),
   );
   const appId = toastAppId();
-  const registrySnapshot = snapshotToastRegistration(
-    appId,
-    path.join(tempDir, "aumid-backup.reg"),
-  );
-  const child = spawn(exe, ["--smoke-test"], {
+  let registrySnapshot;
+  try {
+    registrySnapshot = snapshotToastRegistration(
+      appId,
+      path.join(tempDir, "aumid-backup.reg"),
+      { platform, runReg },
+    );
+  } catch (error) {
+    console.error(String(error));
+    setExitCode(1);
+    return;
+  }
+  const child = spawnChild(exe, ["--smoke-test"], {
     windowsHide: true,
     env: { ...isolatedEnv, TEMP: tempDir, TMP: tempDir },
     stdio: ["ignore", "pipe", "pipe"],
@@ -198,8 +248,13 @@ async function runSmoke() {
       requireTrayVisible: process.env.FLOWDESK_REQUIRE_TRAY_VISIBLE === "1",
       exitCode: code,
     });
-    const toast = verifyToastRegistration(appId);
+    const toast = verifyToastRegistration(appId, { platform, runReg });
     evaluation.failures.push(...toast.failures);
+    const restored = restoreToastRegistration(appId, registrySnapshot, {
+      runReg,
+    });
+    registrySnapshot = null;
+    evaluation.failures.push(...restored.failures);
     evaluation.ok = evaluation.failures.length === 0;
     for (const warning of evaluation.warnings) {
       console.warn("WARN: " + warning);
@@ -225,9 +280,20 @@ async function runSmoke() {
     clearTimeout(timer);
     console.error(String(error));
     console.error(output);
-    process.exitCode = 1;
+    setExitCode(1);
   } finally {
-    restoreToastRegistration(appId, registrySnapshot);
+    if (registrySnapshot) {
+      const restored = restoreToastRegistration(appId, registrySnapshot, {
+        runReg,
+      });
+      if (!restored.ok) {
+        console.error(
+          "Failed to restore toast registration: " +
+            restored.failures.join("; "),
+        );
+        setExitCode(1);
+      }
+    }
   }
 }
 
