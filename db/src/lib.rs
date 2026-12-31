@@ -55,6 +55,7 @@ pub(crate) use orchestrator::health::RemoteHealth;
 pub(crate) use orchestrator::journal::{PendingPrimaryWrite, SyncJournal};
 #[allow(unused_imports)]
 pub(crate) use orchestrator::read::ReadEmpty;
+pub use orchestrator::read::CheckedRead;
 
 pub struct Database {
     inner: Box<dyn DatabaseBackend>,

@@ -1,5 +1,12 @@
 use super::*;
 
+/// Result of a checked read plus whether it had to come from the local
+/// fallback because the remote primary was unavailable.
+pub struct CheckedRead<T> {
+    pub value: T,
+    pub degraded: bool,
+}
+
 /// A checked read falling back to an empty result must not masquerade as a
 /// valid zero/empty dataset while the primary is unavailable.
 pub(crate) trait ReadEmpty {
@@ -60,8 +67,19 @@ impl Database {
         &self,
         query: impl Fn(&dyn DatabaseBackend) -> Result<T, String>,
     ) -> Result<T, String> {
+        self.read_checked_status(query).map(|read| read.value)
+    }
+
+    /// Checked read that also reports whether fallback data was served.
+    pub(super) fn read_checked_status<T: ReadEmpty>(
+        &self,
+        query: impl Fn(&dyn DatabaseBackend) -> Result<T, String>,
+    ) -> Result<CheckedRead<T>, String> {
         if self.inner.backend_type() == BackendType::Sqlite {
-            return query(self.inner.as_ref());
+            return query(self.inner.as_ref()).map(|value| CheckedRead {
+                value,
+                degraded: false,
+            });
         }
         let primary_error = if !self.primary_offline && self.remote_can_attempt() {
             let result = self
@@ -71,7 +89,10 @@ impl Database {
             match result {
                 Ok(value) => {
                     self.mark_remote_success();
-                    return Ok(value);
+                    return Ok(CheckedRead {
+                        value,
+                        degraded: false,
+                    });
                 }
                 Err(error) => {
                     self.mark_remote_failure();
@@ -92,7 +113,10 @@ impl Database {
         match query(fallback.as_ref()) {
             Ok(value) if !value.read_is_empty() => {
                 self.read_degraded.store(true, Ordering::Relaxed);
-                Ok(value)
+                Ok(CheckedRead {
+                    value,
+                    degraded: true,
+                })
             }
             Ok(_) => Err(format!(
                 "Primary: {}; fallback returned no data for this query",
@@ -141,6 +165,12 @@ impl Database {
     /// the primary read fails must abort startup instead of seeding an empty
     /// base whose next flush would overwrite stored counts.
     pub fn load_day_base_checked(&self, date: &str) -> Result<DayBase, String> {
+        self.load_day_base_checked_status(date)
+            .map(|read| read.value)
+    }
+
+    /// Load a day base together with whether it came from the local fallback.
+    pub fn load_day_base_checked_status(&self, date: &str) -> Result<CheckedRead<DayBase>, String> {
         let query = |backend: &dyn DatabaseBackend| -> Result<DayBase, String> {
             Ok(DayBase {
                 counts: backend.get_local_stats_for_day(date)?,
@@ -149,7 +179,10 @@ impl Database {
             })
         };
         match self.inner.backend_type() {
-            BackendType::Sqlite => query(self.inner.as_ref()),
+            BackendType::Sqlite => query(self.inner.as_ref()).map(|value| CheckedRead {
+                value,
+                degraded: false,
+            }),
             BackendType::MongoDb => {
                 // Only a real remote call may feed the circuit breaker; the
                 // synthetic "circuit open" error must not extend the backoff.
@@ -164,7 +197,10 @@ impl Database {
                 match primary_result {
                     Ok(base) => {
                         self.mark_remote_success();
-                        Ok(base)
+                        Ok(CheckedRead {
+                            value: base,
+                            degraded: false,
+                        })
                     }
                     Err(primary_err) => {
                         if remote_attempted {
@@ -213,7 +249,10 @@ impl Database {
                             base.peaks = None;
                         }
                         self.read_degraded.store(true, Ordering::Relaxed);
-                        Ok(base)
+                        Ok(CheckedRead {
+                            value: base,
+                            degraded: true,
+                        })
                     }
                 }
             }
@@ -240,14 +279,28 @@ impl Database {
         start: &str,
         end: &str,
     ) -> Result<HashMap<String, u64>, String> {
-        self.read_checked(|b| b.get_stats_for_range(start, end))
+        self.stats_range_checked_status(start, end).map(|r| r.value)
+    }
+    pub fn stats_range_checked_status(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<CheckedRead<HashMap<String, u64>>, String> {
+        self.read_checked_status(|b| b.get_stats_for_range(start, end))
     }
     pub fn daily_totals_checked(
         &self,
         start: &str,
         end: &str,
     ) -> Result<Vec<(String, u64)>, String> {
-        self.read_checked(|b| b.get_daily_totals(start, end))
+        self.daily_totals_checked_status(start, end).map(|r| r.value)
+    }
+    pub fn daily_totals_checked_status(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<CheckedRead<Vec<(String, u64)>>, String> {
+        self.read_checked_status(|b| b.get_daily_totals(start, end))
     }
     pub fn stats_day_checked(&self, date: &str) -> Result<HashMap<String, u64>, String> {
         self.read_checked(|b| b.get_stats_for_day(date))
@@ -274,10 +327,24 @@ impl Database {
         start: &str,
         end: &str,
     ) -> Result<HashMap<String, (u64, u64)>, String> {
-        self.read_checked(|b| b.get_daily_app_stats_range(start, end))
+        self.apps_checked_status(start, end).map(|r| r.value)
+    }
+    pub fn apps_checked_status(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<CheckedRead<HashMap<String, (u64, u64)>>, String> {
+        self.read_checked_status(|b| b.get_daily_app_stats_range(start, end))
     }
     pub fn peaks_checked(&self, start: &str, end: &str) -> Result<Vec<(String, u64, u64)>, String> {
-        self.read_checked(|b| b.get_daily_summary_range(start, end))
+        self.peaks_checked_status(start, end).map(|r| r.value)
+    }
+    pub fn peaks_checked_status(
+        &self,
+        start: &str,
+        end: &str,
+    ) -> Result<CheckedRead<Vec<(String, u64, u64)>>, String> {
+        self.read_checked_status(|b| b.get_daily_summary_range(start, end))
     }
     pub(super) fn read_with_fallback<F, T>(&self, op_name: &str, primary: F) -> T
     where

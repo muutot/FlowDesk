@@ -52,9 +52,10 @@ pub(super) async fn sse_handler(
             true,
             HashMap::<String, u64>::new(),
             guard,
+            false,
         ),
-        |(data, runtime, mut rx, first, mut last, guard)| async move {
-            if !first {
+        |(data, runtime, mut rx, first, mut last, guard, notice_pending)| async move {
+            if !first && !notice_pending {
                 // Fixed coalescing window: after the first change, wait a
                 // bounded time and emit even if input keeps arriving. A quiet
                 // window would starve forever during continuous typing.
@@ -67,9 +68,22 @@ pub(super) async fn sse_handler(
             }
             // Load any deferred persisted base before publishing absolute
             // counts, so a day rollback never exposes delta-only totals.
-            if let Err(error) = runtime.ensure_day_bases() {
-                terror!("api", "实时事件基础统计加载失败: {error}");
-                return None;
+            let degraded = match runtime.ensure_day_bases_with_status() {
+                Ok(degraded) => degraded,
+                Err(error) => {
+                    terror!("api", "实时事件基础统计加载失败: {error}");
+                    return None;
+                }
+            };
+            if degraded && !notice_pending {
+                // Tell clients explicitly that the base came from the local
+                // fallback; the counts event follows on the next poll.
+                return Some((
+                    Ok(Event::default()
+                        .event("degraded")
+                        .data(r#"{"degraded":true}"#)),
+                    (data, runtime, rx, first, last, guard, true),
+                ));
             }
             let json = {
                 let current = {
@@ -88,7 +102,7 @@ pub(super) async fn sse_handler(
             };
             Some((
                 Ok(Event::default().data(json)),
-                (data, runtime, rx, false, last, guard),
+                (data, runtime, rx, false, last, guard, false),
             ))
         },
     );

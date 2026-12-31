@@ -1,5 +1,18 @@
 use super::*;
 
+const DEGRADED_HEADER: &str = "x-flowdesk-degraded";
+
+fn json_response(value: Value, degraded: bool) -> Response {
+    let mut response = Json(value).into_response();
+    if degraded {
+        response.headers_mut().insert(
+            DEGRADED_HEADER,
+            axum::http::HeaderValue::from_static("true"),
+        );
+    }
+    response
+}
+
 #[derive(Deserialize)]
 pub struct HistoryParams {
     pub start: String,
@@ -8,8 +21,8 @@ pub struct HistoryParams {
 
 pub(super) async fn get_keycounts(
     State(state): State<AppState>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    state.runtime.ensure_day_bases().map_err(|error| {
+) -> Result<Response, (StatusCode, Json<Value>)> {
+    let degraded = state.runtime.ensure_day_bases_with_status().map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": error })),
@@ -17,14 +30,14 @@ pub(super) async fn get_keycounts(
     })?;
     let guard = state.data.read();
     let counts = guard.get_key_counts();
-    Ok(Json(json!(counts)))
+    Ok(json_response(json!(counts), degraded))
 }
 
 /// Daily total keystroke counts across a date range, used by the trend chart.
 pub(super) async fn get_daily_totals(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
@@ -43,7 +56,7 @@ pub(super) async fn get_daily_totals(
     let end = params.end.clone();
     let result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
-        db.daily_totals_checked(&start, &end)
+        db.daily_totals_checked_status(&start, &end)
     })
     .await
     {
@@ -62,17 +75,18 @@ pub(super) async fn get_daily_totals(
         }
     };
     let series: Vec<Value> = result
+        .value
         .into_iter()
         .map(|(date, total)| json!({ "date": date, "total": total }))
         .collect();
-    Ok(Json(json!(series)))
+    Ok(json_response(json!(series), result.degraded))
 }
 
 /// Per-day peak KPS/CPS across a date range, used by the stats page.
 pub(super) async fn get_daily_summary(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
@@ -91,7 +105,7 @@ pub(super) async fn get_daily_summary(
     let end = params.end.clone();
     let result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
-        db.peaks_checked(&start, &end)
+        db.peaks_checked_status(&start, &end)
     })
     .await
     {
@@ -110,10 +124,11 @@ pub(super) async fn get_daily_summary(
         }
     };
     let series: Vec<Value> = result
+        .value
         .into_iter()
         .map(|(date, kps, cps)| json!({ "date": date, "peak_kps": kps, "peak_cps": cps }))
         .collect();
-    Ok(Json(json!(series)))
+    Ok(json_response(json!(series), result.degraded))
 }
 
 /// Per-app (keys, clicks) aggregated across a date range, used by the
@@ -121,7 +136,7 @@ pub(super) async fn get_daily_summary(
 pub(super) async fn get_daily_app_stats(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
@@ -140,7 +155,7 @@ pub(super) async fn get_daily_app_stats(
     let end = params.end.clone();
     let result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
-        db.apps_checked(&start, &end)
+        db.apps_checked_status(&start, &end)
     })
     .await
     {
@@ -161,6 +176,7 @@ pub(super) async fn get_daily_app_stats(
 
     // Sort by total activity (keys + clicks) descending for a ranking view.
     let mut ranked: Vec<(String, u64, u64)> = result
+        .value
         .into_iter()
         .map(|(app, (keys, clicks))| (app, keys, clicks))
         .collect();
@@ -172,7 +188,7 @@ pub(super) async fn get_daily_app_stats(
             json!({ "app": app, "keys": keys, "clicks": clicks, "total": keys + clicks })
         })
         .collect();
-    Ok(Json(json!(series)))
+    Ok(json_response(json!(series), result.degraded))
 }
 
 /// Daily aggregate upload/download traffic plus live speed, range and
@@ -212,7 +228,7 @@ pub(super) async fn get_network(
 pub(super) async fn get_history(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+) -> Result<Response, (StatusCode, Json<Value>)> {
     NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
@@ -231,7 +247,7 @@ pub(super) async fn get_history(
     let end = params.end.clone();
     let result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
-        db.stats_range_checked(&start, &end)
+        db.stats_range_checked_status(&start, &end)
     })
     .await
     {
@@ -249,5 +265,5 @@ pub(super) async fn get_history(
             ));
         }
     };
-    Ok(Json(json!(result)))
+    Ok(json_response(json!(result.value), result.degraded))
 }

@@ -122,9 +122,10 @@ pub(super)     fn load_day_base_outside_data_lock(
         &self,
         db: &Database,
         date: &str,
-    ) -> Result<crate::database::DayBase, String> {
+    ) -> Result<(crate::database::DayBase, bool), String> {
         self.invoke_day_base_load_hook(date);
-        db.load_day_base_checked(date)
+        db.load_day_base_checked_status(date)
+            .map(|read| (read.value, read.degraded))
     }
 
     /// Load any deferred persisted day bases while holding the database lock
@@ -135,6 +136,18 @@ pub(super)     fn ensure_day_bases_for_db(
         db: &Database,
         sync_date: bool,
     ) -> Result<(), String> {
+        self.ensure_day_bases_for_db_status(db, sync_date).map(|_| ())
+    }
+
+    /// Load any deferred persisted day bases while holding the database lock
+    /// but never holding the data write lock across DB I/O. Returns whether
+    /// any loaded base came from the local fallback because the primary failed.
+pub(super)     fn ensure_day_bases_for_db_status(
+        &self,
+        db: &Database,
+        sync_date: bool,
+    ) -> Result<bool, String> {
+        let mut degraded = false;
         loop {
             let needed = {
                 let mut data = self.data.write();
@@ -145,13 +158,14 @@ pub(super)     fn ensure_day_bases_for_db(
                 }
             };
             if needed.is_empty() {
-                return Ok(());
+                return Ok(degraded);
             }
             let mut loaded = Vec::with_capacity(needed.len());
             for date in needed {
-                let base = self
+                let (base, base_degraded) = self
                     .load_day_base_outside_data_lock(db, &date)
                     .map_err(|e| format!("读取 {date} 基础统计失败：{e}"))?;
+                degraded |= base_degraded;
                 loaded.push((date, base));
             }
             let mut data = self.data.write();
@@ -159,7 +173,7 @@ pub(super)     fn ensure_day_bases_for_db(
                 data.apply_loaded_day_base(&date, base);
             }
             if !data.needs_base() {
-                return Ok(());
+                return Ok(degraded);
             }
         }
     }
@@ -168,11 +182,17 @@ pub(super)     fn ensure_day_bases_for_db(
     /// The compat API calls this before emitting absolute counts so it never
     /// serves counts that are missing their persisted base.
     pub fn ensure_day_bases(&self) -> Result<(), String> {
+        self.ensure_day_bases_with_status().map(|_| ())
+    }
+
+    /// Like `ensure_day_bases`, also reporting whether a loaded base came from
+    /// the local fallback (degraded data).
+    pub fn ensure_day_bases_with_status(&self) -> Result<bool, String> {
         if !self.data.read().needs_base() {
-            return Ok(());
+            return Ok(false);
         }
         let db = self.db.lock();
-        self.ensure_day_bases_for_db(&db, false)
+        self.ensure_day_bases_for_db_status(&db, false)
     }
     pub fn flush(&self) -> Result<(), String> {
         let _operation = self.operation.lock();

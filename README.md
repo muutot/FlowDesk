@@ -306,6 +306,8 @@ The `rawinput` backend captures keyboard and mouse through the same hidden top-l
 
 The server binds to `127.0.0.1` by default. Every request passes a header guard: the `Host` header must match the configured `host` (or a loopback alias, or any IP literal when bound to a wildcard address) on the configured `port`; any `Origin` header must be the same plain-HTTP origin, and `Sec-Fetch-Site: cross-site` / `same-site` requests are rejected with 403. Set `api_token` in `config.json` to require `Authorization: Bearer <token>` or `X-API-Token` on sensitive routes (`/api/export`, `/api/import`, `/events`, `/keycounts`, `/history`, `/api/daily-totals`, `/api/daily-summary`, `/api/daily-app-stats`, `/api/network` and export progress); missing or wrong tokens return 401. Binding to a non-loopback `host` is still allowed but prints a startup warning because the API becomes reachable from other machines; set `api_token` when doing so. `/api/import` accepts up to 100 MB; date-range routes validate `YYYY-MM-DD` parameters.
 
+当 MongoDB 主库不可用、读请求改由本地 fallback 返回数据时，HTTP 响应会带有 `X-FlowDesk-Degraded: true` 头（`/history`、`/api/daily-totals`、`/api/daily-summary`、`/api/daily-app-stats`，以及 `/keycounts` 在加载 fallback 日基础统计时）；`/events` 会在对应计数事件前发送命名事件 `event: degraded` 与 `data: {"degraded":true}`。主库正常时这些标记不出现；导出接口在主库失败时仍直接返回错误，不返回部分数据。
+
 ### SSE format (`/events`)
 
 ```
