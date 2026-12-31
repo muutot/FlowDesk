@@ -1,12 +1,14 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { Check, GripVertical, Star } from "lucide-react";
 import { myDayEstimatedMinutes } from "./myDay";
 import {
+  cacheDragRowRects,
   commitDragSession,
   moveDragSession,
   reorderKeyAction,
   startDragSession,
+  type DragRowRect,
   type DragSession,
 } from "./reorderGesture";
 import { refreshTip } from "./tip";
@@ -74,25 +76,32 @@ export default function TodoWorkbench({
   onPromote,
   onDismiss,
 }: WorkbenchProps) {
-  const stats = todoStats(items);
-  const tree = buildTodoTree(items);
-  // Cards and due panels share one row set: both only count top-level rows so
-  // a child due date cannot appear in a card without a row in the panel below.
-  // Active and done-today totals stay item-wide (children included).
-  const rootStats = todoStats(tree.map(({ parent }) => parent));
-  const now = new Date();
-  const dueToday = tree.filter(({ parent }) => {
-    if (parent.done) return false;
-    const state = dueState(parent, now);
-    return state === "overdue" || state === "today";
-  });
-  const upcoming = tree
-    .filter(({ parent }) => {
+  // dueState has minute resolution, so a minute bucket keeps memoization
+  // effective during drag crossings and other local state updates while still
+  // rolling deadlines over without waiting for an items reload.
+  const nowMinute = Math.floor(Date.now() / 60_000);
+  const { stats, tree, rootStats, dueToday, upcoming } = useMemo(() => {
+    const stats = todoStats(items);
+    const tree = buildTodoTree(items);
+    // Cards and due panels share one row set: both only count top-level rows so
+    // a child due date cannot appear in a card without a row in the panel below.
+    // Active and done-today totals stay item-wide (children included).
+    const rootStats = todoStats(tree.map(({ parent }) => parent));
+    const now = new Date();
+    const dueToday = tree.filter(({ parent }) => {
       if (parent.done) return false;
       const state = dueState(parent, now);
-      return state === "soon" || state === "later";
-    })
-    .slice(0, 5);
+      return state === "overdue" || state === "today";
+    });
+    const upcoming = tree
+      .filter(({ parent }) => {
+        if (parent.done) return false;
+        const state = dueState(parent, now);
+        return state === "soon" || state === "later";
+      })
+      .slice(0, 5);
+    return { stats, tree, rootStats, dueToday, upcoming };
+  }, [items, nowMinute]);
 
   const selectedMinutes = myDayEstimatedMinutes(selectedItems);
   const selectedLabel = `我的今天 ${selectedItems.length} 条，预估 ${selectedMinutes} 分钟`;
@@ -105,6 +114,7 @@ export default function TodoWorkbench({
   const [draggingHandleId, setDraggingHandleId] = useState<string | null>(null);
   const [reorderStatus, setReorderStatus] = useState("");
   const dragSessionRef = useRef<DragSession | null>(null);
+  const dragRectsRef = useRef<DragRowRect[]>([]);
   const listRef = useRef<HTMLUListElement | null>(null);
   const tipSyncRef = useRef(false);
   const currentIds = selectedItems.map((entry) => entry.id);
@@ -119,6 +129,7 @@ export default function TodoWorkbench({
     const session = dragSessionRef.current;
     if (!session) return;
     dragSessionRef.current = null;
+    dragRectsRef.current = [];
     setDraggingHandleId(null);
     setDropTargetId(null);
     setDragOrder(null);
@@ -163,6 +174,11 @@ export default function TodoWorkbench({
     const list = listRef.current;
     if (!list) return;
     list.setPointerCapture(event.pointerId);
+    // The preview reorders rows, so measure the pointer-down layout once and
+    // map every pointermove against those stable slot rectangles.
+    dragRectsRef.current = cacheDragRowRects(
+      list.querySelectorAll<HTMLElement>("li.todo-my-day-row[data-todo-id]"),
+    );
     dragSessionRef.current = startDragSession({
       draggedId: item.id,
       pointerId: event.pointerId,
@@ -177,18 +193,16 @@ export default function TodoWorkbench({
   // Window listeners see the whole gesture even if the preview reorders rows
   // or the WebView retargets pointer events.
   useEffect(() => {
-    const onMove = (event: PointerEvent) => {
+    let frame: number | null = null;
+    let pending: { pointerId: number; clientY: number } | null = null;
+    const applyMove = (move: { pointerId: number; clientY: number }) => {
       const session = dragSessionRef.current;
-      const list = listRef.current;
-      if (!session || !list) return;
-      const rows = Array.from(
-        list.querySelectorAll<HTMLElement>("li.todo-my-day-row[data-todo-id]"),
-      );
+      if (!session) return;
       const outcome = moveDragSession(session, {
-        pointerId: event.pointerId,
-        clientY: event.clientY,
+        pointerId: move.pointerId,
+        clientY: move.clientY,
         currentIds: currentIdsRef.current,
-        rows,
+        rows: dragRectsRef.current,
       });
       if (outcome.status === "ignore") return;
       if (outcome.status === "abort") {
@@ -206,10 +220,31 @@ export default function TodoWorkbench({
       setDropTargetId(outcome.targetId);
       if (outcome.orderChanged) setDragOrder(outcome.order);
     };
+    const onMove = (event: PointerEvent) => {
+      if (!dragSessionRef.current) return;
+      pending = { pointerId: event.pointerId, clientY: event.clientY };
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const move = pending;
+        pending = null;
+        if (move) applyMove(move);
+      });
+    };
+    const flushPending = () => {
+      if (frame !== null) {
+        cancelAnimationFrame(frame);
+        frame = null;
+      }
+      const move = pending;
+      pending = null;
+      if (move) applyMove(move);
+    };
     const onUp = (event: PointerEvent) => {
       const session = dragSessionRef.current;
       if (!session || session.pointerId !== event.pointerId) return;
       event.preventDefault();
+      flushPending();
       finishDrag();
     };
     // In WebView2 a native gesture can emit pointercancel before pointerup;
@@ -225,6 +260,8 @@ export default function TodoWorkbench({
     window.addEventListener("pointercancel", onCancel);
     window.addEventListener("blur", onBlur);
     return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      pending = null;
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onCancel);

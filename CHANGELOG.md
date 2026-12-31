@@ -43,6 +43,7 @@
 - (desktop) 修复主窗口在启动早期（数据库/单实例初始化前）就被 Tauri 自动创建、创建失败或 WebView2 不可用时会直接 panic 的问题：`tauri.conf.json` 为主窗口设置 `create: false`，改为启动成功后再按模式手动创建/显示（托盘模式不创建，非交互冒烟创建隐藏窗口）；`--notify-test` 的上下文同时关闭全部窗口自动创建，避免为通知测试额外构建隐藏 WebView2；补充配置与窗口创建辅助函数单测。
 - (ci) 新增 Tauri 前端包与 Rust crate 主次版本一致性校验脚本：`scripts/check-tauri-versions.mjs` 对比 `package-lock.json` 中 `@tauri-apps/api`、CLI、dialog/fs 插件与 `Cargo.lock` 中对应 `tauri*` 的 major.minor，避免 Dependabot 单独升级 npm 侧导致 Tauri 构建报版本不匹配；已接入 `npm run check` 与 CI，并补充当前仓库通过、次版本漂移、缺失包等单测。
 - (frontend) 修复 `frontend/styles.css` 中无效 CSS 值（`.insight-main`/`.connection-icon` 多余的 `)`、浅色 `box-shadow` 尾逗号、多组背景光球缺少 `radial-gradient()` 前缀），清理 17 个已无任何引用的浮动窗口死选择器；新增基于 css-tree 的 `scripts/check-css.mjs` 校验 CSS 语法、括号配平和声明尾逗号并接入 `npm run check`，补充预修复失败/修复后通过、仓库样式通过及 CLI 失败用例。
+- (frontend) 优化待办工作台与列表渲染热路径：`TodoWorkbench` 的统计、树、根统计与到期分桶按 items 与分钟桶记忆化，拖动开始时一次缓存行矩形并在 pointermove 中用 `requestAnimationFrame` 合并（释放前刷新最后一次移动），`useTodoListModel` 记忆化 stats/detailNav，`TodoPage` 用 `useCallback` 稳定 `onReorder`；补充行矩形缓存等价性测试与记忆化/rAF/回调稳定性源码断言。
 
 ## [4.0.2]
 

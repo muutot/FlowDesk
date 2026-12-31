@@ -47,6 +47,16 @@ function rowRect(row: HTMLElement | DragRowRect): DragRowRect {
   return row;
 }
 
+/** Measure drag rows once so pointermove never queries layout again. */
+export function cacheDragRowRects(rows: ArrayLike<HTMLElement>): DragRowRect[] {
+  const rects: DragRowRect[] = [];
+  for (let index = 0; index < rows.length; index++) {
+    const rect = rows[index].getBoundingClientRect();
+    rects.push({ top: rect.top, bottom: rect.bottom });
+  }
+  return rects;
+}
+
 /** Row index under the pointer, or -1 for gaps and outside the list. */
 export function dragRowIndexAt(
   clientY: number,

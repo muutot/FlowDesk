@@ -52,7 +52,10 @@ export function useTodoListModel({
   detail: TodoItem | null;
 }) {
   const completedView = smartView === "completed";
-  const stats = todoStats(items, now);
+  // dueState resolves to the minute, so bucket `now` to keep stats memoized
+  // across query keystrokes and other renders within the same minute.
+  const nowMinute = Math.floor(now.getTime() / 60_000);
+  const stats = useMemo(() => todoStats(items, now), [items, nowMinute]);
   // Normal views render active rows; the completed view swaps in its on-demand
   // rows without touching the active list state.
   const listSource = completedView ? (completedItems ?? []) : items;
@@ -150,12 +153,15 @@ export function useTodoListModel({
     () => archiveRoots.map((item) => item.id),
     [archiveRoots],
   );
-  const detailNav = detailNavState(
-    detail,
-    activeRootIds,
-    completedRootIds,
-    archiveRootIds,
-  );
+  const detailNav = useMemo(() => {
+    const detailNav = detailNavState(
+      detail,
+      activeRootIds,
+      completedRootIds,
+      archiveRootIds,
+    );
+    return detailNav;
+  }, [detail, activeRootIds, completedRootIds, archiveRootIds]);
   const completedCount =
     summary?.completed ??
     completedItems?.filter((item) => item.done && !item.archived).length ??

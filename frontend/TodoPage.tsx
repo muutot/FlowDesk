@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpToLine, LoaderCircle } from "lucide-react";
 import * as service from "./service";
@@ -236,6 +236,11 @@ export default function TodoPage({
     setDialog,
   });
 
+  const handleReorder = useCallback(
+    (id: string, targetIndex: number) =>
+      storeMyDay(reorderMyDaySelection(myDayView.state, targetIndex, id)),
+    [myDayView.state, storeMyDay],
+  );
   const draggingTodo = todoDragUi
     ? (byId.get(todoDragUi.draggedId) ?? null)
     : null;
@@ -280,9 +285,7 @@ export default function TodoPage({
           onToggleFocus={(id) =>
             storeMyDay(toggleMyDayFocus(myDayView.state, id))
           }
-          onReorder={(id, targetIndex) =>
-            storeMyDay(reorderMyDaySelection(myDayView.state, targetIndex, id))
-          }
+          onReorder={handleReorder}
           onPromote={(id) => planTodo(id, true)}
           onDismiss={(id) => planTodo(id, false)}
         />
