@@ -313,7 +313,7 @@ describe("我的今天接线", () => {
     );
     expect(workbench).toContain('window.removeEventListener("blur", onBlur)');
     // Idle pointer movement returns before touching the list or state.
-    expect(workbench).toContain("if (!session || !list) return;");
+    expect(workbench).toContain("if (!dragSessionRef.current) return;");
     expect(workbench).toContain("session.pointerId !== event.pointerId");
     expect(workbench).toContain("const onBlur = () => finishDrag();");
     expect(page).not.toContain("animate(");
