@@ -199,7 +199,32 @@ pub(super)     fn run_loop(self: Arc<Self>) {
         }
     }
 
-pub(super)     fn sample_tick(&self, going_to_pause: bool) {
+    /// Publish a tick error without touching the engine's day totals or
+    /// counter baselines unless the collector is entering pause.
+    fn record_tick_error(
+        &self,
+        inner: &mut Inner,
+        err: String,
+        now_wall: i64,
+        paused_now: bool,
+        going_to_pause: bool,
+    ) {
+        if going_to_pause {
+            inner.engine.clear_baselines();
+        }
+        let mut live = inner.live.clone();
+        live.up_bytes_per_sec = 0;
+        live.down_bytes_per_sec = 0;
+        live.at_ms = now_wall;
+        live.paused = paused_now;
+        live.enabled = inner.enabled;
+        live.sampling = inner.sampling;
+        live.error = Some(err);
+        inner.live = live.clone();
+        self.live_tx.send_replace(live);
+    }
+
+    fn sample_tick(&self, going_to_pause: bool) {
         let rows = read_interfaces();
         let now_mono = self.mono_ms();
         let now_wall = now_epoch_ms();
@@ -211,6 +236,33 @@ pub(super)     fn sample_tick(&self, going_to_pause: bool) {
         }
         match rows {
             Ok(rows) => {
+                if inner.engine.today().date.as_str() != today.as_str() {
+                    // Restore the target day's persisted total before
+                    // accumulating into it. Starting from zero and replacing
+                    // the stored row would erase the earlier history whenever
+                    // the wall clock falls back or returns to an older date.
+                    let base = match self.store.day(&today) {
+                        Ok(row) => row.unwrap_or(DailyTraffic {
+                            date: today.clone(),
+                            up_bytes: 0,
+                            down_bytes: 0,
+                        }),
+                        Err(err) => {
+                            // Keep the previous day and baselines so a later
+                            // tick can retry instead of overwriting the target
+                            // day with delta-only bytes.
+                            self.record_tick_error(
+                                &mut inner,
+                                err,
+                                now_wall,
+                                paused_now,
+                                going_to_pause,
+                            );
+                            return;
+                        }
+                    };
+                    inner.engine.roll_to_day(&today, base);
+                }
                 let selection = inner.selection.clone();
                 let outcome = inner
                     .engine
@@ -250,19 +302,7 @@ pub(super)     fn sample_tick(&self, going_to_pause: bool) {
                 }
             }
             Err(err) => {
-                if going_to_pause {
-                    inner.engine.clear_baselines();
-                }
-                let mut live = inner.live.clone();
-                live.up_bytes_per_sec = 0;
-                live.down_bytes_per_sec = 0;
-                live.at_ms = now_wall;
-                live.paused = paused_now;
-                live.enabled = inner.enabled;
-                live.sampling = inner.sampling;
-                live.error = Some(err);
-                inner.live = live.clone();
-                self.live_tx.send_replace(live);
+                self.record_tick_error(&mut inner, err, now_wall, paused_now, going_to_pause);
             }
         }
     }
@@ -383,16 +423,20 @@ pub(super)     fn merged_days_locked(&self, inner: &Inner) -> Result<BTreeMap<St
     ) -> Result<(), String> {
         validate_backup_rows(rows)?;
         let mut inner = self.inner.lock();
-        match mode {
-            crate::database::ImportMode::Merge => self.store.merge_import(rows)?,
-            crate::database::ImportMode::Overwrite => self.store.replace_import(rows)?,
-        }
         let today_date = local_today();
-        let today = self.store.day(&today_date)?.unwrap_or(DailyTraffic {
-            date: today_date.clone(),
-            up_bytes: 0,
-            down_bytes: 0,
-        });
+        // Persist unflushed engine rows (including rolled-over days) and apply
+        // the backup in one store transaction while holding the inner lock:
+        // a tick or date rollover that landed after the caller's flush must
+        // not be discarded by `set_today`. Overwrite still replaces only the
+        // dates present in the backup, so pending bytes for other dates stay.
+        let pending = inner.engine.pending_rows();
+        let today = self.store.import_with_pending(
+            &pending,
+            rows,
+            mode,
+            &today_date,
+            now_epoch_ms(),
+        )?;
         inner.engine.set_today(today);
         inner.last_flush_mono_ms = self.mono_ms();
         inner.live.today_date = inner.engine.today().date.clone();

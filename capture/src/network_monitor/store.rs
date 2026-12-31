@@ -34,23 +34,7 @@ impl NetworkStore {
         }
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        for row in rows {
-            tx.execute(
-                "INSERT INTO daily_traffic(date, up_bytes, down_bytes, updated_at)
-                 VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(date) DO UPDATE SET
-                   up_bytes=excluded.up_bytes,
-                   down_bytes=excluded.down_bytes,
-                   updated_at=excluded.updated_at",
-                params![
-                    row.date,
-                    row.up_bytes.min(i64::MAX as u64) as i64,
-                    row.down_bytes.min(i64::MAX as u64) as i64,
-                    updated_at
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        upsert_days_tx(&tx, rows, updated_at)?;
         tx.commit().map_err(|e| e.to_string())
     }
 
@@ -59,13 +43,7 @@ impl NetworkStore {
         conn.query_row(
             "SELECT date, up_bytes, down_bytes FROM daily_traffic WHERE date=?1",
             [date],
-            |r| {
-                Ok(DailyTraffic {
-                    date: r.get(0)?,
-                    up_bytes: r.get::<_, i64>(1)?.max(0) as u64,
-                    down_bytes: r.get::<_, i64>(2)?.max(0) as u64,
-                })
-            },
+            read_day,
         )
         .optional()
         .map_err(|e| e.to_string())
@@ -77,13 +55,7 @@ impl NetworkStore {
             .prepare("SELECT date, up_bytes, down_bytes FROM daily_traffic ORDER BY date")
             .map_err(|e| e.to_string())?;
         let rows = stmt
-            .query_map([], |r| {
-                Ok(DailyTraffic {
-                    date: r.get(0)?,
-                    up_bytes: r.get::<_, i64>(1)?.max(0) as u64,
-                    down_bytes: r.get::<_, i64>(2)?.max(0) as u64,
-                })
-            })
+            .query_map([], read_day)
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
@@ -94,36 +66,9 @@ impl NetworkStore {
         if rows.is_empty() {
             return Ok(());
         }
-        let now = now_epoch_ms();
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        for row in rows {
-            let existing: Option<(i64, i64)> = tx
-                .query_row(
-                    "SELECT up_bytes, down_bytes FROM daily_traffic WHERE date=?1",
-                    [&row.date],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()
-                .map_err(|e| e.to_string())?;
-            let (up, down) = existing.unwrap_or((0, 0));
-            let up = (up.max(0) as u64)
-                .saturating_add(row.up_bytes)
-                .min(i64::MAX as u64) as i64;
-            let down = (down.max(0) as u64)
-                .saturating_add(row.down_bytes)
-                .min(i64::MAX as u64) as i64;
-            tx.execute(
-                "INSERT INTO daily_traffic(date, up_bytes, down_bytes, updated_at)
-                 VALUES(?1,?2,?3,?4)
-                 ON CONFLICT(date) DO UPDATE SET
-                   up_bytes=excluded.up_bytes,
-                   down_bytes=excluded.down_bytes,
-                   updated_at=excluded.updated_at",
-                params![row.date, up, down, now],
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        merge_import_tx(&tx, rows, now_epoch_ms())?;
         tx.commit().map_err(|e| e.to_string())
     }
 
@@ -134,23 +79,135 @@ impl NetworkStore {
         if rows.is_empty() {
             return Ok(());
         }
-        let now = now_epoch_ms();
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        for row in rows {
-            tx.execute("DELETE FROM daily_traffic WHERE date=?1", [&row.date])
-                .map_err(|e| e.to_string())?;
-            if row.up_bytes > 0 || row.down_bytes > 0 {
-                tx.execute(
-                    "INSERT INTO daily_traffic(date, up_bytes, down_bytes, updated_at)
-                     VALUES(?1,?2,?3,?4)",
-                    params![row.date, row.up_bytes as i64, row.down_bytes as i64, now],
-                )
-                .map_err(|e| e.to_string())?;
-            }
-        }
+        replace_import_tx(&tx, rows, now_epoch_ms())?;
         tx.commit().map_err(|e| e.to_string())
     }
+
+    /// Persist unflushed in-memory rows and apply a backup import in one
+    /// transaction, returning today's resulting row. An overwrite replaces
+    /// only the dates present in the backup, so pending bytes for other dates
+    /// survive; a merge adds the backup on top of the pending totals.
+    pub fn import_with_pending(
+        &self,
+        pending: &[DailyTraffic],
+        rows: &[DailyTraffic],
+        mode: crate::database::ImportMode,
+        today: &str,
+        updated_at: i64,
+    ) -> Result<DailyTraffic, String> {
+        validate_backup_rows(rows)?;
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        upsert_days_tx(&tx, pending, updated_at)?;
+        match mode {
+            crate::database::ImportMode::Merge => merge_import_tx(&tx, rows, updated_at)?,
+            crate::database::ImportMode::Overwrite => replace_import_tx(&tx, rows, updated_at)?,
+        }
+        let today_row = tx
+            .query_row(
+                "SELECT date, up_bytes, down_bytes FROM daily_traffic WHERE date=?1",
+                [today],
+                read_day,
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(today_row.unwrap_or(DailyTraffic {
+            date: today.to_string(),
+            up_bytes: 0,
+            down_bytes: 0,
+        }))
+    }
+}
+
+fn read_day(row: &rusqlite::Row<'_>) -> rusqlite::Result<DailyTraffic> {
+    Ok(DailyTraffic {
+        date: row.get(0)?,
+        up_bytes: row.get::<_, i64>(1)?.max(0) as u64,
+        down_bytes: row.get::<_, i64>(2)?.max(0) as u64,
+    })
+}
+
+fn upsert_days_tx(
+    tx: &rusqlite::Transaction<'_>,
+    rows: &[DailyTraffic],
+    updated_at: i64,
+) -> Result<(), String> {
+    for row in rows {
+        tx.execute(
+            "INSERT INTO daily_traffic(date, up_bytes, down_bytes, updated_at)
+             VALUES(?1,?2,?3,?4)
+             ON CONFLICT(date) DO UPDATE SET
+               up_bytes=excluded.up_bytes,
+               down_bytes=excluded.down_bytes,
+               updated_at=excluded.updated_at",
+            params![
+                row.date,
+                row.up_bytes.min(i64::MAX as u64) as i64,
+                row.down_bytes.min(i64::MAX as u64) as i64,
+                updated_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn merge_import_tx(
+    tx: &rusqlite::Transaction<'_>,
+    rows: &[DailyTraffic],
+    updated_at: i64,
+) -> Result<(), String> {
+    for row in rows {
+        let existing: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT up_bytes, down_bytes FROM daily_traffic WHERE date=?1",
+                [&row.date],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let (up, down) = existing.unwrap_or((0, 0));
+        let up = (up.max(0) as u64)
+            .saturating_add(row.up_bytes)
+            .min(i64::MAX as u64) as i64;
+        let down = (down.max(0) as u64)
+            .saturating_add(row.down_bytes)
+            .min(i64::MAX as u64) as i64;
+        tx.execute(
+            "INSERT INTO daily_traffic(date, up_bytes, down_bytes, updated_at)
+             VALUES(?1,?2,?3,?4)
+             ON CONFLICT(date) DO UPDATE SET
+               up_bytes=excluded.up_bytes,
+               down_bytes=excluded.down_bytes,
+               updated_at=excluded.updated_at",
+            params![row.date, up, down, updated_at],
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn replace_import_tx(
+    tx: &rusqlite::Transaction<'_>,
+    rows: &[DailyTraffic],
+    updated_at: i64,
+) -> Result<(), String> {
+    for row in rows {
+        tx.execute("DELETE FROM daily_traffic WHERE date=?1", [&row.date])
+            .map_err(|e| e.to_string())?;
+        if row.up_bytes > 0 || row.down_bytes > 0 {
+            tx.execute(
+                "INSERT INTO daily_traffic(date, up_bytes, down_bytes, updated_at)
+                 VALUES(?1,?2,?3,?4)",
+                params![row.date, row.up_bytes as i64, row.down_bytes as i64, updated_at],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

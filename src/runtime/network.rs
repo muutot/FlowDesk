@@ -56,6 +56,7 @@ impl Runtime {
         };
         if let Err(error) = self.flush_locked() {
             self.data.write().paused = previous_paused;
+            self.network.wake();
             return Err(error);
         }
         let result = self.network.import_backup(&rows, ImportMode::Overwrite);

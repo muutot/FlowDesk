@@ -131,6 +131,7 @@ impl Runtime {
         };
         if let Err(error) = self.flush_locked() {
             self.data.write().paused = paused;
+            self.network.wake();
             return Err(error);
         }
         let mut db = self.db.lock();
@@ -198,6 +199,7 @@ impl Runtime {
                     loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
                     *self.data.write() = loaded;
                     self.change_tx.send_modify(|_| ());
+                    self.network.wake();
                     return Err(err);
                 }
                 Err(reload_err) => {
@@ -210,6 +212,7 @@ impl Runtime {
                     // Keep the collector paused: the old snapshot must not be
                     // flushed over the partially imported database.
                     self.change_tx.send_modify(|_| ());
+                    self.network.wake();
                     return Err(format!(
                         "{err}；且重新加载今日统计失败：{reload_err}"
                     ));
@@ -225,6 +228,7 @@ impl Runtime {
                 // the freshly imported day.
                 terror!("runtime", "Import committed but reload failed: {}", err);
                 self.change_tx.send_modify(|_| ());
+                self.network.wake();
                 return Err(format!("导入已写入数据库，但重新加载今日统计失败：{err}"));
             }
         };

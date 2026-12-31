@@ -75,12 +75,56 @@ impl TrafficEngine {
     }
 
     /// Replace today's row (used after importing a backup) and clear any
-    /// pending rolled days, which the caller has already flushed.
+    /// pending rolled days, which the caller has already flushed or merged
+    /// into the store.
     pub fn set_today(&mut self, today: DailyTraffic) {
         self.today = today;
         self.rolled.clear();
         self.dirty = false;
         self.clear_baselines();
+    }
+
+    /// Switch the active day to `today_date`, starting from `base` (the
+    /// persisted total for that date). The previous day is parked as a
+    /// pending absolute row. If the target date already has an unflushed
+    /// parked row (the clock fell back or returned to an earlier date), its
+    /// bytes are merged into the new base instead of being overwritten by a
+    /// delta-only total.
+    pub fn roll_to_day(&mut self, today_date: &str, base: DailyTraffic) {
+        if self.today.date == today_date {
+            return;
+        }
+        let mut base = DailyTraffic {
+            date: today_date.to_string(),
+            up_bytes: base.up_bytes,
+            down_bytes: base.down_bytes,
+        };
+        let mut restored_pending = false;
+        if let Some(index) = self.rolled.iter().position(|row| row.date == today_date) {
+            let parked = self.rolled.remove(index);
+            base.up_bytes = base.up_bytes.max(parked.up_bytes);
+            base.down_bytes = base.down_bytes.max(parked.down_bytes);
+            restored_pending = parked.up_bytes > 0 || parked.down_bytes > 0;
+        }
+        if self.today.date.is_empty() {
+            self.today = base;
+            if restored_pending {
+                self.dirty = true;
+            }
+            return;
+        }
+        let old = std::mem::replace(&mut self.today, base);
+        if old.up_bytes > 0 || old.down_bytes > 0 {
+            if let Some(existing) = self.rolled.iter_mut().find(|row| row.date == old.date) {
+                existing.up_bytes = existing.up_bytes.max(old.up_bytes);
+                existing.down_bytes = existing.down_bytes.max(old.down_bytes);
+            } else {
+                self.rolled.push(old);
+            }
+            self.dirty = true;
+        } else if restored_pending {
+            self.dirty = true;
+        }
     }
 
     /// Rows that must be written to bring the store up to date. Includes days
@@ -107,22 +151,20 @@ impl TrafficEngine {
         selection: &SelectionMode,
     ) -> TickOutcome {
         // Day rollover: park the finished day in `rolled` so the next flush
-        // writes it before today's row replaces it.
+        // writes it before today's row replaces it. The monitor restores the
+        // target day's persisted base with `roll_to_day` before observing; a
+        // direct caller without a base keeps the historical zero-base switch.
         if self.today.date.is_empty() {
             self.today.date = today_date.to_string();
         } else if self.today.date != today_date {
-            let old = std::mem::replace(
-                &mut self.today,
+            self.roll_to_day(
+                today_date,
                 DailyTraffic {
                     date: today_date.to_string(),
                     up_bytes: 0,
                     down_bytes: 0,
                 },
             );
-            if old.up_bytes > 0 || old.down_bytes > 0 {
-                self.rolled.push(old);
-                self.dirty = true;
-            }
         }
 
         let had_prev = !self.prev.is_empty();

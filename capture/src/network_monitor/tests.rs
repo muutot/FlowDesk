@@ -685,6 +685,371 @@ fn traffic_monitor_history_formats_descending_kib_rows() {
     assert_eq!(format_traffic_monitor_history(&[]), "lines: \"0\"\r\n");
 }
 
+#[test]
+fn rollback_and_forward_rollover_restores_stored_day_totals() {
+    let dir = TempDir::new("rollover");
+    let store = NetworkStore::open(&dir.join("network.sqlite")).unwrap();
+    store
+        .upsert_days(
+            &[
+                DailyTraffic {
+                    date: "2026-12-29".into(),
+                    up_bytes: 50,
+                    down_bytes: 99_999,
+                },
+                DailyTraffic {
+                    date: "2026-12-30".into(),
+                    up_bytes: 100,
+                    down_bytes: 1_500,
+                },
+            ],
+            0,
+        )
+        .unwrap();
+    let selection = SelectionMode::Specific("wlan".into());
+    let mut engine =
+        TrafficEngine::new(store.day("2026-12-30").unwrap().unwrap());
+    engine.observe(
+        0,
+        0,
+        "2026-12-30",
+        &[sample("wlan", 1_000, 1_000)],
+        &selection,
+    );
+    engine.observe(
+        1_000,
+        1_000,
+        "2026-12-30",
+        &[sample("wlan", 2_000, 1_500)],
+        &selection,
+    );
+    assert_eq!(engine.today().up_bytes, 600);
+    assert_eq!(engine.today().down_bytes, 2_500);
+
+    // The clock falls back to 12-29: its stored 99,999 down bytes must be the
+    // base for the new 500-byte interval, not a value to overwrite.
+    let base = store.day("2026-12-29").unwrap().unwrap();
+    engine.roll_to_day("2026-12-29", base);
+    engine.observe(
+        2_000,
+        2_000,
+        "2026-12-29",
+        &[sample("wlan", 2_500, 1_800)],
+        &selection,
+    );
+    assert_eq!(engine.today().up_bytes, 350);
+    assert_eq!(engine.today().down_bytes, 100_499);
+    let parked = engine.pending_rows();
+    let parked_30 = parked
+        .iter()
+        .find(|row| row.date == "2026-12-30")
+        .unwrap();
+    assert_eq!(parked_30.up_bytes, 600);
+    assert_eq!(parked_30.down_bytes, 2_500);
+
+    // The clock returns to 12-30 before any flush. The stale stored base
+    // (1,500) is merged with the pending 12-30 row (2,500) so neither the
+    // rollback bytes nor the earlier 12-30 bytes are lost, and no duplicate
+    // pending row appears.
+    let stale_base = store.day("2026-12-30").unwrap().unwrap();
+    engine.roll_to_day("2026-12-30", stale_base);
+    engine.observe(
+        3_000,
+        3_000,
+        "2026-12-30",
+        &[sample("wlan", 3_000, 2_000)],
+        &selection,
+    );
+    assert_eq!(engine.today().up_bytes, 800);
+    assert_eq!(engine.today().down_bytes, 3_000);
+    let pending = engine.pending_rows();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(
+        pending
+            .iter()
+            .filter(|row| row.date == "2026-12-30")
+            .count(),
+        1
+    );
+    let parked_29 = pending
+        .iter()
+        .find(|row| row.date == "2026-12-29")
+        .unwrap();
+    assert_eq!(parked_29.up_bytes, 350);
+    assert_eq!(parked_29.down_bytes, 100_499);
+
+    // Flushing writes both absolute totals instead of delta-only values.
+    store.upsert_days(&pending, 0).unwrap();
+    engine.mark_flushed();
+    assert_eq!(
+        store.day("2026-12-29").unwrap().unwrap(),
+        DailyTraffic {
+            date: "2026-12-29".into(),
+            up_bytes: 350,
+            down_bytes: 100_499,
+        }
+    );
+    assert_eq!(
+        store.day("2026-12-30").unwrap().unwrap(),
+        DailyTraffic {
+            date: "2026-12-30".into(),
+            up_bytes: 800,
+            down_bytes: 3_000,
+        }
+    );
+}
+
+fn monitor_with_pending_today(
+    dir: &TempDir,
+    today: &str,
+    extra_rolled: Option<DailyTraffic>,
+) -> Arc<NetworkMonitor> {
+    let paused: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+    let monitor = NetworkMonitor::new(
+        &dir.join("network.sqlite"),
+        &dir.join("network-settings.json"),
+        true,
+        paused,
+    )
+    .unwrap();
+    monitor
+        .import_backup(
+            &[DailyTraffic {
+                date: today.to_string(),
+                up_bytes: 100,
+                down_bytes: 200,
+            }],
+            crate::database::ImportMode::Overwrite,
+        )
+        .unwrap();
+    {
+        let mut inner = monitor.inner.lock();
+        let selection = SelectionMode::Specific("wlan".into());
+        inner.engine.observe(
+            0,
+            0,
+            today,
+            &[sample("wlan", 0, 0)],
+            &selection,
+        );
+        inner.engine.observe(
+            1_000,
+            1_000,
+            today,
+            &[sample("wlan", 700, 300)],
+            &selection,
+        );
+        if let Some(row) = extra_rolled {
+            inner.engine.rolled.push(row);
+        }
+        assert!(inner.engine.is_dirty());
+        assert_eq!(inner.engine.today().up_bytes, 400);
+        assert_eq!(inner.engine.today().down_bytes, 900);
+    }
+    monitor
+}
+
+#[test]
+fn merge_import_includes_unflushed_pending_network_rows() {
+    let dir = TempDir::new("import-merge-pending");
+    let today = local_today();
+    let monitor = monitor_with_pending_today(&dir, &today, None);
+
+    // Invalid backup input leaves the pending engine rows and store intact.
+    assert!(monitor
+        .import_backup(
+            &[DailyTraffic {
+                date: "not-a-date".into(),
+                up_bytes: 1,
+                down_bytes: 1,
+            }],
+            crate::database::ImportMode::Merge,
+        )
+        .is_err());
+    assert!(monitor.has_pending());
+    {
+        let inner = monitor.inner.lock();
+        assert_eq!(inner.engine.today().up_bytes, 400);
+        assert_eq!(inner.engine.today().down_bytes, 900);
+    }
+    assert_eq!(
+        monitor.store.day(&today).unwrap().unwrap(),
+        DailyTraffic {
+            date: today.clone(),
+            up_bytes: 100,
+            down_bytes: 200,
+        }
+    );
+
+    // Merge adds the backup on top of the pending totals (400/900), not on
+    // top of the stale stored row (100/200).
+    monitor
+        .import_backup(
+            &[DailyTraffic {
+                date: today.clone(),
+                up_bytes: 10,
+                down_bytes: 20,
+            }],
+            crate::database::ImportMode::Merge,
+        )
+        .unwrap();
+    let expected = DailyTraffic {
+        date: today.clone(),
+        up_bytes: 410,
+        down_bytes: 920,
+    };
+    assert_eq!(monitor.store.day(&today).unwrap().unwrap(), expected);
+    let live = monitor.live();
+    assert_eq!(live.today_up_bytes, 410);
+    assert_eq!(live.today_down_bytes, 920);
+    assert!(!monitor.has_pending());
+    assert_eq!(monitor.snapshot().unwrap(), vec![expected]);
+}
+
+#[test]
+fn import_backup_keeps_pending_rows_for_dates_absent_from_overwrite() {
+    let dir = TempDir::new("import-overwrite-pending");
+    let today = local_today();
+    let rolled_date = "2020-01-02".to_string();
+    let backup_date = "2020-01-03".to_string();
+    let monitor = monitor_with_pending_today(
+        &dir,
+        &today,
+        Some(DailyTraffic {
+            date: rolled_date.clone(),
+            up_bytes: 30,
+            down_bytes: 40,
+        }),
+    );
+
+    // Overwrite replaces only dates present in the backup: pending rows for
+    // today and the rolled-over date are discarded when the backup covers
+    // them...
+    monitor
+        .import_backup(
+            &[
+                DailyTraffic {
+                    date: today.clone(),
+                    up_bytes: 5,
+                    down_bytes: 6,
+                },
+                DailyTraffic {
+                    date: rolled_date.clone(),
+                    up_bytes: 7,
+                    down_bytes: 8,
+                },
+            ],
+            crate::database::ImportMode::Overwrite,
+        )
+        .unwrap();
+    assert_eq!(
+        monitor.store.day(&today).unwrap().unwrap(),
+        DailyTraffic {
+            date: today.clone(),
+            up_bytes: 5,
+            down_bytes: 6,
+        }
+    );
+    assert_eq!(
+        monitor.store.day(&rolled_date).unwrap().unwrap(),
+        DailyTraffic {
+            date: rolled_date.clone(),
+            up_bytes: 7,
+            down_bytes: 8,
+        }
+    );
+    assert!(!monitor.has_pending());
+
+    // ...but pending rows for dates absent from the backup are flushed and
+    // survive the overwrite.
+    {
+        let mut inner = monitor.inner.lock();
+        let selection = SelectionMode::Specific("wlan".into());
+        inner.engine.observe(
+            2_000,
+            2_000,
+            &today,
+            &[sample("wlan", 0, 0)],
+            &selection,
+        );
+        inner.engine.observe(
+            3_000,
+            3_000,
+            &today,
+            &[sample("wlan", 100, 200)],
+            &selection,
+        );
+        inner.engine.rolled.push(DailyTraffic {
+            date: rolled_date.clone(),
+            up_bytes: 30,
+            down_bytes: 40,
+        });
+        inner.engine.dirty = true;
+        assert_eq!(inner.engine.today().up_bytes, 205);
+        assert_eq!(inner.engine.today().down_bytes, 106);
+    }
+    monitor
+        .import_backup(
+            &[DailyTraffic {
+                date: backup_date.clone(),
+                up_bytes: 70,
+                down_bytes: 80,
+            }],
+            crate::database::ImportMode::Overwrite,
+        )
+        .unwrap();
+    assert_eq!(
+        monitor.store.day(&today).unwrap().unwrap(),
+        DailyTraffic {
+            date: today.clone(),
+            up_bytes: 205,
+            down_bytes: 106,
+        }
+    );
+    assert_eq!(
+        monitor.store.day(&rolled_date).unwrap().unwrap(),
+        DailyTraffic {
+            date: rolled_date.clone(),
+            up_bytes: 30,
+            down_bytes: 40,
+        }
+    );
+    assert_eq!(
+        monitor.store.day(&backup_date).unwrap().unwrap(),
+        DailyTraffic {
+            date: backup_date.clone(),
+            up_bytes: 70,
+            down_bytes: 80,
+        }
+    );
+    let mut snapshot = monitor.snapshot().unwrap();
+    snapshot.sort_by(|a, b| a.date.cmp(&b.date));
+    assert_eq!(
+        snapshot,
+        vec![
+            DailyTraffic {
+                date: rolled_date,
+                up_bytes: 30,
+                down_bytes: 40,
+            },
+            DailyTraffic {
+                date: backup_date,
+                up_bytes: 70,
+                down_bytes: 80,
+            },
+            DailyTraffic {
+                date: today,
+                up_bytes: 205,
+                down_bytes: 106,
+            },
+        ]
+    );
+    let live = monitor.live();
+    assert_eq!(live.today_up_bytes, 205);
+    assert_eq!(live.today_down_bytes, 106);
+    assert!(!monitor.has_pending());
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_interfaces_are_unique_and_skip_loopback() {
