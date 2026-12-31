@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::Timelike;
 
 use super::*;
@@ -26,16 +28,6 @@ pub(super) fn meeting_lead_seconds_for(item: &MeetingItem, global_seconds: i64) 
         .unwrap_or(global_seconds)
 }
 
-/// Widest lead across the schedule so the scan window covers every item's
-/// override, not only the global setting.
-fn max_meeting_lead(meetings: &[MeetingItem], global_seconds: i64) -> i64 {
-    meetings
-        .iter()
-        .map(|item| meeting_lead_seconds_for(item, global_seconds).max(0))
-        .max()
-        .unwrap_or_else(|| global_seconds.max(0))
-}
-
 fn parse_start_time(raw: &str) -> Option<NaiveTime> {
     let trimmed = raw.trim();
     NaiveTime::parse_from_str(trimmed, "%H:%M")
@@ -50,6 +42,7 @@ pub(super) fn meeting_start_naive(
     Some(date.and_time(parse_start_time(&item.start_time)?))
 }
 
+#[cfg(test)]
 pub(super) fn meeting_start_at_with<W: WallClock + ?Sized>(
     item: &MeetingItem,
     date: NaiveDate,
@@ -66,8 +59,44 @@ pub(super) fn meeting_start_wall_with<W: WallClock + ?Sized>(
     resolve_wall_with(meeting_start_naive(item, date)?, wall)
 }
 
+#[cfg(test)]
 pub(super) fn meeting_start_at(item: &MeetingItem, date: NaiveDate) -> Option<i64> {
     meeting_start_at_with(item, date, &Local)
+}
+
+/// One meeting prepared for a scheduler pass: the validated recurrence series
+/// is built once and resolved occurrence starts are cached per date so the
+/// firing pass and next-wake calculation share the same work.
+pub(super) struct PreparedMeeting<'a> {
+    item: &'a MeetingItem,
+    series: MeetingSeries,
+    lead: i64,
+    starts: HashMap<NaiveDate, Option<ResolvedWall>>,
+}
+
+impl<'a> PreparedMeeting<'a> {
+    pub(super) fn new(item: &'a MeetingItem, lead_seconds: i64) -> Option<Self> {
+        let series = MeetingSeries::from_item(item)?;
+        Some(Self {
+            item,
+            series,
+            lead: meeting_lead_seconds_for(item, lead_seconds).max(0),
+            starts: HashMap::new(),
+        })
+    }
+
+    fn start_wall_with<W: WallClock + ?Sized>(
+        &mut self,
+        date: NaiveDate,
+        wall: &W,
+    ) -> Option<ResolvedWall> {
+        if let Some(cached) = self.starts.get(&date) {
+            return *cached;
+        }
+        let resolved = meeting_start_wall_with(self.item, date, wall);
+        self.starts.insert(date, resolved);
+        resolved
+    }
 }
 
 /// Wording for a meeting reminder firing `lead_seconds` ahead of the start.
@@ -155,6 +184,7 @@ fn scan_date_range(today: NaiveDate, lead_seconds: i64) -> (NaiveDate, NaiveDate
     (from, to)
 }
 
+#[cfg(test)]
 pub(super) fn due_meeting_reminders_with<W: WallClock + ?Sized>(
     meetings: &[MeetingItem],
     now: i64,
@@ -163,20 +193,39 @@ pub(super) fn due_meeting_reminders_with<W: WallClock + ?Sized>(
     wall: &W,
     today: NaiveDate,
 ) -> Vec<Reminder> {
-    let (from_date, to_date) = scan_date_range(today, max_meeting_lead(meetings, lead_seconds));
+    let mut prepared: Vec<PreparedMeeting<'_>> = meetings
+        .iter()
+        .filter_map(|item| PreparedMeeting::new(item, lead_seconds))
+        .collect();
+    due_meeting_reminders_prepared_with(&mut prepared, now, fired, wall, today)
+}
+
+pub(super) fn due_meeting_reminders_prepared_with<W: WallClock + ?Sized>(
+    meetings: &mut [PreparedMeeting<'_>],
+    now: i64,
+    fired: &mut FiredSet,
+    wall: &W,
+    today: NaiveDate,
+) -> Vec<Reminder> {
+    let max_lead = meetings
+        .iter()
+        .map(|meeting| meeting.lead)
+        .max()
+        .unwrap_or(0);
+    let (from_date, to_date) = scan_date_range(today, max_lead);
     let mut out = Vec::new();
-    for item in meetings {
-        let lead = meeting_lead_seconds_for(item, lead_seconds).max(0);
-        let Some(series) = MeetingSeries::from_item(item) else {
-            continue;
-        };
-        for date in series.dates_between(from_date, to_date, MAX_SCAN_OCCURRENCES) {
-            let Some(start) = meeting_start_wall_with(item, date, wall) else {
+    for prepared in meetings.iter_mut() {
+        let lead = prepared.lead;
+        let dates = prepared
+            .series
+            .dates_between(from_date, to_date, MAX_SCAN_OCCURRENCES);
+        for date in dates {
+            let Some(start) = prepared.start_wall_with(date, wall) else {
                 continue;
             };
             let at = start.timestamp;
             let start_time = start.local.time();
-            let key = meeting_key(&item.id, date);
+            let key = meeting_key(&prepared.item.id, date);
             // Each moment is paired with the lead it represents; the start
             // itself (lead 0) is the latest moment. Every matched moment is
             // spent so none can replay, but only the latest one is shown.
@@ -194,7 +243,12 @@ pub(super) fn due_meeting_reminders_with<W: WallClock + ?Sized>(
                 }
             }
             if let Some((_, lead_secs)) = latest {
-                out.push(meeting_reminder(item, date, start_time, lead_secs));
+                out.push(meeting_reminder(
+                    prepared.item,
+                    date,
+                    start_time,
+                    lead_secs,
+                ));
             }
         }
     }
@@ -204,24 +258,30 @@ pub(super) fn due_meeting_reminders_with<W: WallClock + ?Sized>(
 /// Spend past meeting moments when reminders are re-enabled so a moment that
 /// came due while disabled stays silent. Only occurrences around `today` can
 /// produce moments inside the due window, so this stays bounded.
-pub(super) fn skip_past_meetings(
-    meetings: &[MeetingItem],
+pub(super) fn skip_past_meetings_prepared_with<W: WallClock + ?Sized>(
+    meetings: &mut [PreparedMeeting<'_>],
     now: i64,
-    lead_seconds: i64,
     fired: &mut FiredSet,
+    wall: &W,
     today: NaiveDate,
 ) {
-    let (from_date, to_date) = scan_date_range(today, max_meeting_lead(meetings, lead_seconds));
-    for item in meetings {
-        let lead = meeting_lead_seconds_for(item, lead_seconds).max(0);
-        let Some(series) = MeetingSeries::from_item(item) else {
-            continue;
-        };
-        for date in series.dates_between(from_date, to_date, MAX_SCAN_OCCURRENCES) {
-            let Some(at) = meeting_start_at(item, date) else {
+    let max_lead = meetings
+        .iter()
+        .map(|meeting| meeting.lead)
+        .max()
+        .unwrap_or(0);
+    let (from_date, to_date) = scan_date_range(today, max_lead);
+    for prepared in meetings.iter_mut() {
+        let lead = prepared.lead;
+        let dates = prepared
+            .series
+            .dates_between(from_date, to_date, MAX_SCAN_OCCURRENCES);
+        for date in dates {
+            let Some(start) = prepared.start_wall_with(date, wall) else {
                 continue;
             };
-            let key = meeting_key(&item.id, date);
+            let at = start.timestamp;
+            let key = meeting_key(&prepared.item.id, date);
             for moment in [at.saturating_sub(lead), at] {
                 if moment <= now {
                     fired.insert(&key, moment);
@@ -231,29 +291,26 @@ pub(super) fn skip_past_meetings(
     }
 }
 
-pub(super) fn next_meeting_wake_with<W: WallClock + ?Sized>(
-    meetings: &[MeetingItem],
+pub(super) fn next_meeting_wake_prepared_with<W: WallClock + ?Sized>(
+    meetings: &mut [PreparedMeeting<'_>],
     now: i64,
-    lead_seconds: i64,
     fired: &FiredSet,
     wall: &W,
     today: NaiveDate,
 ) -> Option<i64> {
     let mut soonest: Option<i64> = None;
-    for item in meetings {
-        let lead = meeting_lead_seconds_for(item, lead_seconds).max(0);
-        let Some(series) = MeetingSeries::from_item(item) else {
-            continue;
-        };
+    for prepared in meetings.iter_mut() {
+        let lead = prepared.lead;
         let mut from = today;
         for _ in 0..MAX_NEXT_OCCURRENCES {
-            let Some(date) = series.next_on_or_after(from) else {
+            let Some(date) = prepared.series.next_on_or_after(from) else {
                 break;
             };
-            let Some(at) = meeting_start_at_with(item, date, wall) else {
+            let Some(start) = prepared.start_wall_with(date, wall) else {
                 break;
             };
-            let key = meeting_key(&item.id, date);
+            let at = start.timestamp;
+            let key = meeting_key(&prepared.item.id, date);
             let mut candidate: Option<i64> = None;
             for moment in [at.saturating_sub(lead), at] {
                 if moment > now && !fired.contains(&key, moment) {

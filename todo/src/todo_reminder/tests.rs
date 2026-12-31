@@ -192,6 +192,100 @@ impl WallClock for FakeWall {
     }
 }
 
+#[derive(Default)]
+struct CountingWall {
+    resolves: std::cell::RefCell<std::collections::HashMap<NaiveDateTime, usize>>,
+    calls: std::cell::Cell<usize>,
+}
+
+impl WallClock for CountingWall {
+    fn resolve(&self, naive: NaiveDateTime) -> LocalResult<DateTime<FixedOffset>> {
+        *self.resolves.borrow_mut().entry(naive).or_default() += 1;
+        self.calls.set(self.calls.get() + 1);
+        FakeWall.resolve(naive)
+    }
+}
+
+#[test]
+fn prepared_schedule_resolves_each_item_and_meeting_start_once_per_pass() {
+    let wall = CountingWall::default();
+    let todo = item("t", Some("2026-03-08"), Some("10:00"));
+    let meet = meeting("m", "2026-03-08", "02:30", "daily");
+    let day = date(2026, 3, 8);
+    let now = FakeWall::instant(2026, 3, 8, 3, 30, -4).timestamp();
+    let mut fired = FiredSet::default();
+    let todos = [todo];
+    let meetings = [meet];
+    let mut schedule = PreparedSchedule::new(&todos, &meetings, 900, &wall, Some(day));
+    let due = schedule.due(now, &mut fired, &wall);
+    assert_eq!(due.len(), 1, "顺延后的会议应在到点触发");
+    let _ = schedule.next_wake(now, &fired, &wall);
+    assert!(wall.calls.get() > 0);
+    assert!(
+        wall.resolves.borrow().values().all(|&count| count == 1),
+        "pass 与 next_wake 必须复用同一解析结果: {:?}",
+        wall.resolves.borrow()
+    );
+    assert_eq!(
+        wall.resolves
+            .borrow()
+            .get(&day.and_hms_opt(10, 0, 0).unwrap()),
+        Some(&1),
+        "待办截止时间只解析一次"
+    );
+    assert_eq!(
+        wall.resolves
+            .borrow()
+            .get(&day.and_hms_opt(2, 30, 0).unwrap()),
+        Some(&1),
+        "会议开始时间只解析一次"
+    );
+}
+
+#[test]
+fn fired_set_contains_is_read_only_and_prune_keeps_active_ids() {
+    let mut fired = FiredSet::default();
+    assert!(!fired.contains("todo", 10));
+    assert!(fired.seen.is_empty(), "查询不应插入条目");
+    fired.insert("todo", 10);
+    fired.insert("todo", 20);
+    assert!(fired.contains("todo", 10));
+    assert!(!fired.contains("todo", 30));
+    assert!(!fired.contains("other", 10));
+    fired.prune(20 + 7 * 86400);
+    assert!(!fired.contains("todo", 10));
+    assert!(fired.contains("todo", 20));
+    assert_eq!(fired.seen.len(), 1);
+}
+
+#[test]
+fn prepared_pass_scales_to_thousands_of_due_items() {
+    let base = due_at(&item("base", Some("2026-12-10"), Some("12:00:00"))).unwrap();
+    let items: Vec<TodoItem> = (0..2000)
+        .map(|index| {
+            let mut task = item(
+                &format!("bulk-{index}"),
+                Some("2026-12-10"),
+                Some("12:00:00"),
+            );
+            task.reminder_lead_seconds = Some(index % 600);
+            task
+        })
+        .collect();
+    let now = base - 3600;
+    let today = local_date_at(now);
+    let mut fired = FiredSet::default();
+    let started = std::time::Instant::now();
+    let mut schedule = PreparedSchedule::new(&items, &[], 900, &Local, today);
+    assert!(schedule.due(now, &mut fired, &Local).is_empty());
+    assert_eq!(schedule.next_wake(now, &fired, &Local), Some(base - 599));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "2000 条待办的单次解析与唤醒计算耗时过长: {elapsed:?}"
+    );
+}
+
 #[test]
 fn dst_fold_takes_earlier_and_gap_shifts_forward() {
     let wall = FakeWall;

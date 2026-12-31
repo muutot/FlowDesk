@@ -75,24 +75,17 @@ pub(super) async fn run_with_list<F, G, H, C>(
         // next-wake calculation; only the remaining sleep reads the clock again.
         let now = clock();
         fired.prune(now);
-        for reminder in pass(
+        let mut schedule = PreparedSchedule::new(
             &items,
             &meeting_items,
-            current,
-            now,
-            &mut was_enabled,
-            &mut fired,
-        ) {
+            current.lead_seconds(),
+            &Local,
+            local_date_at(now),
+        );
+        for reminder in pass_prepared(&mut schedule, current, now, &mut was_enabled, &mut fired) {
             notify(reminder);
         }
-        let sleep = next_sleep(
-            &items,
-            &meeting_items,
-            now,
-            current.lead_seconds(),
-            &fired,
-            clock(),
-        );
+        let sleep = next_sleep_prepared(&mut schedule, now, &fired, clock());
         tokio::select! {
             _ = tokio::time::sleep(sleep) => {}
             // All senders live as long as the application, so a closed

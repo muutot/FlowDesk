@@ -16,6 +16,7 @@ impl WallClock for Local {
 
 /// A wall-clock time resolved to both its real instant and the local wall time
 /// it actually lands on (they differ only when the input falls in a DST gap).
+#[derive(Clone, Copy)]
 pub(super) struct ResolvedWall {
     pub(super) timestamp: i64,
     pub(super) local: NaiveDateTime,
