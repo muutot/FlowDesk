@@ -11,8 +11,8 @@ pub(super) fn import_json(store: &TodoStore, text: &str) -> Result<usize, String
     let mut items = validated_items(text)?;
     sort_items(&mut items);
     let count = items.len();
-    let mut current = store.items.lock();
-    commit(store, &mut current, items)?;
+    let _commit = store.commit_lock.lock();
+    commit(store, items)?;
     Ok(count)
 }
 
@@ -33,9 +33,9 @@ pub(super) fn import_json_with_snapshot(store: &TodoStore, text: &str) -> Result
     let mut items = validated_items(text)?;
     sort_items(&mut items);
     let count = items.len();
-    let mut current = store.items.lock();
-    write_snapshot_locked(store, &current)?;
-    commit(store, &mut current, items)?;
+    let _commit = store.commit_lock.lock();
+    write_snapshot(store)?;
+    commit(store, items)?;
     clear_load_failure(store);
     Ok(count)
 }
@@ -48,10 +48,10 @@ pub(super) fn restore_todos_snapshot(store: &TodoStore) -> Result<usize, String>
     let mut items = validated_items(&text)?;
     sort_items(&mut items);
     let count = items.len();
-    let mut current = store.items.lock();
+    let _commit = store.commit_lock.lock();
     if store.read_only.load(std::sync::atomic::Ordering::Relaxed) {
         let backup = backup_unreadable_file(&store.file)?;
-        if let Err(error) = commit(store, &mut current, items) {
+        if let Err(error) = commit(store, items) {
             if let Some(backup) = backup {
                 let _ = fs::remove_file(&store.file);
                 let _ = fs::rename(&backup, &store.file);
@@ -61,7 +61,7 @@ pub(super) fn restore_todos_snapshot(store: &TodoStore) -> Result<usize, String>
         clear_load_failure(store);
         Ok(count)
     } else {
-        commit(store, &mut current, items)?;
+        commit(store, items)?;
         clear_load_failure(store);
         Ok(count)
     }

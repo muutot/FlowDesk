@@ -77,6 +77,7 @@ pub(super) fn load(file: PathBuf) -> TodoStore {
     TodoStore {
         file,
         items: Mutex::new(items),
+        commit_lock: Mutex::new(()),
         seq: AtomicU64::new(0),
         changed,
         read_only: AtomicBool::new(read_only),
@@ -120,9 +121,14 @@ pub(super) fn subscribe(store: &TodoStore) -> watch::Receiver<u64> {
     store.changed.subscribe()
 }
 
-pub(super) fn commit(store: &TodoStore, items: &mut Vec<TodoItem>, next: Vec<TodoItem>) -> Result<(), String> {
+/// Persist `next` outside the items mutex and then install it in memory.
+/// Callers must hold `commit_lock` (and must not hold the items guard), which
+/// keeps build/persist/install order identical to commit order without making
+/// readers wait for JSON serialization or disk I/O. A failed write leaves the
+/// live list and subscribers untouched.
+pub(super) fn commit(store: &TodoStore, next: Vec<TodoItem>) -> Result<(), String> {
     persist(store, &next)?;
-    *items = next;
+    *store.items.lock() = next;
     store.changed.send_modify(|revision| *revision += 1);
     Ok(())
 }
@@ -138,11 +144,16 @@ pub(super) fn persist(store: &TodoStore, items: &[TodoItem]) -> Result<(), Strin
     Ok(())
 }
 
-pub(super) fn write_snapshot_locked(store: &TodoStore, current: &[TodoItem]) -> Result<(), String> {
+/// Write the exact current file bytes as the import recovery snapshot, or
+/// serialize the in-memory list when the file does not exist yet. Callers
+/// must hold `commit_lock`; the items mutex is only taken briefly to clone a
+/// missing-file fallback, never across JSON serialization or disk I/O.
+pub(super) fn write_snapshot(store: &TodoStore) -> Result<(), String> {
     let text = match fs::read(&store.file) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            TodoFileOut { version: TODO_SCHEMA_VERSION, items: &current }.to_json()?.into_bytes()
+            let items = store.items.lock().clone();
+            TodoFileOut { version: TODO_SCHEMA_VERSION, items: &items }.to_json()?.into_bytes()
         }
         Err(e) => return Err(e.to_string()),
     };

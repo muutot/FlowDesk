@@ -300,6 +300,11 @@ pub struct StoreHealth {
 pub struct TodoStore {
     file: PathBuf,
     items: Mutex<Vec<TodoItem>>,
+    /// Serializes mutations from reading the list through persisting and
+    /// installing the next list. The items mutex is held only to clone or
+    /// swap the in-memory list, never across serialization and disk I/O, so
+    /// readers and the reminder scheduler do not wait for a rewrite.
+    commit_lock: Mutex<()>,
     /// Bumped per `create` so two items made in the same millisecond still get
     /// distinct ids; a fresh process starts again at 0 and the timestamp part
     /// keeps it unique across runs.
@@ -419,8 +424,8 @@ impl TodoStore {
     pub fn clear_done(&self) -> Result<u32, String> { archive::clear_done(self) }
 
     /// Clear completed, unarchived todos after writing a recovery point beside
-    /// todos.json. The list lock covers the count, snapshot and commit, and a
-    /// snapshot failure aborts before anything is cleared. The snapshot is
+    /// todos.json. The commit lock covers the count, snapshot and commit, and
+    /// a snapshot failure aborts before anything is cleared. The snapshot is
     /// one-shot: a later import or clear overwrites it.
     pub fn clear_done_with_snapshot(&self) -> Result<u32, String> { archive::clear_done_with_snapshot(self) }
 

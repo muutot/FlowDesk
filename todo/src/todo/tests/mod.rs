@@ -10,6 +10,7 @@ mod sort;
 mod scale;
 mod recurrence;
 mod store_health;
+mod concurrency;
 
 /// Workspace tests run in many processes and threads: make each helper
 /// directory unique process-wide so no two workers share a Windows file.
