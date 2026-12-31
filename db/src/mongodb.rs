@@ -62,7 +62,11 @@ use secure_transfer::*;
 
 pub struct MongoBackend {
     rt: Runtime,
-    client: mongodb::Client,
+    /// `None` when the configured URI could not be parsed. `client_error`
+    /// keeps the parse error so readiness checks surface the configuration
+    /// error instead of dialing a dummy host.
+    client: Option<mongodb::Client>,
+    client_error: Option<String>,
     db_name: String,
     collection_name: String,
     /// When `Some`, per-key and per-app backups are encrypted (AES-256-GCM)

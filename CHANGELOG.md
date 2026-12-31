@@ -21,6 +21,7 @@
 - (database) 修复 SQLite 主库 + MongoDB 备份模式下，导入前备份存在未同步的脏日期时直接重放导入增量、随后清除脏标记导致备份与主库永久分叉的问题：远端备份镜像改为读取主库最终全天状态并以幂等整日快照写入（计数、峰值与应用统计一并覆盖），备份不可用或写入失败时保留日期待重连补偿；补充陈旧备份合并导入与备份镜像失败保持脏标记的回归测试。
 - (runtime) 修复导入备份成功替换内存快照后未通知变更订阅者，导致悬浮总览、桌面其他窗口与 SSE 事件在下次输入/保存/刷新前保持旧统计的问题；导入与网络流量导入的失败路径及首次落盘失败路径现在同样通知订阅者并唤醒网络采样，网络导入失败时先恢复暂停状态再传播错误；补充导入成功/失败通知与唤醒、网络导入失败恢复暂停的回归测试。
 - (api) 修复 MongoDB 主库不可用、兼容 API 读请求回退本地 fallback 数据时静默返回 200、调用方无法区分完整与部分数据的问题：`/history`、`/api/daily-totals`、`/api/daily-summary`、`/api/daily-app-stats` 在回退读取时携带 `X-FlowDesk-Degraded: true` 响应头，`/keycounts` 在加载 fallback 日基础统计时同样标记，`/events` 在对应计数前发送 `event: degraded` 事件；数据库 checked 读取新增逐次返回降级状态而不依赖全局标记；README 补充说明；补充降级回退响应头与 keycounts/SSE 降级事件回归测试。
+- (database) 修复 MongoDB 连接 URI 构造与客户端初始化问题：`build_uri` 对 `replicaSet`/`authSource`/`appName` 进行百分号编码并结构化追加一次超时参数，避免取值包含保留字符或 `connectTimeoutMS=` 文本时破坏 URI 或重复参数；URI 解析失败时不再安装指向 `127.0.0.1:1` 的假客户端，`ensure_ready`/`try_ping` 直接返回明确的配置解析错误；补充 URI 编码与非法 URI 离线回归测试。
 
 ## [4.0.2]
 

@@ -30,32 +30,30 @@ pub fn build_uri(cfg: &MongoConfig) -> String {
 
     if let Some(replica_set) = &cfg.replica_set {
         if !replica_set.is_empty() {
-            params.push(format!("replicaSet={}", replica_set));
+            params.push(format!("replicaSet={}", url_encode(replica_set)));
         }
     }
 
     if !cfg.auth_source.is_empty() {
-        params.push(format!("authSource={}", cfg.auth_source));
+        params.push(format!("authSource={}", url_encode(&cfg.auth_source)));
     }
 
     if let Some(app_name) = &cfg.app_name {
         if !app_name.is_empty() {
-            params.push(format!("appName={}", app_name));
+            params.push(format!("appName={}", url_encode(app_name)));
         }
     }
 
-    if !params.is_empty() {
-        result.push_str(&format!("?{}", params.join("&")));
-    }
+    // Timeouts are structured config fields, so append them directly instead
+    // of scanning the whole URI for substrings that credentials or appName
+    // could contain.
+    params.push(format!("connectTimeoutMS={}", cfg.connect_timeout_ms));
+    params.push(format!(
+        "serverSelectionTimeoutMS={}",
+        cfg.server_selection_timeout_ms
+    ));
 
-    if !result.contains("connectTimeoutMS") {
-        let sep = if result.contains('?') { "&" } else { "?" };
-        result.push_str(&format!("{}connectTimeoutMS={}", sep, cfg.connect_timeout_ms));
-    }
-    if !result.contains("serverSelectionTimeoutMS") {
-        let sep = if result.contains('?') { "&" } else { "?" };
-        result.push_str(&format!("{}serverSelectionTimeoutMS={}", sep, cfg.server_selection_timeout_ms));
-    }
+    result.push_str(&format!("?{}", params.join("&")));
 
     result
 }
@@ -133,5 +131,50 @@ mod tests {
         let uri = build_uri(&cfg);
         assert!(uri.contains("connectTimeoutMS=3000"), "{uri}");
         assert!(uri.contains("serverSelectionTimeoutMS=5000"), "{uri}");
+    }
+
+    #[test]
+    fn build_uri_encodes_query_values_and_appends_timeouts_once() {
+        use std::collections::HashMap;
+        let cfg = MongoConfig {
+            protocol: "mongodb".into(),
+            database: "flowdesk".into(),
+            username: Some("user".into()),
+            password: Some("p@ss connectTimeoutMS=1".into()),
+            auth_source: "a/b".into(),
+            ssl: true,
+            replica_set: Some("rs 1&x".into()),
+            app_name: Some("FlowDesk 桌面 & connectTimeoutMS=1".into()),
+            hosts: Some(vec!["localhost:27017".into()]),
+            connect_timeout_ms: 3000,
+            server_selection_timeout_ms: 5000,
+            collection: "daily_stats".into(),
+            fallback: None,
+            sync: None,
+        };
+        let uri = build_uri(&cfg);
+        assert!(uri.contains("replicaSet=rs%201%26x"), "{uri}");
+        assert!(uri.contains("authSource=a%2Fb"), "{uri}");
+        assert!(
+            uri.contains("appName=FlowDesk%20%E6%A1%8C%E9%9D%A2%20%26%20connectTimeoutMS%3D1"),
+            "{uri}"
+        );
+        let (_, query) = uri.split_once('?').expect("query string");
+        let params: HashMap<&str, &str> = query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .collect();
+        assert_eq!(params.get("connectTimeoutMS"), Some(&"3000"), "{uri}");
+        assert_eq!(
+            params.get("serverSelectionTimeoutMS"),
+            Some(&"5000"),
+            "{uri}"
+        );
+        assert_eq!(query.matches("connectTimeoutMS=").count(), 1, "{uri}");
+        assert_eq!(
+            query.matches("serverSelectionTimeoutMS=").count(),
+            1,
+            "{uri}"
+        );
     }
 }

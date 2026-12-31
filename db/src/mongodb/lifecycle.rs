@@ -46,36 +46,26 @@ impl MongoBackend {
 
         let rt = Runtime::new().expect("Failed to create tokio runtime for MongoDB");
 
-        let client = match rt.block_on(async { mongodb::Client::with_uri_str(&uri).await }) {
-            Ok(c) => c,
-            Err(e) => {
-                let err = format!("{e}");
-                twarn!("mongodb", "\n⚠ Failed to create MongoDB client: {err}");
-                twarn!("mongodb", "The application will retry on each data save.");
-                let client = rt
-                    .block_on(async {
-                        mongodb::Client::with_uri_str(
-                            "mongodb://127.0.0.1:1/?serverSelectionTimeoutMS=1",
-                        )
-                        .await
-                    })
-                    .expect("placeholder URI is valid");
-                return Self {
-                    rt,
-                    client,
-                    db_name: cfg.database.clone(),
-                    collection_name: cfg.collection.clone(),
-                    sync,
-                    initialized: AtomicBool::new(false),
-                };
-            }
-        };
+        let (client, client_error) =
+            match rt.block_on(async { mongodb::Client::with_uri_str(&uri).await }) {
+                Ok(c) => (Some(c), None),
+                Err(e) => {
+                    let err = format!("invalid MongoDB client URI: {e}");
+                    twarn!("mongodb", "\n⚠ Failed to create MongoDB client: {err}");
+                    twarn!(
+                        "mongodb",
+                        "Fix the MongoDB host/URI settings in config.json and restart FlowDesk."
+                    );
+                    (None, Some(err))
+                }
+            };
 
         let db_name = cfg.database.clone();
         let collection_name = cfg.collection.clone();
         Self {
             rt,
             client,
+            client_error,
             db_name,
             collection_name,
             sync,
@@ -83,8 +73,28 @@ impl MongoBackend {
         }
     }
 
+    /// Resolve the parsed MongoDB client or the URI configuration error.
+pub(super)     fn mongo_client(&self) -> Result<&mongodb::Client, String> {
+        match self.client.as_ref() {
+            Some(client) => Ok(client),
+            None => Err(self
+                .client_error
+                .clone()
+                .unwrap_or_else(|| "MongoDB client is unavailable".to_string())),
+        }
+    }
+
+    /// Collection helpers are only reached after `ensure_ready` succeeded;
+    /// a missing client here is a programming error, never a runtime state.
+    pub(super) fn collection_client(&self) -> &mongodb::Client {
+        self.client
+            .as_ref()
+            .expect("MongoDB client used before successful initialization")
+    }
+
 pub(super)     fn ping_with_timeout(&self, timeout: Duration) -> Result<(), String> {
-        let db = self.client.database(&self.db_name);
+        let client = self.mongo_client()?;
+        let db = client.database(&self.db_name);
         self.rt.block_on(async {
             match tokio::time::timeout(timeout, db.run_command(doc! { "ping": 1 })).await {
                 Ok(Ok(_)) => Ok(()),
@@ -98,6 +108,9 @@ pub(super)     fn ping_with_timeout(&self, timeout: Duration) -> Result<(), Stri
     }
 
 pub(super)     fn ensure_initialized(&self) -> Result<(), String> {
+        if let Err(err) = self.mongo_client() {
+            return Err(err);
+        }
         if self.initialized.load(Ordering::Acquire) {
             return Ok(());
         }
@@ -155,7 +168,7 @@ pub(super)     fn init_db(&self) -> Result<(), String> {
     /// Create the indexes required by summary/app/secure collections. Errors
     /// are logged explicitly per index instead of being silently discarded.
 pub(super)     fn ensure_indexes(&self, secure: bool) {
-        let db = self.client.database(&self.db_name);
+        let db = self.collection_client().database(&self.db_name);
         for (collection_name, keys, unique) in
             required_index_specs(&self.collection_name, secure)
         {
@@ -225,28 +238,28 @@ pub(super)     fn cleanup_duplicate_summaries(&self) -> Result<(), String> {
     }
 
 pub(super)     fn raw_collection(&self) -> mongodb::Collection<Document> {
-        self.client
+        self.collection_client()
             .database(&self.db_name)
             .collection(&self.collection_name)
     }
 
     /// Per-day peak-summary companion collection (always plaintext).
 pub(super)     fn summary_collection(&self) -> mongodb::Collection<FlatSummary> {
-        self.client
+        self.collection_client()
             .database(&self.db_name)
             .collection(&format!("{}_summary", self.collection_name))
     }
 
     /// Per-day, per-app companion collection (plaintext, non-secure mode only).
 pub(super)     fn app_stats_collection(&self) -> mongodb::Collection<AppStatDoc> {
-        self.client
+        self.collection_client()
             .database(&self.db_name)
             .collection(&format!("{}_app", self.collection_name))
     }
 
     /// Idempotency markers for Merge app-stats imports (plaintext mode).
 pub(super)     fn applied_ops_collection(&self) -> mongodb::Collection<Document> {
-        self.client
+        self.collection_client()
             .database(&self.db_name)
             .collection(&format!("{}_applied_ops", self.collection_name))
     }
@@ -255,7 +268,7 @@ pub(super)     fn applied_ops_collection(&self) -> mongodb::Collection<Document>
 pub(super)     fn secure_ops(&self) -> Option<SecureOps<'_>> {
         self.sync.as_ref().map(|sync| SecureOps {
             sync,
-            client: &self.client,
+            client: self.collection_client(),
             rt: &self.rt,
             db_name: &self.db_name,
             collection_name: &self.collection_name,

@@ -374,7 +374,7 @@ fn assert_index(
     unique: bool,
 ) {
     let col = backend
-        .client
+        .collection_client()
         .database(&backend.db_name)
         .collection::<Document>(collection);
     let indexes: Vec<(Document, bool)> = backend.rt.block_on(async {
@@ -408,7 +408,7 @@ fn init_db_creates_required_indexes_and_unique_summary() {
     let col = backend.collection_name.clone();
     let summary_col = format!("{col}_summary");
     let raw_summary = backend
-        .client
+        .collection_client()
         .database(&db_name)
         .collection::<Document>(&summary_col);
     // Seed duplicate summary rows BEFORE init_db runs so the cleanup path

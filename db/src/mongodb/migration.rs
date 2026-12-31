@@ -14,7 +14,7 @@ pub(super)     fn initialize_secure_vault(&self) -> Result<(), String> {
             return Ok(());
         }
         let meta = self
-            .client
+            .collection_client()
             .database(&self.db_name)
             .collection::<Document>(&format!("{}_meta", self.collection_name));
         let meta_doc = self.rt.block_on(async {
@@ -62,7 +62,7 @@ pub(super)     fn migrate_secure_blobs(&self) {
             return;
         };
         let meta = self
-            .client
+            .collection_client()
             .database(&self.db_name)
             .collection::<mongodb::bson::Document>(&format!("{}_meta", self.collection_name));
         let (v3_done, v4_done) = self.rt.block_on(async {
@@ -94,7 +94,7 @@ pub(super)     fn migrate_secure_blobs(&self) {
             let mut failures = 0usize;
             for (collection_name, kind) in &collections {
                 let col = self
-                    .client
+                    .collection_client()
                     .database(&self.db_name)
                     .collection::<Document>(collection_name);
                 let mut cursor = match col.find(doc! {}).await {
