@@ -135,3 +135,12 @@ pub struct ActivityBase {
     pub(super) summary: ActivitySummary,
     pub(super) coverage: Option<String>,
 }
+
+impl ActivityBase {
+    /// Drop per-day activity points when caching an aggregate-only report
+    /// (ranges over `MAX_COMPARE_DAYS` never return them). Aggregate totals,
+    /// hourly bins, apps and sessions remain intact.
+    pub fn discard_daily_details(&mut self) {
+        self.summary.daily.clear();
+    }
+}

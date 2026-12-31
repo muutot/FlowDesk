@@ -34,6 +34,11 @@ pub(super) struct PersistedPeriod {
     pub(super) apps: HashMap<String, (u64, u64)>,
     pub(super) peaks: (u64, u64),
     pub(super) peaks_by_day: HashMap<String, (u64, u64)>,
+    pub(super) active_days: usize,
+    /// Long ranges (> MAX_COMPARE_DAYS) are cached without per-day maps
+    /// except the few dates that can receive the live overlay.
+    pub(super) aggregate_only: bool,
+    pub(super) overlay_dates: std::collections::HashSet<String>,
     pub(super) activity: crate::analytics::ActivityBase,
     pub(super) degraded: bool,
 }
@@ -414,6 +419,7 @@ impl Runtime {
         &self,
         start: &str,
         end: &str,
+        overlay_dates: &std::collections::HashSet<String>,
     ) -> Result<Arc<PersistedPeriod>, String> {
         // One wide-table scan each for stats and apps feeds both the per-day
         // maps and the pre-aggregated range totals. The database lock is
@@ -437,13 +443,30 @@ impl Runtime {
             )
         };
         let activity = self.activity.lock().persisted_base(start, end)?;
-        Ok(Arc::new(Self::assemble_persisted_period(
+        let mut period = Self::assemble_persisted_period(
             stats_by_day,
             apps_by_day,
             peaks_by_day,
             activity,
             degraded,
-        )))
+        );
+        let (a, b) = analytics::validate_range(start, end)?;
+        if (b - a).num_days() + 1 > analytics::MAX_COMPARE_DAYS {
+            period.aggregate_only = true;
+            period.overlay_dates = overlay_dates.clone();
+            Self::retain_overlay_days(&mut period, overlay_dates);
+            period.activity.discard_daily_details();
+        }
+        Ok(Arc::new(period))
+    }
+    fn retain_overlay_days(
+        period: &mut PersistedPeriod,
+        overlay_dates: &std::collections::HashSet<String>,
+    ) {
+        period.stats_by_day.retain(|date, _| overlay_dates.contains(date));
+        period.apps_by_day.retain(|date, _| overlay_dates.contains(date));
+        period.daily.retain(|date, _| overlay_dates.contains(date));
+        period.peaks_by_day.retain(|date, _| overlay_dates.contains(date));
     }
     fn assemble_persisted_period(
         stats_by_day: HashMap<String, HashMap<String, u64>>,
@@ -473,6 +496,7 @@ impl Runtime {
             peaks.0 = peaks.0.max(k);
             peaks.1 = peaks.1.max(c);
         }
+        let active_days = daily.values().filter(|total| **total > 0).count();
         PersistedPeriod {
             stats_by_day,
             apps_by_day,
@@ -481,6 +505,9 @@ impl Runtime {
             apps,
             peaks,
             peaks_by_day,
+            active_days,
+            aggregate_only: false,
+            overlay_dates: std::collections::HashSet::new(),
             activity,
             degraded,
         }
@@ -489,6 +516,7 @@ impl Runtime {
         old: &PersistedPeriod,
         updates: &[(String, PersistedDayStats)],
         activity: crate::analytics::ActivityBase,
+        overlay_dates: &std::collections::HashSet<String>,
     ) -> PersistedPeriod {
         let mut stats_by_day = old.stats_by_day.clone();
         let mut apps_by_day = old.apps_by_day.clone();
@@ -496,7 +524,12 @@ impl Runtime {
         let mut daily = old.daily.clone();
         let mut apps = old.apps.clone();
         let mut peaks_by_day = old.peaks_by_day.clone();
+        let mut active_days = old.active_days;
         for (date, day) in updates {
+            let previous_total = daily.get(date).copied().unwrap_or(0);
+            if previous_total > 0 {
+                active_days = active_days.saturating_sub(1);
+            }
             if let Some(previous) = old.stats_by_day.get(date) {
                 for (key, value) in previous {
                     if let Some(total) = counts.get_mut(key) {
@@ -518,12 +551,16 @@ impl Runtime {
             }
             apps.retain(|_, (keys, clicks)| *keys > 0 || *clicks > 0);
             peaks_by_day.remove(date);
+            let total: u64 = day.stats.values().sum();
             if !day.stats.is_empty() {
-                daily.insert(date.clone(), day.stats.values().sum());
+                daily.insert(date.clone(), total);
                 for (key, value) in &day.stats {
                     *counts.entry(key.clone()).or_insert(0) += *value;
                 }
                 stats_by_day.insert(date.clone(), day.stats.clone());
+            }
+            if total > 0 {
+                active_days += 1;
             }
             if !day.apps.is_empty() {
                 for (app, &(keys, clicks)) in &day.apps {
@@ -542,7 +579,7 @@ impl Runtime {
             peaks.0 = peaks.0.max(k);
             peaks.1 = peaks.1.max(c);
         }
-        PersistedPeriod {
+        let mut period = PersistedPeriod {
             stats_by_day,
             apps_by_day,
             counts,
@@ -550,17 +587,29 @@ impl Runtime {
             apps,
             peaks,
             peaks_by_day,
+            active_days,
+            aggregate_only: old.aggregate_only,
+            overlay_dates: if old.aggregate_only {
+                overlay_dates.clone()
+            } else {
+                std::collections::HashSet::new()
+            },
             activity,
             degraded: old.degraded,
+        };
+        if old.aggregate_only {
+            Self::retain_overlay_days(&mut period, overlay_dates);
         }
+        period
     }
-    pub(super)     fn persisted_period(
+    pub(super) fn persisted_period(
         &self,
         start: &str,
         end: &str,
         persist_revision: u64,
+        overlay_dates: &std::collections::HashSet<String>,
     ) -> Result<Arc<PersistedPeriod>, String> {
-        let (cached, changed_dates) = {
+        let (cached, changed_dates, overlay_missing) = {
             let cache = self.history_cache.lock();
             if let Some(entry) = cache
                 .iter()
@@ -572,19 +621,39 @@ impl Runtime {
                         end,
                         entry.persist_revision,
                     );
-                    if changed.is_empty() {
+                    let overlay_missing = entry.period.aggregate_only
+                        && !overlay_dates
+                            .iter()
+                            .all(|date| entry.period.overlay_dates.contains(date));
+                    if changed.is_empty() && !overlay_missing {
                         return Ok(entry.period.clone());
                     }
-                    (Some((entry.persist_revision, entry.period.clone())), changed)
+                    (
+                        Some((entry.persist_revision, entry.period.clone())),
+                        changed,
+                        overlay_missing,
+                    )
                 } else {
-                    (None, Vec::new())
+                    (None, Vec::new(), false)
                 }
             } else {
-                (None, Vec::new())
+                (None, Vec::new(), false)
             }
         };
+        let can_patch = match cached.as_ref() {
+            Some((_, old)) => {
+                !changed_dates.is_empty()
+                    && changed_dates.len() <= 8
+                    && (!old.aggregate_only
+                        || (!overlay_missing
+                            && changed_dates
+                                .iter()
+                                .all(|date| old.overlay_dates.contains(date))))
+            }
+            None => false,
+        };
         let period = match cached {
-            Some((_, old)) if !changed_dates.is_empty() && changed_dates.len() <= 8 => {
+            Some((_, old)) if can_patch => {
                 // A save usually writes one day. Refresh only that day's wide
                 // tables and rebuild the activity rollup from cached day
                 // fragments instead of rescanning the full report range.
@@ -600,13 +669,16 @@ impl Runtime {
                     }
                     (updates, degraded)
                 };
-                let activity = self.activity.lock().persisted_base(start, end)?;
+                let mut activity = self.activity.lock().persisted_base(start, end)?;
+                if old.aggregate_only {
+                    activity.discard_daily_details();
+                }
                 let mut period =
-                    Self::apply_persisted_day_updates(&old, &updates, activity);
+                    Self::apply_persisted_day_updates(&old, &updates, activity, overlay_dates);
                 period.degraded = degraded;
                 Arc::new(period)
             }
-            _ => self.build_persisted_period(start, end)?,
+            _ => self.build_persisted_period(start, end, overlay_dates)?,
         };
         if !period.degraded {
             let mut cache = self.history_cache.lock();
@@ -623,7 +695,7 @@ impl Runtime {
         }
         Ok(period)
     }
-pub(super)     fn period(&self, start: &str, end: &str) -> Result<Value, String> {
+    pub(super) fn period(&self, start: &str, end: &str) -> Result<Value, String> {
         // Persisted history and live deltas are captured with one consistent
         // persist revision; concurrent flush/import is excluded by operation.
         let (
@@ -663,11 +735,21 @@ pub(super)     fn period(&self, start: &str, end: &str) -> Result<Value, String>
             .map(|(date, counts)| (date, counts))
             .collect();
         let live_snapshot = json!({"revision": live_revision, "days": live_days});
-        let history = self.persisted_period(start, end, persist_revision)?;
+        let overlay_dates: std::collections::HashSet<String> = live_counts
+            .iter()
+            .map(|(date, _)| date.clone())
+            .chain(live_apps.iter().map(|(date, _)| date.clone()))
+            .collect();
+        let history = self.persisted_period(start, end, persist_revision, &overlay_dates)?;
         let mut counts = history.counts.clone();
         let mut daily = history.daily.clone();
         let mut apps = history.apps.clone();
+        let mut active_days = history.active_days;
         for (date, live) in live_counts {
+            let previous_total = daily.get(&date).copied().unwrap_or(0);
+            if previous_total > 0 {
+                active_days = active_days.saturating_sub(1);
+            }
             if let Some(persisted) = history.stats_by_day.get(&date) {
                 for (k, v) in persisted {
                     if let Some(n) = counts.get_mut(k) {
@@ -678,7 +760,11 @@ pub(super)     fn period(&self, start: &str, end: &str) -> Result<Value, String>
             for (k, v) in &live {
                 *counts.entry(k.clone()).or_insert(0) += v;
             }
-            daily.insert(date, live.values().sum());
+            let total: u64 = live.values().sum();
+            if total > 0 {
+                active_days += 1;
+            }
+            daily.insert(date, total);
         }
         for (date, live) in live_apps {
             if let Some(persisted) = history.apps_by_day.get(&date) {
@@ -702,14 +788,26 @@ pub(super)     fn period(&self, start: &str, end: &str) -> Result<Value, String>
             let activity = self.activity.lock();
             activity.report_with_base(&history.activity, start, end, &pending)?
         };
-        let mut ranked:Vec<_>=apps.into_iter().map(|(app,(keys,clicks))|json!({"app":app,"keys":keys,"clicks":clicks,"total":keys+clicks})).collect();
-        ranked.sort_by_key(|a| std::cmp::Reverse(a["total"].as_u64().unwrap_or(0)));
+        let totals = classify(&counts);
+        let counts: BTreeMap<_, _> = counts.into_iter().collect();
+        let mut ranked: Vec<_> = apps
+            .into_iter()
+            .map(|(app, (keys, clicks))| {
+                json!({"app":app,"keys":keys,"clicks":clicks,"total":keys+clicks})
+            })
+            .collect();
+        ranked.sort_by(|a, b| {
+            b["total"]
+                .as_u64()
+                .unwrap_or(0)
+                .cmp(&a["total"].as_u64().unwrap_or(0))
+                .then_with(|| a["app"].as_str().cmp(&b["app"].as_str()))
+        });
         let (a, b) = analytics::validate_range(start, end)?;
         let span_days = (b - a).num_days() + 1;
         // Daily sequences feed the trend chart, daily detail rows and CSV
         // export. Ranges over one year only return aggregate data, so skip
         // both the zero-filled series and per-day activity points.
-        let active_days = daily.values().filter(|total| **total > 0).count();
         let daily: Vec<_> = if span_days > analytics::MAX_COMPARE_DAYS {
             report.daily.clear();
             Vec::new()
@@ -722,7 +820,7 @@ pub(super)     fn period(&self, start: &str, end: &str) -> Result<Value, String>
                 .collect()
         };
         Ok(
-            json!({"live_counts":live_snapshot,"totals":classify(&counts),"counts":counts,"daily":daily,"apps":ranked,"peak_kps":peaks.0,"peak_cps":peaks.1,"active_days":active_days,"activity":report}),
+            json!({"live_counts":live_snapshot,"totals":totals,"counts":counts,"daily":daily,"apps":ranked,"peak_kps":peaks.0,"peak_cps":peaks.1,"active_days":active_days,"activity":report}),
         )
     }
 }

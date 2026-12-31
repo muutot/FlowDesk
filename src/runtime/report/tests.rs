@@ -806,3 +806,114 @@ fn persisted_period_releases_db_lock_while_activity_scans() {
     // Keep the test's unused imports warning-free across feature sets.
     let _ = (Mutex::new(()), StdDuration::from_millis(0));
 }
+
+#[test]
+fn huge_range_cache_is_aggregate_only_and_keeps_live_overlay() {
+    let today_date = Local::now().date_naive();
+    let today = today_date.format("%Y-%m-%d").to_string();
+    let day1 = (today_date - Duration::days(900))
+        .format("%Y-%m-%d")
+        .to_string();
+    let day2 = (today_date - Duration::days(400))
+        .format("%Y-%m-%d")
+        .to_string();
+    let day3 = (today_date - Duration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
+    let start = (today_date - Duration::days(1000))
+        .format("%Y-%m-%d")
+        .to_string();
+    let apps_for = |app: &str| HashMap::from([(app.to_string(), (1u64, 1u64))]);
+    let mut db = Database::new(":memory:");
+    for (date, key, count, app) in [
+        (&day1, "a", 5u64, "old.exe"),
+        (&day2, "b", 7u64, "mid.exe"),
+        (&day3, "c", 3u64, "recent.exe"),
+        (&today, "a", 3u64, "today.exe"),
+    ] {
+        db.upsert_day_snapshot(
+            date,
+            &HashMap::from([(key.to_string(), count)]),
+            (1, 1),
+            &apps_for(app),
+        )
+        .unwrap();
+    }
+    let rt = runtime_with_db(db);
+    for (key, count) in [("b", 2), ("a", 1)] {
+        for _ in 0..count {
+            rt.data.write().record_event(
+                key,
+                crate::data::EventKind::Keyboard,
+                &Arc::from("live.exe"),
+            );
+        }
+    }
+    let first = rt.report(&start, &today).unwrap();
+    assert_eq!(first["start"], day1);
+    assert_eq!(first["current"]["totals"]["total"], 21);
+    assert_eq!(first["current"]["counts"]["a"], 9);
+    assert_eq!(first["current"]["counts"]["b"], 9);
+    assert_eq!(first["current"]["active_days"], 4);
+    assert!(first["current"]["daily"].as_array().unwrap().is_empty());
+    assert!(first["current"]["activity"]["daily"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    {
+        let cache = rt.history_cache.lock();
+        let entry = cache
+            .iter()
+            .find(|entry| entry.start == day1 && entry.end == today)
+            .expect("huge range must be cached");
+        assert!(entry.period.aggregate_only);
+        assert!(
+            entry.period.stats_by_day.keys().all(|date| date == &today),
+            "only live overlay dates keep per-day stats: {:?}",
+            entry.period.stats_by_day.keys().collect::<Vec<_>>()
+        );
+        assert!(entry.period.apps_by_day.keys().all(|date| date == &today));
+        assert!(entry.period.daily.keys().all(|date| date == &today));
+        assert!(entry.period.peaks_by_day.keys().all(|date| date == &today));
+        assert_eq!(entry.period.stats_by_day[&today].get("a"), Some(&3));
+    }
+
+    rt.data.write().record_event(
+        "c",
+        crate::data::EventKind::Keyboard,
+        &Arc::from("live.exe"),
+    );
+    let base_calls = rt.activity.lock().persisted_base_calls_for_test();
+    let second = rt.report(&start, &today).unwrap();
+    assert_eq!(second["current"]["totals"]["total"], 22);
+    assert_eq!(second["current"]["active_days"], 4);
+    assert_eq!(
+        rt.activity.lock().persisted_base_calls_for_test(),
+        base_calls,
+        "live input must reuse the aggregate-only history cache"
+    );
+    {
+        let cache = rt.history_cache.lock();
+        let entry = cache
+            .iter()
+            .find(|entry| entry.start == day1 && entry.end == today)
+            .unwrap();
+        assert!(entry.period.stats_by_day.keys().all(|date| date == &today));
+        assert!(entry.period.apps_by_day.keys().all(|date| date == &today));
+    }
+
+    rt.release_ui_memory();
+    assert!(rt.history_cache.lock().is_empty());
+    let cold = rt.report(&start, &today).unwrap();
+    assert_eq!(second["current"], cold["current"]);
+    {
+        let cache = rt.history_cache.lock();
+        let entry = cache
+            .iter()
+            .find(|entry| entry.start == day1 && entry.end == today)
+            .expect("cold report must cache the aggregate-only range");
+        assert!(entry.period.aggregate_only);
+        assert!(entry.period.stats_by_day.keys().all(|date| date == &today));
+        assert!(entry.period.daily.keys().all(|date| date == &today));
+    }
+}
