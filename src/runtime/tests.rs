@@ -37,6 +37,7 @@ pub(crate) fn runtime_with_db(db: Database) -> Runtime {
         report_cache: Mutex::new(None),
         previous_cache: Mutex::new(None),
         history_cache: Mutex::new(Vec::new()),
+        effective_start_cache: Mutex::new(Vec::new()),
         day_base_load_hook: Mutex::new(None),
         journal_completion_failure: Mutex::new(None),
     }

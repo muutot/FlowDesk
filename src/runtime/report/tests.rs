@@ -83,6 +83,113 @@ fn report_cache_reuses_result_and_invalidates_on_new_event() {
 }
 
 #[test]
+fn live_report_ticks_reuse_persisted_effective_start_until_data_is_persisted() {
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let older = (Local::now() - Duration::days(5))
+        .format("%Y-%m-%d")
+        .to_string();
+    let apps_for = |app: &str, date: &str| {
+        HashMap::from([(
+            date.to_string(),
+            HashMap::from([(app.to_string(), (1u64, 0u64))]),
+        )])
+    };
+    let primary =
+        crate::database::tests::FakeBackend::new(crate::database::BackendType::MongoDb);
+    primary.seed_day(
+        &older,
+        HashMap::from([("a".into(), 5u64)]),
+        Some((1, 1)),
+        apps_for("old.exe", &older),
+    );
+    primary.seed_day(
+        &today,
+        HashMap::from([("a".into(), 2u64)]),
+        Some((1, 1)),
+        apps_for("today.exe", &today),
+    );
+    let fallback =
+        crate::database::tests::FakeBackend::new(crate::database::BackendType::Sqlite);
+    let db = crate::database::tests::database_with_fake_backends(primary.clone(), fallback);
+    let rt = runtime_with_db(db);
+
+    let first = rt.report(&older, &today).unwrap();
+    assert_eq!(first["start"], older);
+    assert_eq!(first["current"]["totals"]["total"], 7);
+    let reads_after_first = primary.read_calls();
+    let dates_after_first = primary.dates_read_calls();
+    assert!(dates_after_first >= 1);
+
+    // Live input revisions change only the in-memory overlay: the persisted
+    // effective-start inputs stay cached and trigger no backend reads.
+    for step in 1..=3u64 {
+        rt.data.write().record_event(
+            "b",
+            crate::data::EventKind::Keyboard,
+            &Arc::from("live.exe"),
+        );
+        let report = rt.report(&older, &today).unwrap();
+        assert_eq!(report["start"], older);
+        assert_eq!(report["current"]["totals"]["total"], 7 + step);
+        assert_eq!(primary.read_calls(), reads_after_first);
+        assert_eq!(primary.dates_read_calls(), dates_after_first);
+    }
+
+    rt.flush().unwrap();
+    let after_flush = rt.report(&older, &today).unwrap();
+    assert_eq!(after_flush["current"]["totals"]["total"], 10);
+    assert!(
+        primary.dates_read_calls() > dates_after_first,
+        "flush must invalidate the persisted effective-start cache"
+    );
+    let reads_after_flush = primary.read_calls();
+    let dates_after_flush = primary.dates_read_calls();
+
+    // A day rollback bumps persist_revision as well, so the next report must
+    // refresh persisted inputs instead of reusing the previous day's cache.
+    let yesterday = (Local::now() - Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    rt.data.write().rotate_day_for_test(&yesterday);
+    let _ = rt.report(&older, &today).unwrap();
+    assert!(primary.dates_read_calls() > dates_after_flush);
+    assert!(primary.read_calls() > reads_after_flush);
+}
+
+#[test]
+fn effective_start_cache_invalidates_on_import_and_uses_live_dates() {
+    let rt = runtime();
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let chosen_start = (Local::now() - Duration::days(30))
+        .format("%Y-%m-%d")
+        .to_string();
+    let imported_day = (Local::now() - Duration::days(5))
+        .format("%Y-%m-%d")
+        .to_string();
+
+    let empty = rt.report(&chosen_start, &today).unwrap();
+    assert_eq!(empty["start"], chosen_start);
+
+    // Live-only events can move the effective start without a persisted
+    // change: the cached persisted input is empty, but the live scan sees
+    // today's delta.
+    seed(&rt);
+    let live = rt.report(&chosen_start, &today).unwrap();
+    assert_eq!(live["start"], today);
+    assert_eq!(live["current"]["totals"]["total"], 11);
+
+    let backup = json!({
+        "records": { &imported_day: { "a": 5u64 } }
+    })
+    .to_string();
+    rt.import(&backup, ImportMode::Overwrite).unwrap();
+    let imported = rt.report(&chosen_start, &today).unwrap();
+    assert_eq!(imported["start"], imported_day);
+    assert_eq!(imported["current"]["counts"]["a"], 12);
+    assert_eq!(imported["current"]["totals"]["total"], 16);
+}
+
+#[test]
 fn live_events_reuse_persisted_report_and_archived_day_summaries() {
     let rt = runtime();
     let archived_at = Local::now() - Duration::days(2);

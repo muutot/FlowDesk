@@ -81,6 +81,42 @@ impl MonitorData {
         }
         rows
     }
+    /// Visit dates in `[start, end]` that hold non-zero in-memory counts or
+    /// pending minute activity. Scans the live maps in place so effective-start
+    /// checks do not clone every per-key map on each report revision.
+    pub fn visit_live_dates(
+        &self,
+        start: &str,
+        end: &str,
+        mut visit: impl FnMut(&str),
+    ) {
+        for day in &self.pending_days {
+            if day.date.as_str() >= start
+                && day.date.as_str() <= end
+                && day.counts.values().any(|count| *count > 0)
+            {
+                visit(&day.date);
+            }
+        }
+        if self.today.as_str() >= start
+            && self.today.as_str() <= end
+            && (self.base_counts.values().any(|count| *count > 0)
+                || self.incremental_counts.values().any(|count| *count > 0))
+        {
+            visit(&self.today);
+        }
+        for bucket in self.activity.pending.values() {
+            if bucket.date.as_str() >= start
+                && bucket.date.as_str() <= end
+                && (bucket.keys > 0
+                    || bucket.clicks > 0
+                    || bucket.scrolls > 0
+                    || bucket.active_mask != 0)
+            {
+                visit(&bucket.date);
+            }
+        }
+    }
     /// Sorted live minute delta inside a report range. Values are cloned once
     /// under the data lock so report queries can run without holding it.
     pub fn pending_in_range(&self, start: &str, end: &str) -> Vec<crate::analytics::Bucket> {

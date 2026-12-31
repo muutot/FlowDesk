@@ -100,6 +100,11 @@ pub struct Runtime {
     /// revision. Live input events only add the tiny in-memory overlay, so
     /// typing never rescans summary tables, archives or raw minute rows.
     history_cache: Mutex<Vec<HistoryCacheEntry>>,
+    /// Persisted effective-start inputs per report range and persisted state.
+    /// Live-only revisions reuse the persisted dates/activity coverage and
+    /// rescan only the small in-memory delta instead of repeating DB distinct
+    /// and archive-header queries while typing.
+    effective_start_cache: Mutex<Vec<EffectiveStartEntry>>,
     #[cfg(test)]
     day_base_load_hook: Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
     #[cfg(test)]

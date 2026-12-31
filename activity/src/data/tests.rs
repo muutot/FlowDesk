@@ -11,6 +11,63 @@ fn pause_stops_every_input_class() {
     assert!(d.activity.pending.is_empty());
 }
 #[test]
+fn visit_live_dates_scans_nonzero_pending_days_today_and_activity() {
+    let mut d = make_empty();
+    d.today = "2026-01-05".into();
+    d.incremental_counts.insert("b".into(), 2);
+    d.pending_days.push(DaySnapshot {
+        date: "2026-01-01".into(),
+        counts: HashMap::from([("a".into(), 0)]),
+        apps: HashMap::new(),
+        peaks: (0, 0),
+    });
+    d.pending_days.push(DaySnapshot {
+        date: "2026-01-02".into(),
+        counts: HashMap::from([("a".into(), 3)]),
+        apps: HashMap::new(),
+        peaks: (0, 0),
+    });
+    d.activity.pending.insert(
+        (300, Arc::from("x")),
+        crate::analytics::Bucket {
+            minute: 300,
+            date: "2026-01-03".into(),
+            app: "x".into(),
+            keys: 0,
+            clicks: 0,
+            scrolls: 0,
+            active_mask: 1,
+        },
+    );
+    d.activity.pending.insert(
+        (360, Arc::from("x")),
+        crate::analytics::Bucket {
+            minute: 360,
+            date: "2026-01-04".into(),
+            app: "x".into(),
+            keys: 0,
+            clicks: 0,
+            scrolls: 0,
+            active_mask: 0,
+        },
+    );
+
+    let mut dates = Vec::new();
+    d.visit_live_dates("2026-01-01", "2026-01-05", |date| {
+        dates.push(date.to_string())
+    });
+    dates.sort();
+    dates.dedup();
+    assert_eq!(dates, vec!["2026-01-02", "2026-01-03", "2026-01-05"]);
+
+    let mut narrowed = Vec::new();
+    d.visit_live_dates("2026-01-03", "2026-01-03", |date| {
+        narrowed.push(date.to_string())
+    });
+    assert_eq!(narrowed, vec!["2026-01-03"]);
+}
+
+#[test]
 fn dirty_state_tracks_all_input_classes_and_flush_ack() {
     for (key, kind) in [
         ("a", EventKind::Keyboard),

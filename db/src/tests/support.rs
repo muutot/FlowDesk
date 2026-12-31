@@ -85,6 +85,7 @@ pub(super) struct FakeState {
     pub(super) fail_reads: bool,
     pub(super) ping_ok: bool,
     pub(super) read_calls: usize,
+    pub(super) dates_read_calls: usize,
     pub(super) write_calls: usize,
     pub(super) ping_calls: usize,
     pub(super) batch_read_calls: usize,
@@ -189,6 +190,9 @@ impl FakeBackend {
     pub fn read_calls(&self) -> usize {
         self.state.lock().unwrap().read_calls
     }
+    pub fn dates_read_calls(&self) -> usize {
+        self.state.lock().unwrap().dates_read_calls
+    }
     pub fn write_calls(&self) -> usize {
         self.state.lock().unwrap().write_calls
     }
@@ -276,7 +280,9 @@ impl DatabaseBackend for FakeBackend {
     }
     fn get_dates(&self) -> Result<Vec<String>, String> {
         self.read_allowed()?;
-        let mut dates: Vec<String> = self.state.lock().unwrap().days.keys().cloned().collect();
+        let mut s = self.state.lock().unwrap();
+        s.dates_read_calls += 1;
+        let mut dates: Vec<String> = s.days.keys().cloned().collect();
         dates.sort();
         Ok(dates)
     }
