@@ -9,13 +9,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import {
-  ArrowDown,
-  ArrowUp,
-  Info,
-  RefreshCw,
-  ShieldCheck,
-} from "lucide-react";
+import { ArrowDown, ArrowUp, Info, RefreshCw, ShieldCheck } from "lucide-react";
 import { DropdownSelect, Empty, Note, Panel, ViewLink } from "./components";
 import * as service from "./service";
 import { useNetworkLive } from "./useNetworkLive";
@@ -83,8 +77,7 @@ function TrafficTotalCard({
           <b>{formatBytes(down)}</b>
         </span>
         <span>
-          <ArrowUp size={12} aria-hidden="true" /> 上传{" "}
-          <b>{formatBytes(up)}</b>
+          <ArrowUp size={12} aria-hidden="true" /> 上传 <b>{formatBytes(up)}</b>
         </span>
       </div>
     </div>
@@ -131,9 +124,9 @@ export default function NetworkPage({
     () => (shown && !overYear ? networkTableDays(shown, live) : []),
     [shown, live, overYear],
   );
-  // Use the report's range totals directly: for requests over one year the
-  // backend omits daily rows even when the effective start shrinks within a
-  // year, so summing chartDays would wrongly show 0 B.
+  // Use the report's range totals directly: for effective spans over one year
+  // the backend omits daily rows, so summing chartDays would show 0 B, and it
+  // also keeps the totals exact while live today bytes are folded in.
   const rangeTotals = {
     down_bytes: shown?.range_down_bytes ?? 0,
     up_bytes: shown?.range_up_bytes ?? 0,
@@ -164,7 +157,8 @@ export default function NetworkPage({
       : loading
         ? "正在读取…"
         : "等待采样";
-  const idle = !demo && (!shown || shown.paused || !shown.sampling || !shown.enabled);
+  const idle =
+    !demo && (!shown || shown.paused || !shown.sampling || !shown.enabled);
 
   async function changeSelection(value: string) {
     if (!shown || saving) return;
@@ -218,7 +212,8 @@ export default function NetworkPage({
           <div className="net-warning" role="status">
             <Info size={15} />
             <span>
-              网络流量采集已在配置中关闭（config.json 的 network.enabled = false）。
+              网络流量采集已在配置中关闭（config.json 的 network.enabled =
+              false）。
             </span>
           </div>
         )}
@@ -235,7 +230,9 @@ export default function NetworkPage({
         {shown?.paused && (
           <div className="net-warning" role="status">
             <Info size={15} />
-            <span>采集已暂停：暂停期间不读取网卡计数器，恢复后从新的基线开始累计。</span>
+            <span>
+              采集已暂停：暂停期间不读取网卡计数器，恢复后从新的基线开始累计。
+            </span>
           </div>
         )}
         <div className="net-live-grid">
@@ -243,7 +240,9 @@ export default function NetworkPage({
             <span className="net-speed-label">
               <ArrowDown size={15} aria-hidden="true" /> 下载速度
             </span>
-            <strong aria-label={`下载速度 ${formatRate(live?.down_bytes_per_sec ?? 0)}`}>
+            <strong
+              aria-label={`下载速度 ${formatRate(live?.down_bytes_per_sec ?? 0)}`}
+            >
               {formatRate(live?.down_bytes_per_sec ?? 0)}
             </strong>
           </div>
@@ -251,7 +250,9 @@ export default function NetworkPage({
             <span className="net-speed-label">
               <ArrowUp size={15} aria-hidden="true" /> 上传速度
             </span>
-            <strong aria-label={`上传速度 ${formatRate(live?.up_bytes_per_sec ?? 0)}`}>
+            <strong
+              aria-label={`上传速度 ${formatRate(live?.up_bytes_per_sec ?? 0)}`}
+            >
               {formatRate(live?.up_bytes_per_sec ?? 0)}
             </strong>
           </div>
@@ -276,7 +277,8 @@ export default function NetworkPage({
         action={
           shown ? (
             <span className="panel-tag">
-              {shown.start.replaceAll("-", ".")} — {shown.end.replaceAll("-", ".")}
+              {shown.start.replaceAll("-", ".")} —{" "}
+              {shown.end.replaceAll("-", ".")}
             </span>
           ) : undefined
         }
@@ -304,13 +306,35 @@ export default function NetworkPage({
                   margin={{ top: 12, right: 10, bottom: 2, left: -4 }}
                 >
                   <defs>
-                    <linearGradient id="netDownFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="var(--blue)" stopOpacity={0.28} />
-                      <stop offset="100%" stopColor="var(--blue)" stopOpacity={0} />
+                    <linearGradient
+                      id="netDownFill"
+                      x1="0"
+                      y1="0"
+                      x2="0"
+                      y2="1"
+                    >
+                      <stop
+                        offset="0%"
+                        stopColor="var(--blue)"
+                        stopOpacity={0.28}
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor="var(--blue)"
+                        stopOpacity={0}
+                      />
                     </linearGradient>
                     <linearGradient id="netUpFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="var(--gold)" stopOpacity={0.22} />
-                      <stop offset="100%" stopColor="var(--gold)" stopOpacity={0} />
+                      <stop
+                        offset="0%"
+                        stopColor="var(--gold)"
+                        stopOpacity={0.22}
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor="var(--gold)"
+                        stopOpacity={0}
+                      />
                     </linearGradient>
                   </defs>
                   <CartesianGrid stroke="var(--grid)" vertical={false} />
@@ -390,9 +414,7 @@ export default function NetworkPage({
             detail="桌面端每 5 秒读取一次网卡累计计数器，并累计到当天的上传/下载总量。"
           />
         ) : (
-          <Empty
-            text={error ? "暂时无法读取网络流量" : "还没有网络流量记录"}
-          />
+          <Empty text={error ? "暂时无法读取网络流量" : "还没有网络流量记录"} />
         )}
       </Panel>
 
@@ -406,7 +428,8 @@ export default function NetworkPage({
             shown ? (
               <div className="net-adapter-control">
                 <span className="net-adapter-current">
-                  当前策略：<b>{selectionLabel(shown.selection, shown.interfaces)}</b>
+                  当前策略：
+                  <b>{selectionLabel(shown.selection, shown.interfaces)}</b>
                 </span>
                 <DropdownSelect
                   value={selectionOption(shown.selection)}
@@ -472,7 +495,9 @@ export default function NetworkPage({
                             </small>
                           )}
                         <div className="net-adapter-meta">
-                          <span>链路 {formatLinkSpeed(item.link_speed_bps)}</span>
+                          <span>
+                            链路 {formatLinkSpeed(item.link_speed_bps)}
+                          </span>
                           <span>
                             累计 ↓ {formatBytes(item.in_octets)} · ↑{" "}
                             {formatBytes(item.out_octets)}
@@ -489,7 +514,9 @@ export default function NetworkPage({
               )}
             </>
           ) : (
-            <Empty text={loading ? "正在读取网卡列表…" : "暂时无法读取网卡列表"} />
+            <Empty
+              text={loading ? "正在读取网卡列表…" : "暂时无法读取网卡列表"}
+            />
           )}
         </Panel>
 
@@ -516,7 +543,10 @@ export default function NetworkPage({
                 </thead>
                 <tbody>
                   {tableRows.map((row: NetworkDaily) => (
-                    <tr key={row.date} className={row.date === shown?.today.date ? "today" : ""}>
+                    <tr
+                      key={row.date}
+                      className={row.date === shown?.today.date ? "today" : ""}
+                    >
                       <th scope="row">{row.date}</th>
                       <td>{formatBytes(row.down_bytes)}</td>
                       <td>{formatBytes(row.up_bytes)}</td>
@@ -535,9 +565,10 @@ export default function NetworkPage({
       <Note>
         <ShieldCheck size={15} aria-hidden="true" />
         <span>
-          隐私：网络流量只保存每天的上下行字节总量；不保存 URL、域名、数据包内容、IP
-          或 MAC 地址。你选择的网卡以接口 GUID 保存在数据目录的
-          network-settings.json 中，网卡名称只存在于内存与当前界面。
+          隐私：网络流量只保存每天的上下行字节总量；不保存
+          URL、域名、数据包内容、IP 或 MAC 地址。你选择的网卡以接口 GUID
+          保存在数据目录的 network-settings.json
+          中，网卡名称只存在于内存与当前界面。
         </span>
       </Note>
     </div>
@@ -568,9 +599,7 @@ export function NetworkOverviewCard({
       title="网络流量"
       eyebrow="NETWORK TRAFFIC"
       hint="每日上下行字节总量，由后台低频采样网卡累计计数器得出；点击查看趋势与网卡选择。"
-      action={
-        <ViewLink onClick={onOpen}>查看网络流量</ViewLink>
-      }
+      action={<ViewLink onClick={onOpen}>查看网络流量</ViewLink>}
     >
       {shown ? (
         <div className="net-overview-grid">

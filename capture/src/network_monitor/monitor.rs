@@ -503,9 +503,7 @@ pub(super)     fn merged_days_locked(&self, inner: &Inner) -> Result<BTreeMap<St
     }
 
     pub fn report(&self, start: &str, end: &str) -> Result<NetworkReport, String> {
-        let (start_date, end_date) = crate::analytics::validate_range(start, end)?;
-        let over_year =
-            (end_date - start_date).num_days() + 1 > crate::analytics::MAX_COMPARE_DAYS;
+        let (_, end_date) = crate::analytics::validate_range(start, end)?;
         let paused = (self.paused)();
         let today_date = local_today();
         let month_prefix: String = today_date.chars().take(7).collect();
@@ -533,15 +531,23 @@ pub(super)     fn merged_days_locked(&self, inner: &Inner) -> Result<BTreeMap<St
                 range_start.get_or_insert_with(|| row.date.clone());
                 range_up = range_up.saturating_add(row.up_bytes);
                 range_down = range_down.saturating_add(row.down_bytes);
-                if !over_year {
-                    days.push(row.clone());
-                }
+                days.push(row.clone());
             }
         }
         // Effective range start: the later of the chosen start and the
         // earliest date with traffic inside the range; an empty range keeps
-        // the chosen start. Over one year only aggregate totals are returned.
+        // the chosen start. The one-year cutoff uses this effective span, so a
+        // long requested range whose data fits within a year still returns its
+        // daily rows (matching the keyboard report and the frontend's
+        // isOverOneYear(report.start, report.end) check).
         let report_start = range_start.unwrap_or_else(|| start.to_string());
+        let (report_start_date, _) =
+            crate::analytics::validate_range(&report_start, end)?;
+        let over_year =
+            (end_date - report_start_date).num_days() + 1 > crate::analytics::MAX_COMPARE_DAYS;
+        if over_year {
+            days.clear();
+        }
         let today = map.get(&today_date).cloned().unwrap_or(DailyTraffic {
             date: today_date.clone(),
             up_bytes: 0,

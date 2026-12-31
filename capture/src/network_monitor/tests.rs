@@ -555,6 +555,61 @@ fn monitor_report_merges_range_month_total_and_imports() {
 }
 
 #[test]
+fn monitor_report_uses_effective_start_for_the_daily_series_cutoff() {
+    let dir = TempDir::new("report_effective_start");
+    let store_path = dir.join("network.sqlite");
+    let settings_path = dir.join("network-settings.json");
+    let paused: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+    let monitor = NetworkMonitor::new(&store_path, &settings_path, true, paused).unwrap();
+    monitor
+        .import_backup(
+            &[
+                DailyTraffic {
+                    date: "2020-03-01".into(),
+                    up_bytes: 5,
+                    down_bytes: 7,
+                },
+                DailyTraffic {
+                    date: "2020-12-31".into(),
+                    up_bytes: 11,
+                    down_bytes: 13,
+                },
+            ],
+            crate::database::ImportMode::Overwrite,
+        )
+        .unwrap();
+
+    // Requested range is over one year, but all traffic fits within 366
+    // effective days, so daily rows and totals must still be returned.
+    let effective = monitor.report("2019-01-01", "2020-12-31").unwrap();
+    assert_eq!(effective.start, "2020-03-01");
+    assert_eq!(effective.end, "2020-12-31");
+    assert_eq!(effective.days.len(), 2);
+    assert_eq!(effective.days[0].date, "2020-03-01");
+    assert_eq!(effective.days[1].date, "2020-12-31");
+    assert_eq!(effective.range_up_bytes, 16);
+    assert_eq!(effective.range_down_bytes, 20);
+
+    // Once the effective span itself exceeds a year, daily rows stay empty
+    // while aggregate totals still include every in-range day.
+    monitor
+        .import_backup(
+            &[DailyTraffic {
+                date: "2019-06-01".into(),
+                up_bytes: 1,
+                down_bytes: 1,
+            }],
+            crate::database::ImportMode::Merge,
+        )
+        .unwrap();
+    let over_year = monitor.report("2019-01-01", "2020-12-31").unwrap();
+    assert_eq!(over_year.start, "2019-06-01");
+    assert!(over_year.days.is_empty());
+    assert_eq!(over_year.range_up_bytes, 17);
+    assert_eq!(over_year.range_down_bytes, 21);
+}
+
+#[test]
 fn finish_is_idempotent_without_a_running_sampler() {
     let dir = TempDir::new("finish");
     let paused: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);

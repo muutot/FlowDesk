@@ -266,6 +266,36 @@ describe("网络流量页面", () => {
     expect(cards[0]).toContain(formatBytes(1024));
   });
 
+  it("生效起点收缩到一年以内并返回每日行时展示趋势图、每日明细与区间合计", () => {
+    const base = emptyReport();
+    const report = emptyReport({
+      start: "2026-12-01",
+      end: "2026-12-26",
+      days: [
+        { date: "2026-12-24", down_bytes: 1024, up_bytes: 512 },
+        { date: "2026-12-25", down_bytes: 2048, up_bytes: 1024 },
+      ],
+      range_down_bytes: 3072,
+      range_up_bytes: 1536,
+      live: {
+        ...base.live,
+        today_date: "2026-12-26",
+        today_down_bytes: 0,
+        today_up_bytes: 0,
+      },
+    });
+    const html = renderPage(report, { rangePreset: "custom" });
+    expect(html).toContain('aria-label="每日下载与上传流量趋势"');
+    expect(html).toContain(">2026-12-25</th>");
+    expect(html).toContain(">2026-12-24</th>");
+    expect(html).not.toContain("超过一年的自定义时段不显示每日流量趋势图");
+    const cards = summaryCards(html);
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toContain('<span class="net-speed-label">自定义</span>');
+    expect(cards[0]).toContain(formatBytes(3072));
+    expect(cards[0]).toContain(formatBytes(1536));
+  });
+
   it("指定网卡策略回显到下拉选项并标记已选", () => {
     const base = demoReport();
     const report: NetworkReport = {
@@ -273,7 +303,9 @@ describe("网络流量页面", () => {
       selection: { mode: "specific", adapter: "{demo-tun}" },
     };
     const html = renderPage(report);
-    expect(html).toContain("当前策略：<b>VPN 隧道 · Demo TUN Virtual Adapter</b>");
+    expect(html).toContain(
+      "当前策略：<b>VPN 隧道 · Demo TUN Virtual Adapter</b>",
+    );
     expect(html).toContain("已选");
   });
 
@@ -377,12 +409,7 @@ describe("总览网络流量卡片", () => {
 
   it("无数据时显示加载或错误占位", () => {
     const loadingHtml = renderToStaticMarkup(
-      <NetworkOverviewCard
-        report={null}
-        loading
-        error=""
-        onOpen={() => {}}
-      />,
+      <NetworkOverviewCard report={null} loading error="" onOpen={() => {}} />,
     );
     expect(loadingHtml).toContain("正在读取网络流量…");
     const errorHtml = renderToStaticMarkup(
