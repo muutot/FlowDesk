@@ -29,7 +29,12 @@ pub(super) fn sync_journal_persist_failure_keeps_pending_and_recovers() {
     db.clear_remote_backoff_for_test();
     assert!(!db.try_reconnect());
     assert!(db.disconnected);
-    assert_eq!(db.pending_primary.len(), 2);
+    assert_eq!(
+        db.pending_primary.len(),
+        1,
+        "the applied operation must be removed even when journal persist fails"
+    );
+    assert_eq!(db.pending_primary[0].date(), "2024-01-02");
     assert_eq!(primary.day("2024-01-01").get("a"), Some(&1));
     assert!(!primary.has_day("2024-01-02"));
     assert!(journal_path.exists());
@@ -137,6 +142,93 @@ pub(super) fn legacy_sync_journal_without_identity_is_loaded() {
     assert_eq!(primary.day("2024-10-02").get("a"), Some(&2));
     assert!(db.pending_primary.is_empty());
     assert!(!db.needs_sync());
+    assert!(!dir.join("sync_journal.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+pub(super) fn offline_snapshot_write_surfaces_journal_persist_failure() {
+    let dir = temp_data_dir("sync-journal-offline-snapshot");
+    let primary = FakeBackend::new(BackendType::MongoDb);
+    let fallback = FakeBackend::new(BackendType::Sqlite);
+    let mut db = Database::with_backends(
+        Box::new(primary.clone()),
+        Some(Box::new(fallback.clone())),
+        Some(&dir),
+    );
+    primary.set_fail_all_writes(true);
+    primary.set_ping_ok(false);
+    let blocker = dir.join("sync_journal.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+
+    let result = db.upsert_day_snapshot(
+        "2024-01-01",
+        &HashMap::from([("a".into(), 5)]),
+        (2, 3),
+        &HashMap::new(),
+    );
+    assert!(
+        result.is_err(),
+        "a failed durable queue persist must surface to the flush caller"
+    );
+    assert_eq!(db.pending_primary.len(), 1);
+    assert_eq!(db.pending_primary[0].date(), "2024-01-01");
+    assert_eq!(fallback.day("2024-01-01").get("a"), Some(&5));
+    assert!(!primary.has_day("2024-01-01"));
+
+    std::fs::remove_dir(&blocker).unwrap();
+    primary.set_fail_all_writes(false);
+    primary.set_ping_ok(true);
+    db.clear_remote_backoff_for_test();
+    assert!(db.try_reconnect());
+    assert!(db.pending_primary.is_empty());
+    assert_eq!(primary.day("2024-01-01").get("a"), Some(&5));
+    assert!(!dir.join("sync_journal.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+pub(super) fn write_after_journal_replay_failure_does_not_revert_newer_primary_state() {
+    let dir = temp_data_dir("sync-journal-replay-order");
+    let primary = FakeBackend::new(BackendType::MongoDb);
+    let fallback = FakeBackend::new(BackendType::Sqlite);
+    let mut db = Database::with_backends(
+        Box::new(primary.clone()),
+        Some(Box::new(fallback.clone())),
+        Some(&dir),
+    );
+    primary.set_fail_all_writes(true);
+    primary.set_ping_ok(false);
+    db.upsert_day_stats("2024-01-01", &HashMap::from([("a".into(), 1)]))
+        .unwrap();
+    db.upsert_day_stats("2024-01-02", &HashMap::from([("b".into(), 2)]))
+        .unwrap();
+    assert_eq!(db.pending_primary.len(), 2);
+
+    let blocker = dir.join("sync_journal.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    primary.set_fail_all_writes(false);
+    primary.set_ping_ok(true);
+    db.clear_remote_backoff_for_test();
+    assert!(!db.try_reconnect());
+    assert_eq!(primary.day("2024-01-01").get("a"), Some(&1));
+    assert_eq!(db.pending_primary.len(), 1);
+    assert_eq!(db.pending_primary[0].date(), "2024-01-02");
+
+    // The older pending op must replay before this newer direct write, and
+    // the already-applied op1 must not overwrite the newer {a:10} state.
+    db.upsert_day_stats("2024-01-01", &HashMap::from([("a".into(), 10)]))
+        .unwrap();
+    assert_eq!(primary.day("2024-01-01").get("a"), Some(&10));
+    // The direct write first drained op2 (active primary), then wrote date1.
+    assert_eq!(primary.day("2024-01-02").get("b"), Some(&2));
+    assert!(db.pending_primary.is_empty());
+
+    std::fs::remove_dir(&blocker).unwrap();
+    db.clear_remote_backoff_for_test();
+    assert!(db.try_reconnect());
+    assert_eq!(primary.day("2024-01-01").get("a"), Some(&10));
+    assert_eq!(primary.day("2024-01-02").get("b"), Some(&2));
     assert!(!dir.join("sync_journal.json").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -307,7 +307,7 @@ impl Database {
     /// data never reached the primary.
     /// Buffer one offline write for ordered replay to a MongoDB primary,
     /// coalescing absolute operations that supersede older queued work.
-    pub(super) fn push_pending_primary(&mut self, op: PendingPrimaryWrite) {
+    pub(super) fn push_pending_primary(&mut self, op: PendingPrimaryWrite) -> bool {
         let date = op.date().to_string();
         match &op {
             PendingPrimaryWrite::Snapshot { .. } => {
@@ -336,7 +336,10 @@ impl Database {
             PendingPrimaryWrite::Increment { .. } | PendingPrimaryWrite::ImportAppStats { .. } => {}
         }
         self.pending_primary.push(op);
-        let _ = self.persist_sync_state();
+        // Callers must not acknowledge the write when its durable queue entry
+        // could not be committed: a crash before the next persist would lose
+        // the pending operation and leave the primary permanently behind.
+        self.persist_sync_state_or_degrade(false)
     }
 
 }

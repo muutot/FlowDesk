@@ -17,8 +17,13 @@ impl Database {
         };
         match fb_result {
             Ok(()) => {
-                self.push_pending_primary(pending);
-                Ok(())
+                if self.push_pending_primary(pending) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "failed to persist pending primary write for {op_name}"
+                    ))
+                }
             }
             Err(e2) => {
                 terror!("database", "Fallback {} also failed: {}", op_name, e2);
@@ -133,6 +138,17 @@ impl Database {
                 self.primary_offline = true;
                 self.disconnected = true;
                 return self.write_to_local_fallback(op_name, &primary, pending_primary());
+            }
+            if !self.pending_primary.is_empty() {
+                // Older offline writes must reach the remote primary before a
+                // newer direct write can overtake them. If replay still cannot
+                // drain the queue, buffer this write behind it in the fallback.
+                if self.remote_can_attempt() {
+                    self.try_reconnect();
+                }
+                if self.primary_offline || !self.pending_primary.is_empty() {
+                    return self.write_to_local_fallback(op_name, &primary, pending_primary());
+                }
             }
             let remote_primary = self.primary_is_remote();
             let primary_result = if remote_primary {

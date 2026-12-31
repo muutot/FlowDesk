@@ -538,14 +538,15 @@ impl Database {
                     match result {
                         Ok(()) => {
                             replayed_dates.insert(date);
-                            let op = self.pending_primary.remove(0);
-                            // Persist the shortened queue immediately so a
-                            // crash cannot replay this operation again from
-                            // a stale journal. A failed persist keeps the
-                            // operation queued and retries later.
-                            if !self.persist_sync_state_or_degrade(true) {
+                            // The primary already applied this operation, so
+                            // remove it from memory even if persisting the
+                            // shortened queue fails. Replaying it again later
+                            // could double-apply incremental/merge writes.
+                            // `journal_failed` keeps the database degraded so
+                            // a later reconnect/flush retries persistence.
+                            self.pending_primary.remove(0);
+                            if !self.persist_sync_state_or_degrade(false) {
                                 journal_failed = true;
-                                self.pending_primary.insert(0, op);
                                 break;
                             }
                         }
