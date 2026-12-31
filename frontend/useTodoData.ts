@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from "react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import * as service from "./service";
 import type { MeetingItem, TodoItem, TodoSummary } from "./types";
 import { storeHealthWarnings, type StoreHealthWarning } from "./storeHealth";
@@ -14,7 +20,9 @@ export function useTodoData({
   tab: TodoTab;
   setTab: Dispatch<SetStateAction<TodoTab>>;
   smartView: TodoSmartView;
-  setDetailExtras: Dispatch<SetStateAction<{ forId: string; rows: TodoItem[] } | null>>;
+  setDetailExtras: Dispatch<
+    SetStateAction<{ forId: string; rows: TodoItem[] } | null>
+  >;
   onToast?: (message: string) => void;
 }) {
   const [items, setItems] = useState<TodoItem[]>([]);
@@ -24,6 +32,10 @@ export function useTodoData({
   // planned-day overlays need them on every view.
   const [plannedItems, setPlannedItems] = useState<TodoItem[]>([]);
   const [plannedLoaded, setPlannedLoaded] = useState(false);
+  // Bumped on every successful planned-row load so consumers waiting for a
+  // fresh planned list (the legacy My Today migration follow-up) can retry or
+  // settle when a later reload succeeds.
+  const [plannedLoadTick, setPlannedLoadTick] = useState(0);
   // Completed and archived rows stay null until their view is opened; normal
   // views never fetch them. `summary` carries the counts those views need.
   const [completedItems, setCompletedItems] = useState<TodoItem[] | null>(null);
@@ -64,9 +76,9 @@ export function useTodoData({
       if (plannedResult.status === "fulfilled") {
         setPlannedItems(plannedResult.value);
         setPlannedLoaded(true);
+        setPlannedLoadTick((value) => value + 1);
       }
-      if (summaryResult.status === "fulfilled")
-        setSummary(summaryResult.value);
+      if (summaryResult.status === "fulfilled") setSummary(summaryResult.value);
       // Store health is diagnostic only: a failed probe must never turn the
       // list into an error or clear a previously reported warning.
       if (healthResult.status === "fulfilled")
@@ -239,6 +251,7 @@ export function useTodoData({
     setPlannedItems,
     plannedLoaded,
     setPlannedLoaded,
+    plannedLoadTick,
     completedItems,
     setCompletedItems,
     completedLoading,

@@ -8,6 +8,7 @@ import {
   TODO_MY_DAY_KEY,
   emptyMyDayState,
   formatMyDayState,
+  legacyMigrationReloaded,
   legacyMyDayPlan,
   legacyToMyDayState,
   matchesTodaySmartView,
@@ -241,6 +242,14 @@ describe("我的今天偏好状态（v3：只存重点与手动顺序）", () =>
     expect(failed).toBe(false);
   });
 
+  it("迁移后只有更新的计划列表加载成功才解除 reconcile 门禁", () => {
+    expect(legacyMigrationReloaded(null, 4)).toBe(false);
+    // 迁移成功但 follow-up reload 失败：tick 未前进，仍保持门禁。
+    expect(legacyMigrationReloaded(4, 4)).toBe(false);
+    // 后续任一次 listPlannedTodos 成功都会推进 tick 并解除门禁。
+    expect(legacyMigrationReloaded(4, 5)).toBe(true);
+  });
+
   it("迁移后的 v3 偏好保留当天的焦点与顺序", () => {
     const legacy: LegacyMyDayState = {
       version: 2,
@@ -271,9 +280,11 @@ describe("计划日期驱动的我的今天", () => {
       item("yesterday", { planned_date: "2026-12-30" }),
       item("unplanned"),
     ];
-    expect(plannedTodayItems(planned, today).map((entry) => entry.id)).toEqual(
-      ["a", "child", "done"],
-    );
+    expect(plannedTodayItems(planned, today).map((entry) => entry.id)).toEqual([
+      "a",
+      "child",
+      "done",
+    ]);
     expect(plannedTodayItems([], today)).toEqual([]);
   });
 
@@ -306,7 +317,10 @@ describe("计划日期驱动的我的今天", () => {
     expect(result.from).toBe("2026-12-30");
     expect(myDayLeftovers([], today)).toEqual({ items: [], from: null });
     expect(
-      myDayLeftovers([item("only-done", { done: true, planned_date: "2026-12-30" })], today),
+      myDayLeftovers(
+        [item("only-done", { done: true, planned_date: "2026-12-30" })],
+        today,
+      ),
     ).toEqual({ items: [], from: null });
   });
 
@@ -372,9 +386,7 @@ describe("计划日期驱动的我的今天", () => {
     expect(result.state.order).toEqual([]);
     expect(result.state.focusIds).toEqual([]);
     expect(result.rolled).toBe(true);
-    expect(
-      reconcileMyDay(result.state, [], now).changed,
-    ).toBe(false);
+    expect(reconcileMyDay(result.state, [], now).changed).toBe(false);
     // The items themselves still carry yesterday's plan date.
     expect(yesterdayPlan.map((entry) => entry.planned_date)).toEqual([
       "2026-12-30",
@@ -598,13 +610,7 @@ describe("计划日期驱动的我的今天", () => {
       ),
     ).toBeNull();
     expect(
-      resolveCalendarDrop(
-        done,
-        "2026-12-31",
-        "2027-01-01",
-        "2026-12-31",
-        true,
-      ),
+      resolveCalendarDrop(done, "2026-12-31", "2027-01-01", "2026-12-31", true),
     ).toBeNull();
     expect(
       resolveCalendarDrop(
@@ -755,9 +761,7 @@ describe("我的今天首屏加载生命周期", () => {
     expect(todoPageSource).toContain(
       "service.updateTodo(id, { planned_date: planned ? todayKey : null })",
     );
-    expect(todoPageSource).toContain(
-      "planned_date: inMyDay ? null : todayKey",
-    );
+    expect(todoPageSource).toContain("planned_date: inMyDay ? null : todayKey");
     expect(todoPageSource).toContain(
       "...(joinMyDay ? { planned_date: todayKey } : {})",
     );
@@ -768,6 +772,22 @@ describe("我的今天首屏加载生命周期", () => {
     );
     expect(todoPageSource).toContain(
       "listExisting: (ids) => service.getTodoSubtrees(ids)",
+    );
+    expect(todoPageSource).toContain(
+      "setPlannedLoadTick((value) => value + 1);",
+    );
+    expect(todoPageSource).toContain(
+      "useTodoMyDay({ plannedItems, plannedLoaded, plannedLoadTick, reload })",
+    );
+    expect(todoPageSource).toContain(
+      "legacyMigrationReloaded(legacyReloadTickRef.current, plannedLoadTick)",
+    );
+    // 迁移/跟进 effect 依赖成功加载令牌，失败后后续成功加载可重试并解除门禁。
+    expect(todoPageSource).toMatch(
+      /\[\s*plannedLoaded,\s*plannedLoadTick,\s*legacyPending,\s*legacy,\s*legacyMigrated,\s*storeMyDay,?\s*\]/,
+    );
+    expect(todoPageSource).toMatch(
+      /\[\s*plannedLoaded,\s*plannedLoadTick,\s*legacyPending,\s*legacy,\s*legacyMigrated,\s*reload,?\s*\]/,
     );
   });
 });

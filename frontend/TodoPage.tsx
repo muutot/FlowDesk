@@ -78,6 +78,7 @@ export default function TodoPage({
     itemsLoaded,
     plannedItems,
     plannedLoaded,
+    plannedLoadTick,
     completedItems,
     completedLoading,
     completedError,
@@ -134,7 +135,7 @@ export default function TodoPage({
     setDetailExtras,
   });
   const { now, todayKey, myDayView, myDayItems, myDaySelectedIds, storeMyDay } =
-    useTodoMyDay({ plannedItems, plannedLoaded, reload });
+    useTodoMyDay({ plannedItems, plannedLoaded, plannedLoadTick, reload });
   const filters = useTodoFilters({ setDialog });
   const createDialog = useTodoCreateDialog({
     busy,

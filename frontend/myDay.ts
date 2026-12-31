@@ -202,9 +202,7 @@ export function myDayLeftovers(
         Boolean(item.planned_date) &&
         (item.planned_date as string) < today,
     )
-    .sort((a, b) =>
-      (b.planned_date ?? "").localeCompare(a.planned_date ?? ""),
-    );
+    .sort((a, b) => (b.planned_date ?? "").localeCompare(a.planned_date ?? ""));
   const from = items.reduce<string | null>(
     (latest, item) =>
       item.planned_date && (!latest || item.planned_date > latest)
@@ -245,9 +243,7 @@ export function reconcileMyDay(
   ].slice(0, MY_DAY_IDS_MAX);
   const focusIds = rolled
     ? []
-    : state.focusIds
-        .filter((id) => active.has(id))
-        .slice(0, MY_DAY_FOCUS_MAX);
+    : state.focusIds.filter((id) => active.has(id)).slice(0, MY_DAY_FOCUS_MAX);
   const next: MyDayState = {
     version: 3,
     day: rolled ? today : state.day,
@@ -284,9 +280,7 @@ export function reconcileLoadedMyDay(
  * first, then carry-over rows, then the live selection (later entries win when
  * an id appears more than once).
  */
-export function legacyMyDayPlan(
-  legacy: LegacyMyDayState,
-): Map<string, string> {
+export function legacyMyDayPlan(legacy: LegacyMyDayState): Map<string, string> {
   const plan = new Map<string, string>();
   for (const day of Object.keys(legacy.history).sort()) {
     if (!isDay(day)) continue;
@@ -328,6 +322,19 @@ export async function migrateLegacyMyDay(
   } catch {
     return false;
   }
+}
+
+/**
+ * Whether a planned-row load succeeded strictly after the migration stored
+ * its working data. Keeping reconcile gated until this is true avoids pruning
+ * the legacy order/focus against a stale planned list; a failed follow-up
+ * reload simply waits for the next successful planned load.
+ */
+export function legacyMigrationReloaded(
+  migratedAtTick: number | null,
+  plannedLoadTick: number,
+): boolean {
+  return migratedAtTick !== null && plannedLoadTick > migratedAtTick;
 }
 
 /** v3 prefs carried over from a legacy state: its day, focus and order. */
