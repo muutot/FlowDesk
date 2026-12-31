@@ -347,6 +347,86 @@ fn streaming_report_rejects_corrupt_counts() {
         .is_err());
 }
 #[test]
+fn report_aggregation_saturates_imported_counter_overflow() {
+    let max = i64::MAX as u64;
+    let mut rows = Vec::new();
+    for minute in [0_i64, 60, 120] {
+        rows.push(Bucket {
+            minute,
+            date: "2026-11-28".into(),
+            app: "a.exe".into(),
+            keys: max,
+            clicks: max,
+            scrolls: max,
+            active_mask: 1,
+        });
+    }
+    let mut store = ActivityStore::open(std::path::Path::new(":memory:")).unwrap();
+    store.replace_import(&rows).unwrap();
+
+    let report = store
+        .report("2026-11-28", "2026-11-28", &BTreeMap::new())
+        .unwrap();
+    assert_eq!(report.daily.len(), 1);
+    assert_eq!(report.daily[0].keys, u64::MAX);
+    assert_eq!(report.daily[0].clicks, u64::MAX);
+    assert_eq!(report.daily[0].scrolls, u64::MAX);
+    assert_eq!(report.daily[0].active_seconds, 3);
+    assert_eq!(report.apps.len(), 1);
+    assert_eq!(report.apps[0].keys, u64::MAX);
+    assert_eq!(report.apps[0].clicks, u64::MAX);
+    assert_eq!(report.apps[0].scrolls, u64::MAX);
+    assert_eq!(report.apps[0].active_seconds, 3);
+    assert_eq!(
+        report.hourly.iter().fold(0u64, |acc, p| acc.saturating_add(p.keys)),
+        u64::MAX
+    );
+    assert_eq!(
+        report.hourly.iter().map(|p| p.active_seconds).sum::<u64>(),
+        3
+    );
+    assert_eq!(report.sessions.len(), 1);
+    assert_eq!(report.sessions[0].keys, u64::MAX);
+    assert_eq!(report.sessions[0].clicks, u64::MAX);
+    assert_eq!(report.sessions[0].active_seconds, 3);
+
+    // The pending overlay path merges an in-memory bucket into the stored row
+    // (Bucket::merge) before the same saturated rollup.
+    let pending = BTreeMap::from([(
+        (0, Arc::from("a.exe")),
+        Bucket {
+            minute: 0,
+            date: "2026-11-28".into(),
+            app: "a.exe".into(),
+            keys: max,
+            clicks: max,
+            scrolls: max,
+            active_mask: 1,
+        },
+    )]);
+    let merged = store
+        .report("2026-11-28", "2026-11-28", &pending)
+        .unwrap();
+    assert_eq!(merged.daily[0].keys, u64::MAX);
+    assert_eq!(merged.apps[0].keys, u64::MAX);
+    assert_eq!(
+        merged.hourly.iter().fold(0u64, |acc, p| acc.saturating_add(p.keys)),
+        u64::MAX
+    );
+    assert_eq!(merged.daily[0].active_seconds, 3);
+
+    // Compatibility summarize helper also saturates all six rollup sums.
+    let summary = summarize(&rows, None);
+    assert_eq!(summary.daily[0].keys, u64::MAX);
+    assert_eq!(
+        summary.hourly.iter().fold(0u64, |acc, p| acc.saturating_add(p.keys)),
+        u64::MAX
+    );
+    assert_eq!(summary.apps[0].keys, u64::MAX);
+    assert_eq!(summary.sessions[0].keys, u64::MAX);
+}
+
+#[test]
 fn merged_segments_match_full_stream_summary() {
     let mut rows = Vec::new();
     for day in 0..3 {

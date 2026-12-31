@@ -13,9 +13,9 @@ pub struct Bucket {
 
 impl Bucket {
 pub(super)     fn merge(&mut self, other: &Self) {
-        self.keys += other.keys;
-        self.clicks += other.clicks;
-        self.scrolls += other.scrolls;
+        self.keys = self.keys.saturating_add(other.keys);
+        self.clicks = self.clicks.saturating_add(other.clicks);
+        self.scrolls = self.scrolls.saturating_add(other.scrolls);
         self.active_mask |= other.active_mask;
     }
 }

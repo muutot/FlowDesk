@@ -82,10 +82,12 @@ pub(super)     fn push(&mut self, row: Bucket) {
                 app: row.app.clone(),
                 ..Default::default()
             });
-        app.keys += row.keys;
-        app.clicks += row.clicks;
-        app.scrolls += row.scrolls;
-        app.active_seconds += u64::from(row.active_mask.count_ones());
+        app.keys = app.keys.saturating_add(row.keys);
+        app.clicks = app.clicks.saturating_add(row.clicks);
+        app.scrolls = app.scrolls.saturating_add(row.scrolls);
+        app.active_seconds = app
+            .active_seconds
+            .saturating_add(u64::from(row.active_mask.count_ones()));
         if self.minute.as_ref().is_some_and(|b| b.minute == row.minute) {
             self.minute.as_mut().unwrap().merge(&row);
         } else {
@@ -101,10 +103,12 @@ pub(super)     fn push_ref(&mut self, row: &Bucket) {
                 app: row.app.clone(),
                 ..Default::default()
             });
-        app.keys += row.keys;
-        app.clicks += row.clicks;
-        app.scrolls += row.scrolls;
-        app.active_seconds += u64::from(row.active_mask.count_ones());
+        app.keys = app.keys.saturating_add(row.keys);
+        app.clicks = app.clicks.saturating_add(row.clicks);
+        app.scrolls = app.scrolls.saturating_add(row.scrolls);
+        app.active_seconds = app
+            .active_seconds
+            .saturating_add(u64::from(row.active_mask.count_ones()));
         if self.minute.as_ref().is_some_and(|b| b.minute == row.minute) {
             self.minute.as_mut().unwrap().merge(row);
         } else {
@@ -131,9 +135,9 @@ pub(super)     fn finish_minute(&mut self) {
             self.first_minute = Some(minute);
         }
         let sec = u64::from(b.active_mask.count_ones());
-        self.active_seconds += sec;
-        self.active_minutes += 1;
-        self.keys += b.keys;
+        self.active_seconds = self.active_seconds.saturating_add(sec);
+        self.active_minutes = self.active_minutes.saturating_add(1);
+        self.keys = self.keys.saturating_add(b.keys);
         // One timestamp conversion per minute bucket, reused for both the
         // hourly bin and the session label (the old code converted twice).
         let local_minute = Local.timestamp_opt(minute, 0).single();
@@ -147,10 +151,10 @@ pub(super)     fn finish_minute(&mut self) {
                     ..Default::default()
                 }),
         ] {
-            p.keys += b.keys;
-            p.clicks += b.clicks;
-            p.scrolls += b.scrolls;
-            p.active_seconds += sec;
+            p.keys = p.keys.saturating_add(b.keys);
+            p.clicks = p.clicks.saturating_add(b.clicks);
+            p.scrolls = p.scrolls.saturating_add(b.scrolls);
+            p.active_seconds = p.active_seconds.saturating_add(sec);
         }
         let stamp = local_minute.map(|t| t.to_rfc3339()).unwrap_or_default();
         // A five-minute gap ends an input session. This is NOT foreground app usage time.
@@ -174,9 +178,9 @@ pub(super)     fn finish_minute(&mut self) {
         }
         if let Some(s) = self.sessions.back_mut() {
             s.end = stamp;
-            s.active_seconds += sec;
-            s.keys += b.keys;
-            s.clicks += b.clicks;
+            s.active_seconds = s.active_seconds.saturating_add(sec);
+            s.keys = s.keys.saturating_add(b.keys);
+            s.clicks = s.clicks.saturating_add(b.clicks);
             self.longest_session_seconds = self.longest_session_seconds.max(s.active_seconds);
             if self.session_count == 1 {
                 self.first_session = Some(s.clone());
@@ -197,9 +201,9 @@ pub(super)     fn merge_closed_from(&mut self, right: &ActivitySummary) {
         }
         let left_last = self.last_minute.expect("closed left rollup has last minute");
         let merge_boundary = right_first - left_last < 300;
-        self.active_seconds += right.active_seconds;
-        self.active_minutes += right.active_minutes;
-        self.keys += right.keys;
+        self.active_seconds = self.active_seconds.saturating_add(right.active_seconds);
+        self.active_minutes = self.active_minutes.saturating_add(right.active_minutes);
+        self.keys = self.keys.saturating_add(right.keys);
         for (app, other) in &right.apps {
             let entry = self
                 .apps
@@ -208,26 +212,26 @@ pub(super)     fn merge_closed_from(&mut self, right: &ActivitySummary) {
                     app: app.clone(),
                     ..Default::default()
                 });
-            entry.keys += other.keys;
-            entry.clicks += other.clicks;
-            entry.scrolls += other.scrolls;
-            entry.active_seconds += other.active_seconds;
+            entry.keys = entry.keys.saturating_add(other.keys);
+            entry.clicks = entry.clicks.saturating_add(other.clicks);
+            entry.scrolls = entry.scrolls.saturating_add(other.scrolls);
+            entry.active_seconds = entry.active_seconds.saturating_add(other.active_seconds);
         }
         for (left, right) in self.hourly.iter_mut().zip(&right.hourly) {
-            left.keys += right.keys;
-            left.clicks += right.clicks;
-            left.scrolls += right.scrolls;
-            left.active_seconds += right.active_seconds;
+            left.keys = left.keys.saturating_add(right.keys);
+            left.clicks = left.clicks.saturating_add(right.clicks);
+            left.scrolls = left.scrolls.saturating_add(right.scrolls);
+            left.active_seconds = left.active_seconds.saturating_add(right.active_seconds);
         }
         for (date, other) in &right.daily {
             let entry = self.daily.entry(date.clone()).or_insert_with(|| ActivityPoint {
                 label: date.clone(),
                 ..Default::default()
             });
-            entry.keys += other.keys;
-            entry.clicks += other.clicks;
-            entry.scrolls += other.scrolls;
-            entry.active_seconds += other.active_seconds;
+            entry.keys = entry.keys.saturating_add(other.keys);
+            entry.clicks = entry.clicks.saturating_add(other.clicks);
+            entry.scrolls = entry.scrolls.saturating_add(other.scrolls);
+            entry.active_seconds = entry.active_seconds.saturating_add(other.active_seconds);
         }
         let left_count = self.session_count;
         let right_count = right.session_count;
@@ -251,10 +255,15 @@ pub(super)     fn merge_closed_from(&mut self, right: &ActivitySummary) {
             let merged = Session {
                 start: left_last_session.start,
                 end: right_first_session.end,
-                active_seconds: left_last_session.active_seconds
-                    + right_first_session.active_seconds,
-                keys: left_last_session.keys + right_first_session.keys,
-                clicks: left_last_session.clicks + right_first_session.clicks,
+                active_seconds: left_last_session
+                    .active_seconds
+                    .saturating_add(right_first_session.active_seconds),
+                keys: left_last_session
+                    .keys
+                    .saturating_add(right_first_session.keys),
+                clicks: left_last_session
+                    .clicks
+                    .saturating_add(right_first_session.clicks),
             };
             sessions.push_back(merged.clone());
             sessions.extend(right_sessions);
@@ -290,8 +299,9 @@ pub(super)     fn finish(mut self, coverage_start: Option<String>) -> ActivityRe
         self.finish_minute();
         let mut apps: Vec<_> = self.apps.into_values().collect();
         apps.sort_by(|a, b| {
-            (b.keys + b.clicks)
-                .cmp(&(a.keys + a.clicks))
+            b.keys
+                .saturating_add(b.clicks)
+                .cmp(&a.keys.saturating_add(a.clicks))
                 .then(a.app.cmp(&b.app))
         });
         ActivityReport {
