@@ -68,6 +68,11 @@ fn probe_idle_then_recovery_reopens_and_counts() {
     s.tick(Some("code.exe"), IDLE_AFTER_SECS, 290).unwrap();
     // Input recovers: idle low again, same app -> should reopen a new session.
     s.on_focus_change(Arc::from("code.exe"), 0, 300).unwrap();
+    let mut now = 305;
+    while now <= 320 {
+        s.tick(Some("code.exe"), 0, now).unwrap();
+        now += 5;
+    }
     s.finish_at(320).unwrap();
     let rows = s.report("0001-01-01", "9999-12-31").unwrap();
     let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
@@ -186,6 +191,11 @@ fn idle_gap_crossed_between_ticks_is_dropped_on_resume() {
     // Input resumes at 291; idle is only 1s at the next tick, but 181s passed
     // since the last real input recorded in `last_active`.
     s.tick(Some("code.exe"), 1, 292).unwrap();
+    let mut now = 297;
+    while now <= 320 {
+        s.tick(Some("code.exe"), 0, now).unwrap();
+        now += 5;
+    }
     s.finish_at(320).unwrap();
     let rows = s.report("0001-01-01", "9999-12-31").unwrap();
     let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
@@ -205,6 +215,8 @@ fn idle_gap_crossed_between_ticks_is_dropped_on_focus_change() {
     }
     s.tick(Some("code.exe"), 177, 287).unwrap();
     s.on_focus_change(Arc::from("chrome.exe"), 0, 291).unwrap();
+    s.tick(Some("chrome.exe"), 0, 296).unwrap();
+    s.tick(Some("chrome.exe"), 0, 301).unwrap();
     s.finish_at(301).unwrap();
     let rows = s.report("0001-01-01", "9999-12-31").unwrap();
     let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
@@ -226,10 +238,58 @@ fn same_app_focus_after_missed_idle_gap_reseals_old_session() {
     }
     s.tick(Some("code.exe"), 177, 287).unwrap();
     s.on_focus_change(Arc::from("code.exe"), 0, 291).unwrap();
+    let mut now = 296;
+    while now <= 320 {
+        s.tick(Some("code.exe"), 0, now).unwrap();
+        now += 5;
+    }
     s.finish_at(320).unwrap();
     let rows = s.report("0001-01-01", "9999-12-31").unwrap();
     let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
     assert_eq!(code.seconds, 10 + 29);
+}
+
+#[test]
+fn finish_at_cuts_a_sleep_gap_at_the_previous_tick() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    // Wake at 1000 and exit before the first tick: the sleep gap 110..1000
+    // must not be counted.
+    s.finish_at(1000).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    assert_eq!(code.seconds, 10);
+    assert!(s.open_session_for_test().is_none());
+}
+
+#[test]
+fn import_at_cuts_a_sleep_gap_at_the_previous_tick() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    let backup = vec![UsageBackupRow {
+        date: date_of(100),
+        app: "chrome.exe".into(),
+        seconds: 90,
+    }];
+    s.import_at(&backup, crate::database::ImportMode::Merge, 1000)
+        .unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    let chrome = rows.iter().find(|r| r.app == "chrome.exe").unwrap();
+    assert_eq!(code.seconds, 10);
+    assert_eq!(chrome.seconds, 90);
+}
+
+#[test]
+fn finish_at_without_previous_tick_seals_at_now() {
+    let s = test_sampler();
+    *s.open.lock() = session("code.exe", 100);
+    s.finish_at(160).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    assert_eq!(code.seconds, 60);
 }
 
 #[test]
@@ -332,6 +392,8 @@ fn blocked_import_does_not_hold_state_locks_or_block_focus_enqueue() {
     sampler
         .on_focus_change(Arc::from("code.exe"), 0, base)
         .unwrap();
+    sampler.tick(Some("code.exe"), 0, base + 10).unwrap();
+    sampler.tick(Some("code.exe"), 0, base + 20).unwrap();
     let focus_sampler = sampler.clone();
     monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
         let _ = focus_sampler.on_focus_change(app, 0, at);

@@ -63,6 +63,18 @@ pub(super) fn idle_gap_exceeded(last_active: i64, last_input: i64, idle_secs: i6
         || last_input.saturating_sub(last_active) >= IDLE_AFTER_SECS
 }
 
+/// Cutoff for sealing when the next event arrives after a long gap: more than
+/// `SLEEP_GAP_SECS` since the previous tick means the machine slept (or the
+/// sampler stalled), so activity stopped at that previous tick rather than at
+/// `now`. Shared by finish and import so an exit/import right after wake does
+/// not count the sleep gap either.
+pub(super) fn sleep_cutoff(prev_tick: Option<i64>, now: i64) -> i64 {
+    match prev_tick {
+        Some(p) if now.saturating_sub(p) > SLEEP_GAP_SECS => p,
+        _ => now,
+    }
+}
+
 /// A session sealed out of the in-memory state, ready to be committed to the
 /// store after the state locks are released.
 pub(super) struct PendingSeal {
@@ -479,11 +491,13 @@ pub(super)     fn finish_at_inner(&self, now: i64) -> Result<(), String> {
         let _write = self.write_lock.lock();
         let (previous_open, previous_prev_tick, pending) = {
             let mut open = self.open.lock();
-            let prev_tick = self.prev_tick.lock();
+            let mut prev_tick = self.prev_tick.lock();
             let previous_open = open.clone();
             let previous_prev_tick = *prev_tick;
-            let pending = Self::pending_seal(&previous_open, now);
+            let seal_at = sleep_cutoff(previous_prev_tick, now);
+            let pending = Self::pending_seal(&previous_open, seal_at);
             *open = OpenSession::default();
+            *prev_tick = None;
             (previous_open, previous_prev_tick, pending)
         };
         if let Some(pending) = pending {
@@ -579,7 +593,8 @@ pub(super)     fn finish_at_inner(&self, now: i64) -> Result<(), String> {
             let mut prev_tick = self.prev_tick.lock();
             let previous_open = open.clone();
             let previous_prev_tick = *prev_tick;
-            let pending = Self::pending_seal(&previous_open, now);
+            let seal_at = sleep_cutoff(previous_prev_tick, now);
+            let pending = Self::pending_seal(&previous_open, seal_at);
             *open = OpenSession::default();
             *prev_tick = None;
             (previous_open, previous_prev_tick, pending)

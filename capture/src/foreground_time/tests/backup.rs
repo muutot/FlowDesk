@@ -168,6 +168,9 @@ fn import_fences_and_resets_open_session_before_restoring() {
     sampler
         .on_focus_change(Arc::from("code.exe"), 0, base)
         .unwrap();
+    // Keep the 5s tick cadence so import does not treat the gap as sleep.
+    sampler.tick(Some("code.exe"), 0, base + 10).unwrap();
+    sampler.tick(Some("code.exe"), 0, base + 20).unwrap();
     let backup = vec![UsageBackupRow {
         date: date.clone(),
         app: "chrome.exe".into(),
@@ -188,6 +191,8 @@ fn import_fences_and_resets_open_session_before_restoring() {
     sampler
         .on_focus_change(Arc::from("code.exe"), 0, base + 100)
         .unwrap();
+    sampler.tick(Some("code.exe"), 0, base + 110).unwrap();
+    sampler.tick(Some("code.exe"), 0, base + 120).unwrap();
     let merge = vec![UsageBackupRow {
         date: date.clone(),
         app: "chrome.exe".into(),
