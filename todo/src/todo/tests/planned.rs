@@ -293,3 +293,57 @@ fn import_validates_planned_date_and_legacy_v9_files_load_unplanned() {
     assert!(text.contains(&format!("\"version\":{TODO_SCHEMA_VERSION}")));
     assert!(text.contains("\"planned_date\":null"));
 }
+
+#[test]
+fn non_canonical_due_dates_are_rejected_or_repaired_on_load() {
+    let dir = TempDir::new("due-canonical");
+    let s = store(&dir);
+    for bad in [
+        "2026-1-5",
+        "2026-01-5",
+        "+2026-01-05",
+        "2026- 1-05",
+        "2026-02-30",
+        "2026-12-22T00:00:00",
+    ] {
+        assert_eq!(
+            s.create(TodoInput {
+                due_date: Some(bad.into()),
+                ..input("a")
+            })
+            .unwrap_err(),
+            ERR_BAD_DATE,
+            "due date {bad:?} must be rejected"
+        );
+    }
+    // Padded canonical dates are still accepted and stored trimmed.
+    let ok = s
+        .create(TodoInput {
+            due_date: Some(" 2026-12-22 ".into()),
+            ..input("a")
+        })
+        .unwrap();
+    assert_eq!(ok.due_date.as_deref(), Some("2026-12-22"));
+
+    // A hand-edited file heals parseable non-canonical shapes and trims
+    // padded dates when loaded, and persists them on the next mutation.
+    drop(s);
+    fs::write(
+        dir.file(),
+        r#"{"version":10,"items":[
+            {"id":"d1","title":"short","done":false,"created_at":"2026-12-01T09:00:00+08:00","due_date":"2026-1-5"},
+            {"id":"d2","title":"padded","done":false,"created_at":"2026-12-01T09:00:00+08:00","due_date":" 2026-12-23 ","planned_date":"2026-2-3"}
+        ]}"#,
+    )
+    .unwrap();
+    let s = store(&dir);
+    let items = s.list();
+    assert_eq!(items.iter().find(|i| i.id == "d1").unwrap().due_date.as_deref(), Some("2026-01-05"));
+    let d2 = items.iter().find(|i| i.id == "d2").unwrap();
+    assert_eq!(d2.due_date.as_deref(), Some("2026-12-23"));
+    assert_eq!(d2.planned_date.as_deref(), Some("2026-02-03"));
+    s.create(input("trigger save")).unwrap();
+    let text = fs::read_to_string(dir.file()).unwrap();
+    assert!(text.contains("\"due_date\":\"2026-01-05\""), "{text}");
+    assert!(text.contains("\"planned_date\":\"2026-02-03\""), "{text}");
+}

@@ -23,6 +23,7 @@
 - (api) 修复 MongoDB 主库不可用、兼容 API 读请求回退本地 fallback 数据时静默返回 200、调用方无法区分完整与部分数据的问题：`/history`、`/api/daily-totals`、`/api/daily-summary`、`/api/daily-app-stats` 在回退读取时携带 `X-FlowDesk-Degraded: true` 响应头，`/keycounts` 在加载 fallback 日基础统计时同样标记，`/events` 在对应计数前发送 `event: degraded` 事件；数据库 checked 读取新增逐次返回降级状态而不依赖全局标记；README 补充说明；补充降级回退响应头与 keycounts/SSE 降级事件回归测试。
 - (database) 修复 MongoDB 连接 URI 构造与客户端初始化问题：`build_uri` 对 `replicaSet`/`authSource`/`appName` 进行百分号编码并结构化追加一次超时参数，避免取值包含保留字符或 `connectTimeoutMS=` 文本时破坏 URI 或重复参数；URI 解析失败时不再安装指向 `127.0.0.1:1` 的假客户端，`ensure_ready`/`try_ping` 直接返回明确的配置解析错误；补充 URI 编码与非法 URI 离线回归测试。
 - (runtime) 修复导入完成日志删除失败仅记录警告、下次同签名同模式导入被当作已完成而静默无操作的问题：`clear_import_journal` 先删除磁盘日志再清除内存标记并返回错误，导入在数据交换后若清除失败会向调用方报错（保留日志与内存记录以便重试），重试成功后日志被移除且不会重复应用已完成阶段；补充删除失败、重试与覆盖导入的回归测试。
+- (todos) 修复截止日期校验接受 `2026-1-5`、`+2026-01-05` 等非规范写法、加载修复只处理计划日期的问题：`clean_due_date` 与计划日期统一校验 10 位 `YYYY-MM-DD` 形状，加载时对可解析的非规范截止/计划日期规范化为标准格式并去除首尾空白，无法解析的值仍交由导入校验拒绝；补充创建拒绝与旧文件加载修复回归测试。
 
 ## [4.0.2]
 

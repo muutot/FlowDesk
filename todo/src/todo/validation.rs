@@ -34,7 +34,11 @@ pub(super) fn clean_due_date(date: Option<&str>) -> Result<Option<String>, Strin
     match date.map(str::trim).filter(|s| !s.is_empty()) {
         None => Ok(None),
         Some(value) => {
-            NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| ERR_BAD_DATE.to_string())?;
+            if !is_canonical_day(value)
+                || NaiveDate::parse_from_str(value, "%Y-%m-%d").is_err()
+            {
+                return Err(ERR_BAD_DATE.to_string());
+            }
             Ok(Some(value.to_string()))
         }
     }
@@ -66,6 +70,17 @@ fn is_canonical_day(value: &str) -> bool {
         && bytes[5..7].iter().all(u8::is_ascii_digit)
         && bytes[7] == b'-'
         && bytes[8..].iter().all(u8::is_ascii_digit)
+}
+
+fn canonicalize_loaded_day(value: Option<&str>) -> Option<String> {
+    let trimmed = value.map(str::trim).filter(|value| !value.is_empty())?;
+    if is_canonical_day(trimmed) {
+        return Some(trimmed.to_string());
+    }
+    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+        .ok()
+        .map(|date| date.format("%Y-%m-%d").to_string())
+        .or_else(|| Some(trimmed.to_string()))
 }
 
 pub(super) fn clean_repeat_rule(value: Option<&str>) -> Result<Option<String>, String> {
@@ -265,15 +280,12 @@ pub(super) fn repair_loaded_items(items: &mut [TodoItem]) {
         if !item.done {
             item.archived = false;
         }
-        // Match clean_planned_date's trimming and blank-as-unplanned rule so
-        // loaded/imported planned days compare exactly with the frontend key.
-        let planned = item
-            .planned_date
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
-        item.planned_date = planned;
+        // Loaded dates must match the exact `YYYY-MM-DD` key the frontend
+        // compares. Trim, drop blanks, and canonicalize legacy parseable shapes
+        // such as `2026-1-5`; unparseable values stay for import validation to
+        // reject instead of being silently dropped.
+        item.due_date = canonicalize_loaded_day(item.due_date.as_deref());
+        item.planned_date = canonicalize_loaded_day(item.planned_date.as_deref());
         // v7 adds the monthly anchor: older files derive it from the current
         // due date, while newly written files keep their existing anchor.
         if item.recurrence_anchor_day.is_none()
