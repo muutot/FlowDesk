@@ -662,6 +662,24 @@ describe("网络演示数据", () => {
     expect(demoNetworkReport(start, end)).toEqual(report);
   });
 
+  it("演示报表累计只统计到今天的最近 120 天，不包含未来日期", () => {
+    const today = dateKey(new Date());
+    const report = demoNetworkReport(shiftDate(today, -3), today);
+    let expectedUp = 0;
+    let expectedDown = 0;
+    for (
+      let cursor = shiftDate(today, -119), guard = 0;
+      cursor <= today && guard < 120;
+      cursor = shiftDate(cursor, 1), guard += 1
+    ) {
+      const row = demoNetworkDay(cursor);
+      expectedUp += row.up_bytes;
+      expectedDown += row.down_bytes;
+    }
+    expect(report.total.up_bytes).toBe(expectedUp);
+    expect(report.total.down_bytes).toBe(expectedDown);
+  });
+
   it("演示报表 366 天保留每日序列，超过一年只返回汇总数据", () => {
     const year = demoNetworkReport("2024-01-01", "2024-12-31");
     expect(year.start).toBe("2024-01-01");

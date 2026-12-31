@@ -172,11 +172,12 @@ export function demoNetworkReport(
     monthDown += row.down_bytes;
   }
 
-  // All-time total: recent history plus every day in the selected range.
+  // All-time total: recent history through today plus every day in the
+  // selected range. Never synthesize future days past today.
   const totals = new Map<string, NetworkDaily>();
   for (
     let cursor = shiftDate(todayKey, -119), guard = 0;
-    guard < 130;
+    cursor <= todayKey && guard < 120;
     cursor = shiftDate(cursor, 1), guard += 1
   ) {
     const row = demoNetworkDay(cursor);
