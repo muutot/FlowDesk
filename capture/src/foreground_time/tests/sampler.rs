@@ -412,8 +412,9 @@ fn unknown_focus_does_not_create_a_row() {
 
 #[test]
 fn app_monitor_subscription_seals_on_focus_event() {
-    // Simulate the OS hook by calling set_current_at directly; a subscribed
-    // sampler must seal/open sessions immediately, using the event time.
+    // Simulate the OS hook by calling set_current_at_with_idle directly; a
+    // subscribed sampler must seal/open sessions immediately, using the event
+    // time. Pass idle=0 so the test does not depend on the machine's real idle.
     let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
     let sampler = Sampler::new(Path::new(":memory:"), monitor.clone()).unwrap();
     // Wire the same subscription spawn() uses, but without the timer thread.
@@ -421,8 +422,8 @@ fn app_monitor_subscription_seals_on_focus_event() {
     monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64, idle: i64| {
         let _ = s.on_focus_change(app, idle, at);
     }));
-    monitor.set_current_at(Arc::from("code.exe"), 100);
-    monitor.set_current_at(Arc::from("chrome.exe"), 110);
+    monitor.set_current_at_with_idle(Arc::from("code.exe"), 100, 0);
+    monitor.set_current_at_with_idle(Arc::from("chrome.exe"), 110, 0);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while sampler.open_session_for_test() != Some(("chrome.exe".to_string(), 110)) {
         assert!(
@@ -493,7 +494,7 @@ fn blocked_import_does_not_hold_state_locks_or_block_focus_enqueue() {
     // holds the write lock and the worker is about to block on it.
     let enqueue_start = std::time::Instant::now();
     for hwnd in 1..=8usize {
-        monitor.submit_focus_event(hwnd, base + 40 + hwnd as i64);
+        monitor.submit_focus_event_with_idle(hwnd, base + 40 + hwnd as i64, 0);
     }
     assert!(enqueue_start.elapsed() < std::time::Duration::from_secs(1));
     resolved_rx
