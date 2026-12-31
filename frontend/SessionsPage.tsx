@@ -11,7 +11,12 @@ export default function SessionsPage({
 }: {
   current: Period;
   durationBuckets: SessionBucket[];
-  sessionHourBins: { hour: number; label: string; count: number; inputs: number }[];
+  sessionHourBins: {
+    hour: number;
+    label: string;
+    count: number;
+    inputs: number;
+  }[];
   averageSessionSeconds: number;
 }) {
   return (
@@ -26,9 +31,7 @@ export default function SessionsPage({
         </div>
         <div>
           <span>累计输入活跃</span>
-          <strong>
-            {duration(current.activity.active_seconds)}
-          </strong>
+          <strong>{duration(current.activity.active_seconds)}</strong>
         </div>
         <div>
           <span>平均每段活跃</span>
@@ -36,23 +39,21 @@ export default function SessionsPage({
         </div>
         <div>
           <span>单会话最长活跃</span>
-          <strong>
-            {duration(current.activity.longest_session_seconds)}
-          </strong>
+          <strong>{duration(current.activity.longest_session_seconds)}</strong>
         </div>
       </div>
       <div className="analytics-grid session-analysis-grid">
         <Panel
           title="会话时长分布"
           eyebrow="SESSION SHAPE"
-          hint="按每段会话的输入活跃时长分组；会话跨度包含停顿，不作为专注时间。"
+          hint={`按最近 ${current.activity.sessions.length} 段会话的输入活跃时长分组（完整时段共 ${number(current.activity.session_count)} 段）；会话跨度包含停顿，不作为专注时间。`}
         >
           <SessionDuration buckets={durationBuckets} />
         </Panel>
         <Panel
           title="会话开始时段"
           eyebrow="WHEN YOU BEGIN"
-          hint="按本机时间统计最近返回的会话，用于观察开始工作的高频时段。"
+          hint={`按本机时间统计最近 ${current.activity.sessions.length} 段会话的开始时段，用于观察开始工作的高频时段。`}
         >
           <SessionHours bins={sessionHourBins} />
         </Panel>
@@ -85,9 +86,7 @@ export default function SessionsPage({
                       minute: "2-digit",
                     })}
                   </b>
-                  <small>
-                    {new Date(s.start).toLocaleDateString("zh-CN")}
-                  </small>
+                  <small>{new Date(s.start).toLocaleDateString("zh-CN")}</small>
                 </div>
                 <div className="session-stat">
                   <Keyboard size={15} />

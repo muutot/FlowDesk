@@ -10,6 +10,7 @@ import {
   appName,
   sessionBuckets,
   sessionHours,
+  averageSessionSeconds,
   heatRgb,
   isValidDateKey,
   isValidCustomRange,
@@ -270,6 +271,21 @@ describe("统计口径", () => {
     const hours = sessionHours(sessions);
     expect(hours[9].count).toBe(1);
     expect(hours[16]).toMatchObject({ count: 2, inputs: 60 });
+  });
+  it("平均每段活跃使用完整时段总量，而不是最近 30 段明细", () => {
+    expect(
+      averageSessionSeconds({ active_seconds: 18000, session_count: 90 }),
+    ).toBe(200);
+    expect(
+      averageSessionSeconds({ active_seconds: 3000, session_count: 0 }),
+    ).toBe(0);
+    const period = demoReport("2026-12-01", "2026-12-30").current;
+    expect(period.activity.sessions.length).toBeLessThan(
+      period.activity.session_count,
+    );
+    expect(averageSessionSeconds(period.activity)).toBeCloseTo(
+      period.activity.active_seconds / period.activity.session_count,
+    );
   });
   it("键位热力使用多段彩色映射", () => {
     expect(heatRgb(0, 100)).toBe("40 47 62");

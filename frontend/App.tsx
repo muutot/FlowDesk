@@ -34,6 +34,7 @@ import {
   useForegroundView,
 } from "./useForegroundView";
 import { useReportAnalytics } from "./useReportAnalytics";
+import { averageSessionSeconds as computeAverageSessionSeconds } from "./lib";
 import { useAppsView } from "./useAppsView";
 import { useDesktopSettings } from "./useDesktopSettings";
 import { useConfigSettings } from "./useConfigSettings";
@@ -200,7 +201,6 @@ export default function App() {
     overallAppIntensity,
     durationBuckets,
     sessionHourBins,
-    loadedSessionSeconds,
   } = useReportAnalytics(current);
   const {
     search,
@@ -286,8 +286,8 @@ export default function App() {
         networkError={networkError}
       />
     );
-  const averageSessionSeconds = current?.activity.sessions.length
-    ? loadedSessionSeconds / current.activity.sessions.length
+  const averageSessionSeconds = current
+    ? computeAverageSessionSeconds(current.activity)
     : 0;
   return (
     <WindowDragRegion className="app-shell">

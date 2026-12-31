@@ -364,6 +364,16 @@ export type SessionBucket = {
   inputs: number;
 };
 
+/** Full-range average input-active seconds per session. Uses aggregate totals
+ *  because `sessions` only keeps the newest 30 entries. */
+export function averageSessionSeconds(
+  activity: Pick<Period["activity"], "active_seconds" | "session_count">,
+): number {
+  return activity.session_count > 0
+    ? activity.active_seconds / activity.session_count
+    : 0;
+}
+
 export function sessionBuckets(sessions: Session[]): SessionBucket[] {
   const defs = [
     { label: "< 5 分钟", min: 0, max: 300 },

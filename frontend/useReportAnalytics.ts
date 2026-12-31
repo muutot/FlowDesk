@@ -9,9 +9,7 @@ import {
 } from "./lib";
 import type { Period } from "./types";
 
-export function useReportAnalytics(
-  current: Period | null | undefined,
-): {
+export function useReportAnalytics(current: Period | null | undefined): {
   peakHourIndex: number;
   peakHour: Period["activity"]["hourly"][number] | undefined;
   hasActivity: boolean;
@@ -20,8 +18,12 @@ export function useReportAnalytics(
   appActiveSeconds: number;
   overallAppIntensity: number;
   durationBuckets: SessionBucket[];
-  sessionHourBins: { hour: number; label: string; count: number; inputs: number }[];
-  loadedSessionSeconds: number;
+  sessionHourBins: {
+    hour: number;
+    label: string;
+    count: number;
+    inputs: number;
+  }[];
 } {
   // Memoize derived analytics: these scans run on every render otherwise, and
   // this component re-renders on every status tick even when the report is the
@@ -36,7 +38,6 @@ export function useReportAnalytics(
     overallAppIntensity,
     durationBuckets,
     sessionHourBins,
-    loadedSessionSeconds,
   } = useMemo(() => {
     // Single pass over the hourly buckets: the previous code reduced twice and
     // used indexOf(), which reports the first match when hours tie for peak.
@@ -78,11 +79,6 @@ export function useReportAnalytics(
     const sessionHourBins = current
       ? sessionHours(current.activity.sessions)
       : [];
-    const loadedSessionSeconds =
-      current?.activity.sessions.reduce(
-        (sum, session) => sum + session.active_seconds,
-        0,
-      ) ?? 0;
     return {
       peakHourIndex,
       peakHour,
@@ -93,7 +89,6 @@ export function useReportAnalytics(
       overallAppIntensity,
       durationBuckets,
       sessionHourBins,
-      loadedSessionSeconds,
     };
   }, [current]);
   return {
@@ -106,6 +101,5 @@ export function useReportAnalytics(
     overallAppIntensity,
     durationBuckets,
     sessionHourBins,
-    loadedSessionSeconds,
   };
 }
