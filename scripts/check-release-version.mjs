@@ -6,7 +6,10 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const DEFAULT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const DEFAULT_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "..",
+);
 const RELEASE_REPO_URL = "https://github.com/muutot/FlowDesk/commit/";
 const COMMIT_LINK_SOURCE = `\\[\`([0-9a-f]{8})\`\\]\\(${RELEASE_REPO_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([0-9a-f]{8})\\)`;
 const BULLET_SOURCE = `^- \\*\\*[^*]+\\*\\* — .+ \\| (?:\\[\`[0-9a-f]{8}\`\\]\\(${RELEASE_REPO_URL.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[0-9a-f]{8}\\) ?)+$`;
@@ -26,7 +29,11 @@ export function packageVersion(source, name = "Cargo.toml") {
 }
 
 /** Read a package's version from a `[[package]]` block in Cargo.lock. */
-export function lockfilePackageVersion(source, packageName, name = "Cargo.lock") {
+export function lockfilePackageVersion(
+  source,
+  packageName,
+  name = "Cargo.lock",
+) {
   const blocks = source.split(/^\[\[package\]\]\s*$/m);
   for (const block of blocks) {
     const nameMatch = block.match(/^\s*name\s*=\s*"([^"]+)"/m);
@@ -40,7 +47,7 @@ export function lockfilePackageVersion(source, packageName, name = "Cargo.lock")
   throw new Error(`${name}: package ${packageName} not found`);
 }
 
-/** Convert "2.0.0" -> "2,0,0,0", matching scripts/build.rs. */
+/** Convert "2.0.0" -> "2,0,0,0", matching scripts/version_csv.rs (used by scripts/build.rs). */
 export function versionCsv(version) {
   const core = String(version).replace(/^v/, "").split(/[-+]/, 1)[0];
   return core.split(".").concat(["0", "0", "0", "0"]).slice(0, 4).join(",");
@@ -51,8 +58,7 @@ function isCalendarDate(value) {
   if (!match) return false;
   const date = new Date(`${value}T00:00:00Z`);
   return (
-    !Number.isNaN(date.getTime()) &&
-    date.toISOString().slice(0, 10) === value
+    !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
   );
 }
 
@@ -86,14 +92,23 @@ export function releaseNotesErrors(text, version) {
 
   const separatorIndex = lines.findIndex((line) => line.trim() === "---");
   if (separatorIndex < 0) {
-    errors.push("RELEASE.md is missing the --- separator after the summary blockquote");
+    errors.push(
+      "RELEASE.md is missing the --- separator after the summary blockquote",
+    );
   }
-  const headerLines = separatorIndex >= 0 ? lines.slice(0, separatorIndex) : lines;
-  const released = headerLines.join("\n").match(/^> Released: (\d{4}-\d{2}-\d{2})\s*$/m);
+  const headerLines =
+    separatorIndex >= 0 ? lines.slice(0, separatorIndex) : lines;
+  const released = headerLines
+    .join("\n")
+    .match(/^> Released: (\d{4}-\d{2}-\d{2})\s*$/m);
   if (!released) {
-    errors.push('RELEASE.md summary blockquote must contain "> Released: YYYY-MM-DD"');
+    errors.push(
+      'RELEASE.md summary blockquote must contain "> Released: YYYY-MM-DD"',
+    );
   } else if (!isCalendarDate(released[1])) {
-    errors.push(`RELEASE.md Released date ${released[1]} is not a valid calendar date`);
+    errors.push(
+      `RELEASE.md Released date ${released[1]} is not a valid calendar date`,
+    );
   }
   const summaryLines = headerLines.filter((line) => {
     const content = line.replace(/^>\s?/, "").trim();
@@ -104,7 +119,9 @@ export function releaseNotesErrors(text, version) {
   }
 
   const sections = parseSections(notes);
-  const contentSections = sections.filter((section) => section.title !== "构建产物");
+  const contentSections = sections.filter(
+    (section) => section.title !== "构建产物",
+  );
   if (contentSections.length === 0) {
     errors.push("RELEASE.md needs at least one content section (## ...)");
   }
@@ -138,7 +155,9 @@ export function releaseNotesErrors(text, version) {
     expectedInstaller,
     "sha256sums.txt",
   ];
-  const assetsSection = sections.find((section) => section.title === "构建产物");
+  const assetsSection = sections.find(
+    (section) => section.title === "构建产物",
+  );
   if (!assetsSection) {
     errors.push('RELEASE.md is missing the "## 构建产物" section');
   } else {
@@ -159,7 +178,9 @@ export function releaseNotesErrors(text, version) {
       );
     }
   }
-  for (const match of notes.matchAll(/FlowDesk_[0-9A-Za-z.+-]+_x64-setup\.exe/g)) {
+  for (const match of notes.matchAll(
+    /FlowDesk_[0-9A-Za-z.+-]+_x64-setup\.exe/g,
+  )) {
     if (match[0] !== expectedInstaller) {
       errors.push(
         `RELEASE.md references installer ${match[0]}, expected ${expectedInstaller}`,
@@ -168,10 +189,14 @@ export function releaseNotesErrors(text, version) {
   }
 
   if (/^## \[/m.test(notes)) {
-    errors.push("RELEASE.md must be curated release notes, not raw CHANGELOG headings");
+    errors.push(
+      "RELEASE.md must be curated release notes, not raw CHANGELOG headings",
+    );
   }
   if (/github\.com\/muutot\/keymouse_monitor/i.test(notes)) {
-    errors.push("RELEASE.md links to the legacy muutot/keymouse_monitor repository");
+    errors.push(
+      "RELEASE.md links to the legacy muutot/keymouse_monitor repository",
+    );
   }
 
   const linkPattern = new RegExp(COMMIT_LINK_SOURCE, "g");
@@ -234,7 +259,9 @@ export function commitLinkErrors(text, { resolveCommit, isAncestor }) {
       ancestor = false;
     }
     if (!ancestor) {
-      errors.push(`RELEASE.md commit ${hash} is not an ancestor of the release commit`);
+      errors.push(
+        `RELEASE.md commit ${hash} is not an ancestor of the release commit`,
+      );
     }
   }
   return errors;
@@ -282,7 +309,11 @@ export function checkReleaseContent(read, version) {
       packageVersion(read("src-tauri/Cargo.toml"), "src-tauri/Cargo.toml"),
       version,
     ],
-    ["Cargo.lock flowdesk", lockfilePackageVersion(cargoLock, "flowdesk"), version],
+    [
+      "Cargo.lock flowdesk",
+      lockfilePackageVersion(cargoLock, "flowdesk"),
+      version,
+    ],
     [
       "Cargo.lock flowdesk-desktop",
       lockfilePackageVersion(cargoLock, "flowdesk-desktop"),
@@ -296,11 +327,7 @@ export function checkReleaseContent(read, version) {
     ["README.md /api/version example", readmeExampleVersion, version],
     ["README.md project structure", readmeStructureVersion, version],
     ["DEVELOPMENT.md version", developmentVersion, version],
-    [
-      "static/icon/app.rc FILEVERSION",
-      appRcVersion,
-      expectedAppRcVersion,
-    ],
+    ["static/icon/app.rc FILEVERSION", appRcVersion, expectedAppRcVersion],
   ];
 
   const errors = entries

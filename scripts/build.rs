@@ -1,9 +1,12 @@
+#[cfg(windows)]
+#[path = "version_csv.rs"]
+mod version_csv;
+
 fn main() {
     #[cfg(windows)]
     {
-        let ver = env!("CARGO_PKG_VERSION");
-        // Convert "2.0.0" -> "2,0,0,0"
-        let ver_csv = ver.split('.').chain(std::iter::repeat("0")).take(4).collect::<Vec<_>>().join(",");
+        // Strip prerelease/build suffixes and convert "2.0.0" -> "2,0,0,0".
+        let ver_csv = version_csv::version_csv(env!("CARGO_PKG_VERSION"));
 
         let ico_path = std::path::Path::new("static/icon/app.ico");
         let svg_path = std::path::Path::new("static/svg/logo_monitor.svg");
@@ -16,9 +19,28 @@ fn main() {
             }
         }
 
-        let has_ico = ico_path.exists();
-        let ico_line = if has_ico { r#"app ICON "static/icon/app.ico""# } else { "" };
-        let rc = format!(r#"{}
+        let out_dir = std::path::PathBuf::from(
+            std::env::var_os("OUT_DIR").expect("OUT_DIR is set for build scripts"),
+        );
+        std::fs::create_dir_all(&out_dir).unwrap_or_else(|err| {
+            panic!("failed to create resource directory {}: {}", out_dir.display(), err)
+        });
+        let ico_line = if ico_path.exists() {
+            let out_ico_path = out_dir.join("app.ico");
+            std::fs::copy(ico_path, &out_ico_path).unwrap_or_else(|err| {
+                panic!(
+                    "failed to copy icon {} to {}: {}",
+                    ico_path.display(),
+                    out_ico_path.display(),
+                    err
+                )
+            });
+            let icon = out_ico_path.to_string_lossy().replace('\\', "/");
+            format!(r#"app ICON "{icon}""#)
+        } else {
+            String::new()
+        };
+        let rc = format!(r#"{ico_line}
 1 VERSIONINFO
 FILEVERSION {ver}
 PRODUCTVERSION {ver}
@@ -37,17 +59,13 @@ BEGIN
   END
 END
 "#,
-            ico_line,
+            ico_line = ico_line,
             ver = ver_csv
         );
-        let rc_dir = std::path::Path::new("static/icon");
-        std::fs::create_dir_all(rc_dir).unwrap_or_else(|err| {
-            panic!("failed to create resource directory {}: {}", rc_dir.display(), err)
-        });
-        let rc_path = rc_dir.join("app.rc");
-        // tauri dev watches the project root. An unconditional write bumps app.rc's
-        // mtime on every build even when the content is identical, which makes the
-        // watcher fire "Rebuilding application..." forever. Only write on change.
+        // Generate the resource script in OUT_DIR so local/prerelease builds
+        // never mutate the tracked static/icon/app.rc release anchor, and do so
+        // only on change to avoid needless rebuild churn.
+        let rc_path = out_dir.join("app.rc");
         let changed = std::fs::read_to_string(&rc_path)
             .map(|old| old != rc)
             .unwrap_or(true);
