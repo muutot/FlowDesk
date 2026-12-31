@@ -274,12 +274,31 @@ impl Runtime {
         false
     }
 
-    pub(super) fn clear_import_journal(&self) {
-        *self.import_journal.lock() = None;
-        if let Err(err) =
-            Self::persist_import_journal_at(self.import_journal_path().as_deref(), None)
-        {
-            twarn!("runtime", "清除导入日志失败：{}", err);
+    /// Remove the completed checkpoint from disk before dropping the
+    /// in-memory copy. On failure the journal stays tracked so a retry can
+    /// remove it instead of treating the completed record as a fresh import.
+    pub(super) fn clear_import_journal(&self) -> Result<(), String> {
+        #[cfg(test)]
+        if take_journal_clear_failure() {
+            return Err("清除导入日志失败：injected".into());
         }
+        Self::persist_import_journal_at(self.import_journal_path().as_deref(), None)?;
+        *self.import_journal.lock() = None;
+        Ok(())
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAIL_NEXT_JOURNAL_CLEAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn fail_next_journal_clear_for_test() {
+    FAIL_NEXT_JOURNAL_CLEAR.with(|flag| flag.set(true));
+}
+
+#[cfg(test)]
+fn take_journal_clear_failure() -> bool {
+    FAIL_NEXT_JOURNAL_CLEAR.with(|flag| flag.replace(false))
 }

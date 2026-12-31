@@ -247,12 +247,12 @@ impl Runtime {
         loaded.revision.fetch_add(1, Ordering::Relaxed);
         loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
         *self.data.write() = loaded;
-        self.clear_import_journal();
+        let clear_result = self.clear_import_journal();
         // Pick up the restored pause state promptly (and re-baseline counters
         // after the import fence in `NetworkMonitor::import_backup`).
         self.network.wake();
         self.sync_foreground_pause();
         self.change_tx.send_modify(|_| ());
-        Ok(())
+        clear_result
     }
 }

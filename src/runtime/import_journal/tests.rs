@@ -246,3 +246,65 @@ fn import_journal_write_failure_preserves_previous_checkpoint() {
     assert!(!path.exists());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn failed_journal_clear_is_reported_and_retried_without_reapplying() {
+    let base = std::env::temp_dir().join(format!(
+        "flowdesk-journal-clear-failure-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&base).unwrap();
+    let db_path = base.join("monitor.sqlite");
+    let db_path_str = db_path.to_string_lossy().to_string();
+    let journal_path = base.join("import_journal.json");
+    let day = "2000-01-11".to_string();
+    let backup = json!({
+        "schema": "flowdesk-desktop/v1",
+        "legacy": { "records": { &day: { "a": 100u64 } } },
+        "metadata": [],
+        "activity": []
+    })
+    .to_string();
+
+    let mut rt = runtime_with_db(Database::new(&db_path_str));
+    rt.data_dir = base.clone();
+    super::fail_next_journal_clear_for_test();
+    let err = rt
+        .import(&backup, ImportMode::Merge)
+        .expect_err("failed journal clear must not report success");
+    assert!(err.contains("清除导入日志失败"), "{err}");
+    assert!(journal_path.exists(), "completed journal must remain on disk");
+    assert_eq!(rt.db.lock().get_stats_for_day(&day).get("a"), Some(&100));
+    assert!(rt.import_journal.lock().is_some());
+
+    // Retrying the identical Merge removes the completed journal without
+    // applying the already-committed stages a second time.
+    rt.import(&backup, ImportMode::Merge).unwrap();
+    assert!(!journal_path.exists());
+    assert_eq!(rt.db.lock().get_stats_for_day(&day).get("a"), Some(&100));
+
+    // Once genuinely cleared, a fresh identical Merge applies again.
+    rt.import(&backup, ImportMode::Merge).unwrap();
+    assert_eq!(rt.db.lock().get_stats_for_day(&day).get("a"), Some(&200));
+    assert!(!journal_path.exists());
+
+    // Overwrite also reports a failed clear and succeeds on retry instead of
+    // silently skipping while the completed journal is still present.
+    super::fail_next_journal_clear_for_test();
+    let err = rt
+        .import(&backup, ImportMode::Overwrite)
+        .expect_err("failed overwrite journal clear must be reported");
+    assert!(err.contains("清除导入日志失败"), "{err}");
+    assert!(journal_path.exists());
+    assert_eq!(rt.db.lock().get_stats_for_day(&day).get("a"), Some(&100));
+    rt.import(&backup, ImportMode::Overwrite).unwrap();
+    assert!(!journal_path.exists());
+    assert_eq!(rt.db.lock().get_stats_for_day(&day).get("a"), Some(&100));
+
+    drop(rt);
+    let _ = std::fs::remove_dir_all(&base);
+}
