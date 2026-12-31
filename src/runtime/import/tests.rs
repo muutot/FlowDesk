@@ -813,3 +813,62 @@ fn import_acquires_operation_before_pausing_or_writing_journal() {
     assert!(!dir.join("import_journal.json").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn successful_import_notifies_change_watchers_and_wakes_network() {
+    let rt = runtime();
+    let _ = rt.network.take_wake_for_test();
+    let mut rx = rt.change_receiver();
+    rx.borrow_and_update();
+    rt.import(
+        r#"{"records":{"2026-01-03":{"a":10}}}"#,
+        ImportMode::Overwrite,
+    )
+    .unwrap();
+    assert!(
+        rx.has_changed().unwrap(),
+        "successful import must notify subscribers after swapping the snapshot"
+    );
+    assert!(
+        rt.network.take_wake_for_test(),
+        "successful import must wake the network sampler"
+    );
+    assert!(!rt.data.read().paused);
+}
+
+#[test]
+fn failed_import_notifies_change_watchers_and_wakes_network() {
+    let rt = runtime();
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    rt.flush().unwrap();
+    let _ = rt.network.take_wake_for_test();
+    let mut rx = rt.change_receiver();
+    rx.borrow_and_update();
+    rt.activity.lock().block_writes_for_test();
+    let backup = json!({
+        "schema": "flowdesk-desktop/v1",
+        "legacy": { "records": { &today: { "a": 100u64 } } },
+        "metadata": [],
+        "activity": [{
+            "minute": 60,
+            "date": &today,
+            "app": "test.exe",
+            "keys": 1,
+            "clicks": 0,
+            "scrolls": 0,
+            "active_mask": 1
+        }]
+    })
+    .to_string();
+    assert!(rt.import(&backup, ImportMode::Overwrite).is_err());
+    rt.activity.lock().unblock_writes_for_test();
+    assert!(
+        rx.has_changed().unwrap(),
+        "failed import must still notify subscribers"
+    );
+    assert!(
+        rt.network.take_wake_for_test(),
+        "failed import must wake the network sampler"
+    );
+    assert!(!rt.data.read().paused, "previous paused state restored");
+}

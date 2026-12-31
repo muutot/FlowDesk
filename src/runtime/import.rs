@@ -134,6 +134,7 @@ impl Runtime {
             self.data.write().paused = paused;
             self.network.wake();
             self.sync_foreground_pause();
+            self.change_tx.send_modify(|_| ());
             return Err(error);
         }
         let mut db = self.db.lock();
@@ -251,6 +252,7 @@ impl Runtime {
         // after the import fence in `NetworkMonitor::import_backup`).
         self.network.wake();
         self.sync_foreground_pause();
+        self.change_tx.send_modify(|_| ());
         Ok(())
     }
 }

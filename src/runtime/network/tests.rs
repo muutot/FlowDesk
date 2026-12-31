@@ -210,3 +210,27 @@ fn network_import_acquires_operation_before_pausing() {
     handle.join().unwrap().unwrap();
     assert!(!rt.data.read().paused);
 }
+
+#[test]
+fn failed_traffic_import_restores_pause_and_notifies_watchers() {
+    let rt = runtime();
+    let _ = rt.network.take_wake_for_test();
+    let mut rx = rt.change_receiver();
+    rx.borrow_and_update();
+    rt.network.block_writes_for_test();
+    let result = rt.import_traffic_monitor_history("lines: 1\r\n2026/01/03 1/2\r\n");
+    rt.network.unblock_writes_for_test();
+    assert!(result.is_err());
+    assert!(
+        !rt.data.read().paused,
+        "previous paused state must be restored"
+    );
+    assert!(
+        rx.has_changed().unwrap(),
+        "failed traffic import must still notify subscribers"
+    );
+    assert!(
+        rt.network.take_wake_for_test(),
+        "failed traffic import must wake the network sampler"
+    );
+}

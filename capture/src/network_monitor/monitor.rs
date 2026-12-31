@@ -110,6 +110,12 @@ pub(super)     fn mono_ms(&self) -> u64 {
             .unwrap();
     }
 
+    /// Test hook: consume and report whether a sampler wake was requested.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn take_wake_for_test(&self) -> bool {
+        self.wake_flag.swap(false, Ordering::AcqRel)
+    }
+
     /// Test hook: add unflushed traffic to today's engine row without
     /// touching the OS interface counters.
     #[cfg(any(test, feature = "test-support"))]
