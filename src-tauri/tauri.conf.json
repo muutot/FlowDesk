@@ -20,7 +20,8 @@
         "minHeight": 680,
         "decorations": false,
         "backgroundColor": "#141619",
-        "visible": false
+        "visible": false,
+        "create": false
       }
     ],
     "security": {

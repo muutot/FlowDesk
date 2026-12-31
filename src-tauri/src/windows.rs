@@ -77,38 +77,55 @@ pub(crate) fn destroy_ui(app: &tauri::AppHandle, label: &str) -> Result<(), Stri
     }
     Ok(())
 }
+/// Create the configured main window hidden without showing it. The window is
+/// built after startup so a WebView2/creation failure can be reported through
+/// the normal error path instead of panicking inside Tauri's setup.
+fn build_main_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .ok_or_else(|| "主窗口配置不存在".to_string())?;
+    let window = tauri::WebviewWindowBuilder::from_config(app, config)
+        .map_err(|e| e.to_string())?
+        .data_directory(app.path().app_local_data_dir().map_err(|e| e.to_string())?)
+        .visible(false)
+        .focused(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let saved = *app.state::<MainPlacement>().0.lock().unwrap();
+    let plan = plan_main_restore(saved, &monitor_rects(&window));
+    // Pull the remembered rectangle back inside a connected monitor: the
+    // display it was saved on may have been disconnected. A maximized
+    // window is only maximized after restoring its ordinary rectangle so
+    // un-maximizing returns to the real size instead of the maximized one.
+    if let Some(rect) = plan.rect {
+        let _ = window.set_position(rect.position());
+        let _ = window.set_size(rect.size());
+    }
+    if plan.maximize {
+        let _ = window.maximize();
+    }
+    Ok(window)
+}
+
+/// Create the main window hidden for non-interactive smoke runs, where the
+/// frontend still needs a loaded page to drive the smoke commands. The config
+/// sets `create: false` so no window/WebView2 exists before startup succeeds.
+pub(crate) fn create_main_hidden(app: &tauri::AppHandle) -> Result<(), String> {
+    if app.get_webview_window("main").is_some() {
+        return Ok(());
+    }
+    build_main_window(app).map(|_| ())
+}
+
 pub(crate) fn show(app: &tauri::AppHandle) -> Result<(), String> {
     let window = if let Some(window) = app.get_webview_window("main") {
         window
     } else {
-        let config = app
-            .config()
-            .app
-            .windows
-            .iter()
-            .find(|w| w.label == "main")
-            .ok_or_else(|| "主窗口配置不存在".to_string())?;
-        let window = tauri::WebviewWindowBuilder::from_config(app, config)
-            .map_err(|e| e.to_string())?
-            .data_directory(app.path().app_local_data_dir().map_err(|e| e.to_string())?)
-            .visible(false)
-            .focused(false)
-            .build()
-            .map_err(|e| e.to_string())?;
-        let saved = *app.state::<MainPlacement>().0.lock().unwrap();
-        let plan = plan_main_restore(saved, &monitor_rects(&window));
-        // Pull the remembered rectangle back inside a connected monitor: the
-        // display it was saved on may have been disconnected. A maximized
-        // window is only maximized after restoring its ordinary rectangle so
-        // un-maximizing returns to the real size instead of the maximized one.
-        if let Some(rect) = plan.rect {
-            let _ = window.set_position(rect.position());
-            let _ = window.set_size(rect.size());
-        }
-        if plan.maximize {
-            let _ = window.maximize();
-        }
-        window
+        build_main_window(app)?
     };
     window.show().map_err(|e| e.to_string())?;
     if window.is_minimized().unwrap_or(false) {

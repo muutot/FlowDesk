@@ -101,12 +101,16 @@ pub(crate) fn init_desktop(
             handle.exit(0);
         });
     }
-    // The main window starts hidden in tauri.conf.json so a failed startup
-    // never flashes a blank window before report_error. Show it only when this
-    // launch is supposed to display it: not tray-only/resource test mode, and
-    // not the non-interactive smoke run.
-    if !tray_only && !(smoke && !interactive) {
-        show(handle)?;
+    // tauri.conf.json sets create=false so no WebView2 exists before startup
+    // succeeds. Create/show the main window only when this launch is supposed
+    // to display it: not tray-only/resource test mode, and not the
+    // non-interactive smoke run (which still needs a hidden page).
+    if !tray_only {
+        if smoke && !interactive {
+            crate::windows::create_main_hidden(handle)?;
+        } else {
+            show(handle)?;
+        }
     }
     Ok(())
 }

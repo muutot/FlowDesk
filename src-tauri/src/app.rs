@@ -68,9 +68,6 @@ pub(crate) fn run() {
             ..Default::default()
         }));
 
-    if tray_only {
-        context.config_mut().app.windows[0].create = false;
-    }
     if smoke && !interactive {
         context.config_mut().app.windows[0].visible = false;
     }

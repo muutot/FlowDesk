@@ -52,7 +52,8 @@ pub(crate) fn handle_notify_test() -> bool {
     if !std::env::args().any(|a| a == "--notify-test") {
         return false;
     }
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    configure_notify_test_context(&mut context);
     if std::env::args().any(|a| a == "--dry-run") {
         let result = std::env::current_exe()
             .map_err(|error| error.to_string())
@@ -127,6 +128,21 @@ pub(crate) fn handle_notify_test() -> bool {
     true
 }
 
+/// The notify test only needs the plugin/registry path, never a WebView2
+/// window. Disable auto-created windows in its context so Ready cannot create
+/// a hidden WebView2 (or panic on creation failure) before setup runs.
+fn disable_auto_window_creation(windows: &mut [tauri::utils::config::WindowConfig]) {
+    for window in windows {
+        window.create = false;
+    }
+}
+
+pub(crate) fn configure_notify_test_context<R: tauri::Runtime>(
+    context: &mut tauri::Context<R>,
+) {
+    disable_auto_window_creation(&mut context.config_mut().app.windows);
+}
+
 /// Exit code for `--notify-test`: 0 when registration/toast succeeded, 3 when
 /// it failed. App startup failures still exit with code 4.
 fn notify_exit_code(ok: bool) -> i32 {
@@ -152,6 +168,28 @@ pub(crate) fn finish_setup(result: Result<(), String>, report: impl FnOnce(&str)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_window_config_does_not_auto_create() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let main = config["app"]["windows"]
+            .as_array()
+            .and_then(|windows| windows.iter().find(|w| w["label"] == "main"))
+            .expect("main window config");
+        assert_eq!(main["create"], serde_json::Value::Bool(false));
+    }
+
+    #[test]
+    fn notify_test_context_disables_window_creation() {
+        let mut windows: Vec<tauri::utils::config::WindowConfig> = serde_json::from_value(
+            serde_json::json!([{"label": "main", "create": true}, {"label": "other"}]),
+        )
+        .unwrap();
+        assert!(windows.iter().all(|window| window.create));
+        disable_auto_window_creation(&mut windows);
+        assert!(windows.iter().all(|window| !window.create));
+    }
 
     #[test]
     fn notify_exit_code_is_zero_only_on_success() {
