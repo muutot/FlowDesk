@@ -14,23 +14,30 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
     const archive = JSON.parse(backup);
     await invoke("import_data", { text: backup });
     const after = await service.getReport(today, today, false);
-    const interactions = await invoke<{ ok: boolean }>(
-      "smoke_desktop_actions",
-    );
+    const interactions = await invoke<{ ok: boolean }>("smoke_desktop_actions");
     // Network traffic round trip: daily report, adapter selection and the
     // live event subscription all go through the real IPC surface.
     const network = await service.getNetworkReport(today, today, false);
-    const networkSelection = await service.setNetworkSelection(
-      "auto",
-      null,
-    );
+    const networkSelection = await service.setNetworkSelection("auto", null);
     await service.setNetworkLive(true);
     await service.setNetworkLive(false);
-    const networkAfter = await service.getNetworkReport(
-      today,
-      today,
-      false,
+    const networkAfter = await service.getNetworkReport(today, today, false);
+    // Tray click preferences round trip over IPC and are restored so the
+    // isolated smoke-test data directory keeps its original values.
+    const trayBefore = await service.getTraySettings();
+    const trayToggled = await service.setTraySettings(
+      !trayBefore.single_click_overview,
+      !trayBefore.double_click_main,
     );
+    const trayRestored = await service.setTraySettings(
+      trayBefore.single_click_overview,
+      trayBefore.double_click_main,
+    );
+    const trayOk =
+      trayToggled.single_click_overview === !trayBefore.single_click_overview &&
+      trayToggled.double_click_main === !trayBefore.double_click_main &&
+      trayRestored.single_click_overview === trayBefore.single_click_overview &&
+      trayRestored.double_click_main === trayBefore.double_click_main;
     // To-do round trip: the store is the only feature that writes its own
     // JSON file, so the smoke run proves create -> list -> toggle -> rename
     // -> delete -> clear against the real IPC surface, not just a unit
@@ -96,18 +103,16 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
     const parentAfterCascade = (await service.listCompletedTodos()).find(
       (item) => item.id === cascadedParent.id,
     );
-    const grandchildAfterCascade = (
-      await service.listCompletedTodos()
-    ).find((item) => item.id === grandchild.id);
+    const grandchildAfterCascade = (await service.listCompletedTodos()).find(
+      (item) => item.id === grandchild.id,
+    );
     // Summary and family-closure lookups back the completed/archive views,
     // progress counters and meeting links without loading every row.
     const summaryAfterCascade = await service.getTodoSummary();
     const archivedByAction = await service.archiveCompletedTodos();
     const archivedAfterAction = await service.listArchivedTodos();
     const completedAfterAction = await service.listCompletedTodos();
-    const resolvedAfterCascade = await service.getTodoSubtrees([
-      grandchild.id,
-    ]);
+    const resolvedAfterCascade = await service.getTodoSubtrees([grandchild.id]);
     // A parent with manual completion stays open after its last child
     // finishes and only closes when clicked itself; the switch also
     // round-trips through create_todo and update_todo.
@@ -123,13 +128,10 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
     const manualParentAfterChild = (await service.listTodos()).find(
       (item) => item.id === manualParent.id,
     );
-    const manualParentDone = await service.setTodoDone(
-      manualParent.id,
-      true,
+    const manualParentDone = await service.setTodoDone(manualParent.id, true);
+    const manualParentAfterClick = (await service.listCompletedTodos()).find(
+      (item) => item.id === manualParent.id,
     );
-    const manualParentAfterClick = (
-      await service.listCompletedTodos()
-    ).find((item) => item.id === manualParent.id);
     const removedManual = await service.deleteTodo(manualParent.id);
     const switchItem = await service.createTodo({ title: "开关待办" });
     const switchCleared = await service.updateTodo(switchItem.id, {
@@ -152,10 +154,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
     const completedAfterClear = await service.listCompletedTodos();
     const archivedAfterClear = await service.listArchivedTodos();
     // Archive management round-trips unarchive, re-archive and clear.
-    const unarchived = await service.setTodoArchived(
-      createdSecond.id,
-      false,
-    );
+    const unarchived = await service.setTodoArchived(createdSecond.id, false);
     const archivedAfterUnarchive = await service.listArchivedTodos();
     const completedAfterUnarchive = await service.listCompletedTodos();
     const archivedAgain = await service.archiveCompletedTodos();
@@ -236,9 +235,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
     const importedTodoCount = await invoke<number>("import_todos", {
       text: exportedTodos,
     });
-    const restoredImportCount = await invoke<number>(
-      "restore_todos_snapshot",
-    );
+    const restoredImportCount = await invoke<number>("restore_todos_snapshot");
     const afterImportRestore = await service.listAllTodos();
     const beforeImportIds = beforeImport
       .map((item) => item.id)
@@ -274,9 +271,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       "clear_archived_todos_with_snapshot",
     );
     const archivedAfterSnapshotClear = await service.listArchivedTodos();
-    const restoredArchiveCount = await invoke<number>(
-      "restore_todos_snapshot",
-    );
+    const restoredArchiveCount = await invoke<number>("restore_todos_snapshot");
     const afterArchiveRestore = await service.listAllTodos();
     const archiveSnapshotOk =
       archivedBeforeSnapshotClear > 0 &&
@@ -338,8 +333,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           (item) => item.id === grandchild.id && item.done && item.archived,
         ) &&
         resolvedAfterCascade.some(
-          (item) =>
-            item.id === cascadedParent.id && item.done && item.archived,
+          (item) => item.id === cascadedParent.id && item.done && item.archived,
         ) &&
         manualParent.manual_complete === true &&
         manualChildDone.cascaded.length === 0 &&
@@ -432,6 +426,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           network.selection.mode === "auto" &&
           networkSelection.mode === "auto" &&
           networkAfter.selection.mode === "auto" &&
+          trayOk &&
           Array.isArray(archive.network) &&
           Array.isArray(networkAfter.interfaces) &&
           status.paused &&
@@ -449,6 +444,12 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
         network,
         networkSelection,
         networkAfter,
+        tray: {
+          before: trayBefore,
+          toggled: trayToggled,
+          restored: trayRestored,
+          ok: trayOk,
+        },
         desktop: service.desktop,
         status,
         resumed,

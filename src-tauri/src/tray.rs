@@ -1,3 +1,7 @@
+use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use crate::desktop_actions::{dispatch, DesktopAction};
 use tauri::{
     menu::{Menu, MenuItem},
@@ -5,7 +9,303 @@ use tauri::{
     Manager,
 };
 
-pub(crate) fn setup(handle: &tauri::AppHandle) -> Result<(), String> {
+/// Persisted tray left-click preferences. Defaults preserve the historical
+/// behavior: a single left click opens the floating overview immediately and
+/// a double click has no separate action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct TraySettings {
+    pub(crate) single_click_overview: bool,
+    pub(crate) double_click_main: bool,
+}
+
+impl Default for TraySettings {
+    fn default() -> Self {
+        Self {
+            single_click_overview: true,
+            double_click_main: false,
+        }
+    }
+}
+
+/// Tray settings are stored in `tray-settings.json` beside the other portable
+/// preference files and written atomically so a failed save leaves the previous
+/// file and in-memory value untouched.
+pub(crate) struct TraySettingsState {
+    file: std::path::PathBuf,
+    value: Mutex<TraySettings>,
+}
+
+impl TraySettingsState {
+    pub(crate) fn load(file: std::path::PathBuf) -> Self {
+        let value = match std::fs::read_to_string(&file) {
+            Ok(text) => match serde_json::from_str::<TraySettings>(&text) {
+                Ok(value) => value,
+                Err(error) => {
+                    flowdesk::log::log_warn(
+                        "tray",
+                        &format!(
+                            "读取托盘左键设置失败（{}），已使用默认值：{error}",
+                            file.display()
+                        ),
+                    );
+                    TraySettings::default()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                TraySettings::default()
+            }
+            Err(error) => {
+                flowdesk::log::log_warn(
+                    "tray",
+                    &format!(
+                        "读取托盘左键设置失败（{}），已使用默认值：{error}",
+                        file.display()
+                    ),
+                );
+                TraySettings::default()
+            }
+        };
+        Self {
+            file,
+            value: Mutex::new(value),
+        }
+    }
+
+    pub(crate) fn get(&self) -> TraySettings {
+        *self.value.lock().unwrap()
+    }
+
+    pub(crate) fn save(&self, value: TraySettings) -> Result<(), String> {
+        let mut current = self.value.lock().unwrap();
+        if *current == value {
+            return Ok(());
+        }
+        persist(&self.file, value)?;
+        *current = value;
+        Ok(())
+    }
+}
+
+fn persist(file: &std::path::Path, value: TraySettings) -> Result<(), String> {
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    let mut tmp = file.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp);
+    std::fs::write(&tmp, text).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    std::fs::rename(&tmp, file).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayClickInput {
+    LeftDown,
+    LeftUp,
+    DoubleClick,
+    Cancel,
+    Timeout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayClickEffect {
+    None,
+    Run(DesktopAction),
+    ScheduleSingle,
+}
+
+/// Interprets tray mouse messages without blocking native callbacks. Windows
+/// emits both click events and a `DoubleClick` for a double click, so when the
+/// two actions differ the single action is held until the system double-click
+/// interval elapses; a double click cancels it and consumes the trailing
+/// button release that follows `WM_LBUTTONDBLCLK`.
+#[derive(Debug, Default)]
+struct TrayClickState {
+    pending_single: bool,
+    suppress_next_up: bool,
+}
+
+impl TrayClickState {
+    fn handle(&mut self, input: TrayClickInput, settings: TraySettings) -> TrayClickEffect {
+        match input {
+            TrayClickInput::LeftDown => {
+                // A fresh press clears a stale suppression marker if the
+                // platform did not send the release after a double click. If a
+                // single click is still pending, this press proves the previous
+                // click was not part of a double click (Windows replaces the
+                // second press of a double click with WM_LBUTTONDBLCLK), so
+                // flush it now instead of dropping it.
+                self.suppress_next_up = false;
+                if self.pending_single {
+                    self.pending_single = false;
+                    TrayClickEffect::Run(DesktopAction::OpenOverview)
+                } else {
+                    TrayClickEffect::None
+                }
+            }
+            TrayClickInput::LeftUp => {
+                if self.suppress_next_up {
+                    self.suppress_next_up = false;
+                    self.pending_single = false;
+                    return TrayClickEffect::None;
+                }
+                if !settings.single_click_overview {
+                    self.pending_single = false;
+                    return TrayClickEffect::None;
+                }
+                if settings.double_click_main {
+                    self.pending_single = true;
+                    return TrayClickEffect::ScheduleSingle;
+                }
+                self.pending_single = false;
+                TrayClickEffect::Run(DesktopAction::OpenOverview)
+            }
+            TrayClickInput::DoubleClick => {
+                self.suppress_next_up = true;
+                self.pending_single = false;
+                if settings.double_click_main {
+                    TrayClickEffect::Run(DesktopAction::ShowMain)
+                } else {
+                    TrayClickEffect::None
+                }
+            }
+            TrayClickInput::Cancel => {
+                // Right-clicking the tray or choosing a menu item supersedes a
+                // pending single click so the overview cannot open under the
+                // menu.
+                self.pending_single = false;
+                TrayClickEffect::None
+            }
+            TrayClickInput::Timeout => {
+                if self.pending_single {
+                    self.pending_single = false;
+                    TrayClickEffect::Run(DesktopAction::OpenOverview)
+                } else {
+                    TrayClickEffect::None
+                }
+            }
+        }
+    }
+}
+
+fn classify_tray_event(event: &TrayIconEvent) -> Option<TrayClickInput> {
+    match event {
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Down,
+            ..
+        } => Some(TrayClickInput::LeftDown),
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } => Some(TrayClickInput::LeftUp),
+        TrayIconEvent::DoubleClick {
+            button: MouseButton::Left,
+            ..
+        } => Some(TrayClickInput::DoubleClick),
+        TrayIconEvent::Click {
+            button: MouseButton::Right,
+            ..
+        } => Some(TrayClickInput::Cancel),
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+fn double_click_interval() -> Duration {
+    let ms =
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+    if (100..=5000).contains(&ms) {
+        Duration::from_millis(u64::from(ms))
+    } else {
+        Duration::from_millis(500)
+    }
+}
+
+#[cfg(not(windows))]
+fn double_click_interval() -> Duration {
+    Duration::from_millis(500)
+}
+
+/// Extra wait after the system double-click interval so a `DoubleClick`
+/// message queued behind other UI work still wins over the pending single
+/// click instead of opening the overview first.
+const DOUBLE_CLICK_GRACE: Duration = Duration::from_millis(50);
+
+fn next_input(
+    rx: &mpsc::Receiver<TrayClickInput>,
+    deadline: Option<Instant>,
+) -> Option<TrayClickInput> {
+    let Some(at) = deadline else {
+        return rx.recv().ok();
+    };
+    let now = Instant::now();
+    if at > now {
+        match rx.recv_timeout(at - now) {
+            Ok(input) => return Some(input),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    // Prefer a click queued at the boundary over firing the pending single
+    // action; a double click arriving there must still win.
+    match rx.try_recv() {
+        Ok(input) => Some(input),
+        Err(TryRecvError::Empty) => Some(TrayClickInput::Timeout),
+        Err(TryRecvError::Disconnected) => None,
+    }
+}
+
+fn spawn_click_worker(
+    app: tauri::AppHandle,
+    rx: mpsc::Receiver<TrayClickInput>,
+) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("flowdesk-tray-clicks".into())
+        .spawn(move || {
+            let mut state = TrayClickState::default();
+            let mut deadline: Option<Instant> = None;
+            while let Some(input) = next_input(&rx, deadline) {
+                let settings = app.state::<TraySettingsState>().get();
+                let effect = state.handle(input, settings);
+                match effect {
+                    TrayClickEffect::None => deadline = None,
+                    TrayClickEffect::ScheduleSingle => {
+                        deadline = Some(
+                            Instant::now() + double_click_interval() + DOUBLE_CLICK_GRACE,
+                        );
+                    }
+                    TrayClickEffect::Run(action) => {
+                        deadline = None;
+                        dispatch(&app, action);
+                    }
+                }
+            }
+        })
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn setup(
+    handle: &tauri::AppHandle,
+    data_dir: &std::path::Path,
+) -> Result<(), String> {
+    handle.manage(TraySettingsState::load(
+        data_dir.join("tray-settings.json"),
+    ));
+    let (click_tx, click_rx) = mpsc::channel();
+    spawn_click_worker(handle.clone(), click_rx)?;
+    let menu_clicks = click_tx.clone();
+
     let open = MenuItem::with_id(handle, "show", "打开 FlowDesk", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let overview = MenuItem::with_id(handle, "overview", "打开悬浮总览", true, None::<&str>)
@@ -21,23 +321,328 @@ pub(crate) fn setup(handle: &tauri::AppHandle) -> Result<(), String> {
         .tooltip("FlowDesk · 键鼠输入洞察")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| {
+        .on_menu_event(move |app, event| {
+            let _ = menu_clicks.send(TrayClickInput::Cancel);
             if let Some(action) = DesktopAction::from_menu_id(event.id.as_ref()) {
                 dispatch(app, action);
             }
         })
-        .on_tray_icon_event(|tray, e| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = e
-            {
-                dispatch(tray.app_handle(), DesktopAction::OpenOverview);
+        .on_tray_icon_event(move |_tray, event| {
+            if let Some(input) = classify_tray_event(&event) {
+                let _ = click_tx.send(input);
             }
         });
     let tray = tray.build(handle).map_err(|e| e.to_string())?;
     tray.set_visible(true).map_err(|e| e.to_string())?;
     handle.manage(tray);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings(single_click_overview: bool, double_click_main: bool) -> TraySettings {
+        TraySettings {
+            single_click_overview,
+            double_click_main,
+        }
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "flowdesk-tray-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn defaults_preserve_single_click_overview_without_double_click_action() {
+        let defaults = TraySettings::default();
+        assert!(defaults.single_click_overview);
+        assert!(!defaults.double_click_main);
+
+        let mut state = TrayClickState::default();
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, defaults),
+            TrayClickEffect::Run(DesktopAction::OpenOverview)
+        );
+        // The first click already opened the overview; the double-click event
+        // and its trailing release must not trigger another action.
+        assert_eq!(
+            state.handle(TrayClickInput::DoubleClick, defaults),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, defaults),
+            TrayClickEffect::None
+        );
+    }
+
+    #[test]
+    fn double_click_main_waits_for_single_timeout_then_opens_overview() {
+        let cfg = settings(true, true);
+        let mut state = TrayClickState::default();
+        assert_eq!(
+            state.handle(TrayClickInput::LeftDown, cfg),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::ScheduleSingle
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::Timeout, cfg),
+            TrayClickEffect::Run(DesktopAction::OpenOverview)
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::Timeout, cfg),
+            TrayClickEffect::None
+        );
+    }
+
+    #[test]
+    fn double_click_cancels_pending_single_and_consumes_trailing_up() {
+        let cfg = settings(true, true);
+        let mut state = TrayClickState::default();
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::ScheduleSingle
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::DoubleClick, cfg),
+            TrayClickEffect::Run(DesktopAction::ShowMain)
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::Timeout, cfg),
+            TrayClickEffect::None
+        );
+        // A later normal click works again.
+        assert_eq!(
+            state.handle(TrayClickInput::LeftDown, cfg),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::ScheduleSingle
+        );
+    }
+
+    #[test]
+    fn second_press_flushes_pending_single_before_the_double_click_window() {
+        let cfg = settings(true, true);
+        let mut state = TrayClickState::default();
+        assert_eq!(
+            state.handle(TrayClickInput::LeftDown, cfg),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::ScheduleSingle
+        );
+        // A real second press (not a WM_LBUTTONDBLCLK) means the first click
+        // was a separate single click, so its action must not be lost.
+        assert_eq!(
+            state.handle(TrayClickInput::LeftDown, cfg),
+            TrayClickEffect::Run(DesktopAction::OpenOverview)
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::Timeout, cfg),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::ScheduleSingle
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::Timeout, cfg),
+            TrayClickEffect::Run(DesktopAction::OpenOverview)
+        );
+    }
+
+    #[test]
+    fn repeated_up_without_double_click_keeps_single_pending() {
+        let cfg = settings(true, true);
+        let mut state = TrayClickState::default();
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::ScheduleSingle
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::ScheduleSingle
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::Timeout, cfg),
+            TrayClickEffect::Run(DesktopAction::OpenOverview)
+        );
+    }
+
+    #[test]
+    fn single_click_can_be_disabled_while_double_click_still_opens_main() {
+        let cfg = settings(false, true);
+        let mut state = TrayClickState::default();
+        assert_eq!(
+            state.handle(TrayClickInput::LeftDown, cfg),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::DoubleClick, cfg),
+            TrayClickEffect::Run(DesktopAction::ShowMain)
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::None
+        );
+
+        let disabled = settings(false, false);
+        let mut state = TrayClickState::default();
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, disabled),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::DoubleClick, disabled),
+            TrayClickEffect::None
+        );
+    }
+
+    #[test]
+    fn right_click_or_menu_cancels_a_pending_single_click() {
+        let cfg = settings(true, true);
+        let mut state = TrayClickState::default();
+        assert_eq!(
+            state.handle(TrayClickInput::LeftUp, cfg),
+            TrayClickEffect::ScheduleSingle
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::Cancel, cfg),
+            TrayClickEffect::None
+        );
+        assert_eq!(
+            state.handle(TrayClickInput::Timeout, cfg),
+            TrayClickEffect::None
+        );
+    }
+
+    #[test]
+    fn tray_events_are_classified_for_left_click_handling() {
+        use tauri::tray::{MouseButton, MouseButtonState};
+        use tauri::{PhysicalPosition, PhysicalSize, Position, Rect, Size};
+        let rect = Rect {
+            position: Position::Physical(PhysicalPosition::new(0, 0)),
+            size: Size::Physical(PhysicalSize::new(1, 1)),
+        };
+        let click = |button, button_state| TrayIconEvent::Click {
+            id: tauri::tray::TrayIconId::new("test"),
+            position: PhysicalPosition::new(0.0, 0.0),
+            rect,
+            button,
+            button_state,
+        };
+        let double = |button| TrayIconEvent::DoubleClick {
+            id: tauri::tray::TrayIconId::new("test"),
+            position: PhysicalPosition::new(0.0, 0.0),
+            rect,
+            button,
+        };
+        assert_eq!(
+            classify_tray_event(&click(MouseButton::Left, MouseButtonState::Down)),
+            Some(TrayClickInput::LeftDown)
+        );
+        assert_eq!(
+            classify_tray_event(&click(MouseButton::Left, MouseButtonState::Up)),
+            Some(TrayClickInput::LeftUp)
+        );
+        assert_eq!(
+            classify_tray_event(&double(MouseButton::Left)),
+            Some(TrayClickInput::DoubleClick)
+        );
+        assert_eq!(
+            classify_tray_event(&click(MouseButton::Right, MouseButtonState::Up)),
+            Some(TrayClickInput::Cancel)
+        );
+        assert_eq!(
+            classify_tray_event(&click(MouseButton::Middle, MouseButtonState::Up)),
+            None
+        );
+        assert_eq!(classify_tray_event(&double(MouseButton::Right)), None);
+    }
+
+    #[test]
+    fn tray_settings_load_defaults_partial_and_corrupt_values() {
+        let dir = temp_dir("settings-load");
+        let missing = dir.join("missing.json");
+        assert_eq!(
+            TraySettingsState::load(missing).get(),
+            TraySettings::default()
+        );
+
+        let partial = dir.join("partial.json");
+        std::fs::write(&partial, r#"{"double_click_main":true}"#).unwrap();
+        assert_eq!(
+            TraySettingsState::load(partial).get(),
+            settings(true, true)
+        );
+
+        let disabled = dir.join("disabled.json");
+        std::fs::write(&disabled, r#"{"single_click_overview":false}"#).unwrap();
+        assert_eq!(
+            TraySettingsState::load(disabled).get(),
+            settings(false, false)
+        );
+
+        let corrupt = dir.join("corrupt.json");
+        std::fs::write(&corrupt, "{not json").unwrap();
+        assert_eq!(
+            TraySettingsState::load(corrupt).get(),
+            TraySettings::default()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tray_settings_save_round_trips_atomically() {
+        let dir = temp_dir("settings-save");
+        let file = dir.join("tray-settings.json");
+        let state = TraySettingsState::load(file.clone());
+        let wanted = settings(false, true);
+        state.save(wanted).unwrap();
+        assert_eq!(state.get(), wanted);
+        assert_eq!(TraySettingsState::load(file.clone()).get(), wanted);
+        assert!(!dir.join("tray-settings.json.tmp").exists());
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(json["single_click_overview"], serde_json::json!(false));
+        assert_eq!(json["double_click_main"], serde_json::json!(true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tray_settings_save_failure_keeps_previous_file_and_memory() {
+        let dir = temp_dir("settings-failure");
+        let file = dir.join("tray-settings.json");
+        let state = TraySettingsState::load(file.clone());
+        let old = settings(false, true);
+        state.save(old).unwrap();
+        let before = std::fs::read_to_string(&file).unwrap();
+        std::fs::create_dir(dir.join("tray-settings.json.tmp")).unwrap();
+        let result = state.save(settings(true, true));
+        assert!(result.is_err());
+        assert_eq!(state.get(), old);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert!(!dir.join("tray-settings.json.tmp").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

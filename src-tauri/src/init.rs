@@ -60,6 +60,7 @@ pub(crate) fn init_desktop(
     let todo_file = rt.data_dir.join("todos.json");
     let meeting_file = rt.data_dir.join("meetings.json");
     let data_dir_for_reminders = rt.data_dir.clone();
+    let data_dir_for_tray = rt.data_dir.clone();
     handle.manage(DesktopState(
         rt,
         smoke && !interactive,
@@ -91,7 +92,7 @@ pub(crate) fn init_desktop(
     }
     reminders::install(handle, &data_dir_for_reminders, &todo_store, &meeting_store);
 
-    tray::setup(handle)?;
+    tray::setup(handle, &data_dir_for_tray)?;
     if resource_test {
         eprintln!("Resource test ready");
         let handle = handle.clone();

@@ -1,8 +1,28 @@
 use crate::placement::PanelPlacementState;
 use crate::reminders::ReminderState;
 use crate::startup;
+use crate::tray::{TraySettings, TraySettingsState};
 use flowdesk::todo_reminder;
 use serde_json::Value;
+
+#[tauri::command]
+pub(crate) fn get_tray_settings(state: tauri::State<'_, TraySettingsState>) -> TraySettings {
+    state.get()
+}
+
+#[tauri::command]
+pub(crate) fn set_tray_settings(
+    state: tauri::State<'_, TraySettingsState>,
+    single_click_overview: bool,
+    double_click_main: bool,
+) -> Result<TraySettings, String> {
+    let value = TraySettings {
+        single_click_overview,
+        double_click_main,
+    };
+    state.save(value)?;
+    Ok(value)
+}
 
 #[tauri::command]
 pub(crate) fn get_reminder_settings(

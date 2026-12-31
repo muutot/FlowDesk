@@ -138,6 +138,8 @@ pub(crate) fn run() {
             commands::todos::add_todo_progress,
             commands::todos::update_todo_progress,
             commands::todos::delete_todo_progress,
+            commands::settings::get_tray_settings,
+            commands::settings::set_tray_settings,
             commands::settings::get_reminder_settings,
             commands::settings::set_reminder_settings,
             commands::runtime::get_status,

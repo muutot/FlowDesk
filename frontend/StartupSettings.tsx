@@ -5,6 +5,9 @@ export type StartupSettingsProps = {
   autostart: boolean;
   setAutostart: (v: boolean) => void;
   autostartReady: boolean;
+  traySettings: service.TraySettings;
+  traySettingsReady: boolean;
+  commitTraySettings: (next: service.TraySettings, success?: string) => void;
   reminders: service.ReminderSettings;
   setReminders: (v: service.ReminderSettings) => void;
   remindersReady: boolean;
@@ -16,6 +19,9 @@ export default function StartupSettings({
   autostart,
   setAutostart,
   autostartReady,
+  traySettings,
+  traySettingsReady,
+  commitTraySettings,
   reminders,
   setReminders,
   remindersReady,
@@ -30,8 +36,8 @@ export default function StartupSettings({
             <b>开机自动启动</b>
             <p>
               登录 Windows
-              后自动在系统托盘开始采集，不弹出窗口。写入当前用户注册表的
-              Run 项，不需要管理员权限。
+              后自动在系统托盘开始采集，不弹出窗口。写入当前用户注册表的 Run
+              项，不需要管理员权限。
             </p>
           </div>
           <button
@@ -43,8 +49,7 @@ export default function StartupSettings({
             onClick={() =>
               void act(
                 async () => {
-                  const enabled =
-                    await service.setAutostart(!autostart);
+                  const enabled = await service.setAutostart(!autostart);
                   setAutostart(enabled);
                   return enabled === !autostart;
                 },
@@ -55,8 +60,68 @@ export default function StartupSettings({
             <i />
           </button>
         </div>
+        <div className="setting-row">
+          <div>
+            <b>托盘左键单击打开悬浮总览</b>
+            <p>
+              左键单击托盘图标时打开悬浮总览窗口；关闭后左键单击不再触发操作，
+              仍可使用右键菜单。
+            </p>
+          </div>
+          <button
+            className={
+              "switch " + (traySettings.single_click_overview ? "on" : "")
+            }
+            role="switch"
+            aria-label="托盘左键单击打开悬浮总览"
+            aria-checked={traySettings.single_click_overview}
+            disabled={!service.desktop || !traySettingsReady}
+            onClick={() =>
+              commitTraySettings(
+                {
+                  ...traySettings,
+                  single_click_overview: !traySettings.single_click_overview,
+                },
+                traySettings.single_click_overview
+                  ? "已关闭托盘左键单击打开悬浮总览"
+                  : "已开启托盘左键单击打开悬浮总览",
+              )
+            }
+          >
+            <i />
+          </button>
+        </div>
+        <div className="setting-row">
+          <div>
+            <b>托盘左键双击打开主界面</b>
+            <p>
+              开启后，在系统双击间隔内连续左键单击两次会打开主界面。
+              由于需要区分单击与双击，开启此项时左键单击打开悬浮总览会等待系统双击间隔后再触发。
+            </p>
+          </div>
+          <button
+            className={"switch " + (traySettings.double_click_main ? "on" : "")}
+            role="switch"
+            aria-label="托盘左键双击打开主界面"
+            aria-checked={traySettings.double_click_main}
+            disabled={!service.desktop || !traySettingsReady}
+            onClick={() =>
+              commitTraySettings(
+                {
+                  ...traySettings,
+                  double_click_main: !traySettings.double_click_main,
+                },
+                traySettings.double_click_main
+                  ? "已关闭托盘左键双击打开主界面"
+                  : "已开启托盘左键双击打开主界面",
+              )
+            }
+          >
+            <i />
+          </button>
+        </div>
         {!service.desktop && (
-          <Note>桌面端可用；浏览器预览无法修改系统启动项。</Note>
+          <Note>桌面端可用；浏览器预览无法修改系统启动项与托盘点击行为。</Note>
         )}
       </Panel>
       <Panel
@@ -85,9 +150,7 @@ export default function StartupSettings({
                   ...reminders,
                   enabled: !reminders.enabled,
                 },
-                reminders.enabled
-                  ? "已关闭桌面提醒"
-                  : "已开启桌面提醒",
+                reminders.enabled ? "已关闭桌面提醒" : "已开启桌面提醒",
               )
             }
           >

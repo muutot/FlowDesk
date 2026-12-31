@@ -3,17 +3,22 @@ import * as service from "./service";
 
 type Act = (fn: () => Promise<unknown>, success?: string) => Promise<void>;
 
+const DEFAULT_TRAY_SETTINGS: service.TraySettings = {
+  single_click_overview: true,
+  double_click_main: false,
+};
+
 export function useDesktopSettings(act: Act): {
   autostart: boolean;
   setAutostart: (v: boolean) => void;
   autostartReady: boolean;
+  traySettings: service.TraySettings;
+  traySettingsReady: boolean;
+  commitTraySettings: (next: service.TraySettings, success?: string) => void;
   reminders: service.ReminderSettings;
   setReminders: (v: service.ReminderSettings) => void;
   remindersReady: boolean;
-  commitReminders: (
-    next: service.ReminderSettings,
-    success?: string,
-  ) => void;
+  commitReminders: (next: service.ReminderSettings, success?: string) => void;
   panelRemember: boolean;
   setPanelRemember: (v: boolean) => void;
   panelHasSaved: boolean;
@@ -22,6 +27,13 @@ export function useDesktopSettings(act: Act): {
 } {
   const [autostart, setAutostart] = useState(false);
   const [autostartReady, setAutostartReady] = useState(false);
+  const [traySettings, setTraySettings] = useState<service.TraySettings>(
+    DEFAULT_TRAY_SETTINGS,
+  );
+  const savedTraySettingsRef = useRef<service.TraySettings>(
+    DEFAULT_TRAY_SETTINGS,
+  );
+  const [traySettingsReady, setTraySettingsReady] = useState(false);
   const [reminders, setReminders] = useState<service.ReminderSettings>({
     enabled: false,
     lead_minutes: 15,
@@ -80,6 +92,41 @@ export function useDesktopSettings(act: Act): {
         if (!cancelled) setPanelReady(true);
       });
   }, []);
+  useEffect(() => {
+    if (!service.desktop) return;
+    let cancelled = false;
+    service
+      .getTraySettings()
+      .then((settings) => {
+        if (!cancelled) {
+          savedTraySettingsRef.current = settings;
+          setTraySettings(settings);
+          setTraySettingsReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTraySettingsReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const commitTraySettings = (next: service.TraySettings, success?: string) => {
+    const saved = savedTraySettingsRef.current;
+    if (
+      saved.single_click_overview === next.single_click_overview &&
+      saved.double_click_main === next.double_click_main
+    )
+      return;
+    void act(async () => {
+      const updated = await service.setTraySettings(
+        next.single_click_overview,
+        next.double_click_main,
+      );
+      savedTraySettingsRef.current = updated;
+      setTraySettings(updated);
+    }, success);
+  };
   const commitReminders = (
     next: service.ReminderSettings,
     success?: string,
@@ -103,6 +150,9 @@ export function useDesktopSettings(act: Act): {
     autostart,
     setAutostart,
     autostartReady,
+    traySettings,
+    traySettingsReady,
+    commitTraySettings,
     reminders,
     setReminders,
     remindersReady,

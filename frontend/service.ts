@@ -48,8 +48,14 @@ export {
   commitTodosImport,
   restoreTodosSnapshot,
 } from "./service/todosTransfer";
-export type { ReminderSettings, PanelPlacement } from "./service/settings";
+export type {
+  ReminderSettings,
+  PanelPlacement,
+  TraySettings,
+} from "./service/settings";
 export {
+  getTraySettings,
+  setTraySettings,
   getReminderSettings,
   setReminderSettings,
   getAutostart,

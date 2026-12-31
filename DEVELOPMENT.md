@@ -46,6 +46,7 @@
 - 托盘模式必须保持事件驱动：没有可见 WebView 时不订阅 UI 事件、不跑轮询定时器、不做动画工作。窗口关闭时销毁 WebView（`hide_main_window`/`hide_overview_panel`），重新打开时按需重建；共享状态通过 `UiEvents::sync()` 按窗口可见性启停订阅，任务随窗口销毁自动 drop。
 - 键盘总数按 release 事件计数，keydown 只用于可关闭的视觉反馈；鼠标同理，`ButtonRelease`/滚轮不重复发布。实时按键数字通过约 8ms 合并批的 IPC 事件更新，不重绘整个工作台；合并时保留最新 revision（参见 `ui_events.rs` 测试）。
 - 窗口位置、最大化状态与悬浮窗位置属于用户偏好，按现有机制持久化；开机自启动只写 `HKCU\...\Run`（值名 `FlowDesk`，兼容旧值），读取实际注册表状态，操作幂等且不需要管理员权限。
+- 托盘左键设置保存在数据目录的 `tray-settings.json`（`TraySettingsState`，先写 `.tmp` 再 rename 原子替换，缺失或损坏时回退默认：单击打开悬浮总览开启、双击打开主界面关闭）。托盘点击由独立的 `flowdesk-tray-clicks` 线程按 `mpsc` 事件串行处理：Windows 双击会依次产生 Click Down/Up、DoubleClick 与尾部 Click Up；两项同时开启时单击在 `GetDoubleClickTime()` 加 50ms 宽限后触发，双击取消待处理单击并吞掉尾部 Up，右键与菜单操作取消待处理单击；线程空闲时阻塞在 `recv`，仅有待处理单击时使用一次 `recv_timeout`，不轮询。
 - 通知依赖已注册的 AppUserModelID；新增 toast 前确认 `toast_identity.rs` 的注册流程仍有效，可用 `--notify-test` 验证链路。
 - `capabilities/*.json` 只开放必需权限；不要扩大 fs/dialog/shell 权限范围。
 
@@ -74,7 +75,7 @@ node scripts/check-release-version.mjs  # 版本锚点、CHANGELOG 与 RELEASE.m
 node scripts/changelog.mjs --from v<旧版本> --to HEAD  # 发布草稿摘要（只读）
 ```
 
-- 修改前端逻辑至少跑 `npm run check`；修改 Rust 核心或桌面层至少跑 `cargo test --workspace`，涉及窗口/托盘/IPC 时再跑 `npm run test:desktop`。
+- 修改前端逻辑至少跑 `npm run check`；修改 Rust 核心或桌面层至少跑 `cargo test --workspace`，涉及窗口/托盘/IPC 时再跑 `npm run test:desktop`（冒烟测试会通过 IPC 往返读写托盘设置并恢复原值）。
 - 发布脚本、校验脚本和工作流改动至少跑对应的 `scripts/*.test.mjs`（由 `npm run check` 一并执行）；环境 pin 改动同时跑 `scripts/toolchain-pin.test.mjs`。
 - 冒烟测试使用 `build/smoke-tmp` 与 `--smoke-test`，禁止复用用户数据库，也禁止触碰运行中的实例。生产验证使用复制到普通目录的可执行文件，保留原始工作区标签。
 - 审计/修复流程：先复现问题 → 明确影响与必要性 → 逐项修 → 补回归测试 → 运行对应检查 → 汇报验证结果与未修项原因。

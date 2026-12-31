@@ -1,6 +1,33 @@
 import { invoke } from "@tauri-apps/api/core";
 import { desktop } from "./runtime";
 
+export type TraySettings = {
+  single_click_overview: boolean;
+  double_click_main: boolean;
+};
+const DEFAULT_TRAY_SETTINGS: TraySettings = {
+  single_click_overview: true,
+  double_click_main: false,
+};
+export async function getTraySettings(): Promise<TraySettings> {
+  if (!desktop) return { ...DEFAULT_TRAY_SETTINGS };
+  return invoke<TraySettings>("get_tray_settings");
+}
+export async function setTraySettings(
+  singleClickOverview: boolean,
+  doubleClickMain: boolean,
+): Promise<TraySettings> {
+  if (!desktop) {
+    return {
+      single_click_overview: singleClickOverview,
+      double_click_main: doubleClickMain,
+    };
+  }
+  return invoke<TraySettings>("set_tray_settings", {
+    singleClickOverview,
+    doubleClickMain,
+  });
+}
 export type ReminderSettings = { enabled: boolean; lead_minutes: number };
 export async function getReminderSettings(): Promise<ReminderSettings> {
   if (!desktop) return { enabled: false, lead_minutes: 15 };
