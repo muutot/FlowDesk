@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+flowdesk-common = { path = "../common" }
 flowdesk-log = { path = "../logging" }
 chrono = "0.4"
 parking_lot = "0.12"

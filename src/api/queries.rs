@@ -13,6 +13,17 @@ fn json_response(value: Value, degraded: bool) -> Response {
     response
 }
 
+pub(super) fn validate_api_date(value: &str) -> Result<(), (StatusCode, Json<Value>)> {
+    flowdesk_common::date::parse_canonical_date(value)
+        .map(|_| ())
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
+            )
+        })
+}
+
 #[derive(Deserialize)]
 pub struct HistoryParams {
     pub start: String,
@@ -38,18 +49,8 @@ pub(super) async fn get_daily_totals(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
-    NaiveDate::parse_from_str(&params.end, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
+    validate_api_date(&params.start)?;
+    validate_api_date(&params.end)?;
 
     let db = state.db.clone();
     let start = params.start.clone();
@@ -87,18 +88,8 @@ pub(super) async fn get_daily_summary(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
-    NaiveDate::parse_from_str(&params.end, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
+    validate_api_date(&params.start)?;
+    validate_api_date(&params.end)?;
 
     let db = state.db.clone();
     let start = params.start.clone();
@@ -137,18 +128,8 @@ pub(super) async fn get_daily_app_stats(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
-    NaiveDate::parse_from_str(&params.end, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
+    validate_api_date(&params.start)?;
+    validate_api_date(&params.end)?;
 
     let db = state.db.clone();
     let start = params.start.clone();
@@ -197,18 +178,8 @@ pub(super) async fn get_network(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
-    NaiveDate::parse_from_str(&params.end, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
+    validate_api_date(&params.start)?;
+    validate_api_date(&params.end)?;
     let runtime = state.runtime.clone();
     let start = params.start.clone();
     let end = params.end.clone();
@@ -229,18 +200,8 @@ pub(super) async fn get_history(
     State(state): State<AppState>,
     Query(params): Query<HistoryParams>,
 ) -> Result<Response, (StatusCode, Json<Value>)> {
-    NaiveDate::parse_from_str(&params.start, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
-    NaiveDate::parse_from_str(&params.end, "%Y-%m-%d").map_err(|_| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-        )
-    })?;
+    validate_api_date(&params.start)?;
+    validate_api_date(&params.end)?;
 
     let db = state.db.clone();
     let start = params.start.clone();

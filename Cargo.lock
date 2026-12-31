@@ -1438,6 +1438,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "flate2",
+ "flowdesk-common",
  "flowdesk-db",
  "flowdesk-log",
  "rusqlite",
@@ -1470,6 +1471,7 @@ dependencies = [
 name = "flowdesk-common"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rdev",
  "serde",
  "windows-sys 0.101.0",
@@ -1532,6 +1534,7 @@ name = "flowdesk-todo"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "flowdesk-common",
  "flowdesk-log",
  "parking_lot",
  "serde",

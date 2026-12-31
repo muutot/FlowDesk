@@ -280,12 +280,17 @@ fn backup_rows_are_validated() {
         down_bytes: 2,
     }])
     .is_ok());
-    assert!(validate_backup_rows(&[DailyTraffic {
-        date: "2026-13-01".into(),
-        up_bytes: 0,
-        down_bytes: 0,
-    }])
-    .is_err());
+    for bad in ["2026-13-01", "2026-1-5", "2026- 1-05", "+2026-01-05"] {
+        assert!(
+            validate_backup_rows(&[DailyTraffic {
+                date: bad.into(),
+                up_bytes: 0,
+                down_bytes: 0,
+            }])
+            .is_err(),
+            "{bad:?} must be rejected"
+        );
+    }
     assert!(validate_backup_rows(&[
         DailyTraffic {
             date: "2026-12-28".into(),

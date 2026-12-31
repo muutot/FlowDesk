@@ -61,27 +61,11 @@ pub struct ActivityReport {
     pub coverage_start: Option<String>,
 }
 
-fn is_date_key(value: &str) -> bool {
-    value.len() == 10
-        && value.bytes().enumerate().all(|(i, b)| match i {
-            4 | 7 => b == b'-',
-            _ => b.is_ascii_digit(),
-        })
-}
-
 /// Parse and validate an inclusive `YYYY-MM-DD` range (years 0001–9999) with
 /// `start <= end`. Any span is accepted.
 pub fn validate_range(start: &str, end: &str) -> Result<(NaiveDate, NaiveDate), String> {
-    if !is_date_key(start) {
-        return Err("开始日期格式应为 YYYY-MM-DD".into());
-    }
-    if !is_date_key(end) {
-        return Err("结束日期格式应为 YYYY-MM-DD".into());
-    }
-    let a =
-        NaiveDate::parse_from_str(start, "%Y-%m-%d").map_err(|_| "开始日期格式应为 YYYY-MM-DD")?;
-    let b =
-        NaiveDate::parse_from_str(end, "%Y-%m-%d").map_err(|_| "结束日期格式应为 YYYY-MM-DD")?;
+    let a = parse_canonical_date(start).ok_or("开始日期格式应为 YYYY-MM-DD")?;
+    let b = parse_canonical_date(end).ok_or("结束日期格式应为 YYYY-MM-DD")?;
     if a > b {
         return Err("开始日期不能晚于结束日期".into());
     }

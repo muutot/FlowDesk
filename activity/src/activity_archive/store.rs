@@ -137,8 +137,8 @@ pub(super) fn read_archive_header(row: &rusqlite::Row<'_>) -> Result<(i64, Strin
     let max_date: Option<String> = row.get(3).map_err(|e| e.to_string())?;
     let min_date = min_date.ok_or("活动归档最早日期长度无效")?;
     let max_date = max_date.ok_or("活动归档最晚日期长度无效")?;
-    if chrono::NaiveDate::parse_from_str(&min_date, "%Y-%m-%d").is_err()
-        || chrono::NaiveDate::parse_from_str(&max_date, "%Y-%m-%d").is_err()
+    if parse_canonical_date(&min_date).is_none()
+        || parse_canonical_date(&max_date).is_none()
         || min_date > max_date
     {
         return Err("活动归档日期元数据无效".into());

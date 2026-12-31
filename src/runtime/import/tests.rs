@@ -872,3 +872,64 @@ fn failed_import_notifies_change_watchers_and_wakes_network() {
     );
     assert!(!rt.data.read().paused, "previous paused state restored");
 }
+
+#[test]
+fn non_canonical_backup_dates_are_rejected_before_writing() {
+    let rt = runtime();
+    for bad in ["2026-1-5", "2026- 1-05", "+2026-01-05", "2026-02-30"] {
+        let metadata = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": {} },
+            "metadata": [{ "date": bad, "peak_kps": 1u64, "peak_cps": 1u64, "apps": {} }],
+            "activity": []
+        })
+        .to_string();
+        let err = rt.import(&metadata, ImportMode::Merge).unwrap_err();
+        assert!(err.contains("日统计日期无效"), "{bad}: {err}");
+
+        let activity = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": {} },
+            "metadata": [],
+            "activity": [{
+                "minute": 0, "date": bad, "app": "a.exe",
+                "keys": 1u64, "clicks": 1u64, "scrolls": 1u64, "active_mask": 1u64
+            }]
+        })
+        .to_string();
+        let err = rt.import(&activity, ImportMode::Merge).unwrap_err();
+        assert!(err.contains("活动记录格式无效"), "{bad}: {err}");
+
+        let foreground = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": {} },
+            "metadata": [],
+            "activity": [],
+            "foreground": [{ "date": bad, "app": "a.exe", "seconds": 1u64 }]
+        })
+        .to_string();
+        let err = rt.import(&foreground, ImportMode::Merge).unwrap_err();
+        assert!(err.contains("前台时长记录日期无效"), "{bad}: {err}");
+
+        let network = json!({
+            "schema": "flowdesk-desktop/v1",
+            "legacy": { "records": {} },
+            "metadata": [],
+            "activity": [],
+            "network": [{ "date": bad, "up_bytes": 1u64, "down_bytes": 2u64 }]
+        })
+        .to_string();
+        let err = rt.import(&network, ImportMode::Merge).unwrap_err();
+        assert!(err.contains("网络流量记录日期无效"), "{bad}: {err}");
+    }
+    assert!(rt
+        .db
+        .lock()
+        .get_stats_for_day("2026-01-05")
+        .is_empty());
+    assert!(rt
+        .db
+        .lock()
+        .get_stats_for_day("2026-01-01")
+        .is_empty());
+}

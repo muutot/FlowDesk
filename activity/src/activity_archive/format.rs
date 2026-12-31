@@ -48,8 +48,7 @@ pub(super) fn validate_rows(rows: &[Bucket], day: i64) -> Result<(String, String
         if row.minute < 0 || row.minute % 60 != 0 || utc_day(row.minute) != day {
             return Err("活动归档包含无效或跨日分钟".into());
         }
-        if row.date.len() != 10 || chrono::NaiveDate::parse_from_str(&row.date, "%Y-%m-%d").is_err()
-        {
+        if parse_canonical_date(&row.date).is_none() {
             return Err("活动归档日期无效".into());
         }
         if row.app.len() > MAX_APP_BYTES

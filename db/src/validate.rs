@@ -13,14 +13,7 @@ pub(crate) fn validate_import_count(v: u64) -> Result<u64, String> {
 }
 
 pub(crate) fn validate_import_date(date: &str) -> Result<(), String> {
-    let b = date.as_bytes();
-    let shape_ok = b.len() == 10
-        && b[4] == b'-'
-        && b[7] == b'-'
-        && b.iter()
-            .enumerate()
-            .all(|(i, c)| matches!(i, 4 | 7) || c.is_ascii_digit());
-    if shape_ok && chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok() {
+    if flowdesk_common::date::parse_canonical_date(date).is_some() {
         Ok(())
     } else {
         Err(format!("Invalid date '{}': expected YYYY-MM-DD format", date))

@@ -33,14 +33,10 @@ pub(super) fn clean_notes(notes: &str) -> Result<String, String> {
 pub(super) fn clean_due_date(date: Option<&str>) -> Result<Option<String>, String> {
     match date.map(str::trim).filter(|s| !s.is_empty()) {
         None => Ok(None),
-        Some(value) => {
-            if !is_canonical_day(value)
-                || NaiveDate::parse_from_str(value, "%Y-%m-%d").is_err()
-            {
-                return Err(ERR_BAD_DATE.to_string());
-            }
-            Ok(Some(value.to_string()))
-        }
+        Some(value) => flowdesk_common::date::parse_canonical_date(value)
+            .map(|_| value.to_string())
+            .ok_or_else(|| ERR_BAD_DATE.to_string())
+            .map(Some),
     }
 }
 
@@ -51,36 +47,25 @@ pub(super) fn clean_due_date(date: Option<&str>) -> Result<Option<String>, Strin
 pub(super) fn clean_planned_date(date: Option<&str>) -> Result<Option<String>, String> {
     match date.map(str::trim).filter(|s| !s.is_empty()) {
         None => Ok(None),
-        Some(value) => {
-            if !is_canonical_day(value)
-                || NaiveDate::parse_from_str(value, "%Y-%m-%d").is_err()
-            {
-                return Err(ERR_BAD_PLANNED_DATE.to_string());
-            }
-            Ok(Some(value.to_string()))
-        }
+        Some(value) => flowdesk_common::date::parse_canonical_date(value)
+            .map(|_| value.to_string())
+            .ok_or_else(|| ERR_BAD_PLANNED_DATE.to_string())
+            .map(Some),
     }
-}
-
-fn is_canonical_day(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() == 10
-        && bytes[..4].iter().all(u8::is_ascii_digit)
-        && bytes[4] == b'-'
-        && bytes[5..7].iter().all(u8::is_ascii_digit)
-        && bytes[7] == b'-'
-        && bytes[8..].iter().all(u8::is_ascii_digit)
 }
 
 fn canonicalize_loaded_day(value: Option<&str>) -> Option<String> {
     let trimmed = value.map(str::trim).filter(|value| !value.is_empty())?;
-    if is_canonical_day(trimmed) {
+    if flowdesk_common::date::parse_canonical_date(trimmed).is_some() {
         return Some(trimmed.to_string());
     }
-    NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
-        .ok()
-        .map(|date| date.format("%Y-%m-%d").to_string())
-        .or_else(|| Some(trimmed.to_string()))
+    Some(
+        NaiveDate::parse_from_str(trimmed, "%Y-%m-%d")
+            .ok()
+            .filter(|date| (1..=9999).contains(&date.year()))
+            .map(|date| date.format("%Y-%m-%d").to_string())
+            .unwrap_or_else(|| trimmed.to_string()),
+    )
 }
 
 pub(super) fn clean_repeat_rule(value: Option<&str>) -> Result<Option<String>, String> {

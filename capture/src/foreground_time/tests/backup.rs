@@ -239,16 +239,21 @@ fn overwrite_import_rejects_duplicate_and_invalid_rows() {
         crate::database::ImportMode::Overwrite
     )
     .is_err());
-    let invalid_date = vec![UsageBackupRow {
-        date: "2000-13-40".into(),
-        app: "code.exe".into(),
-        seconds: 10,
-    }];
-    assert!(UsageStore::validate_backup_rows(
-        &invalid_date,
-        crate::database::ImportMode::Overwrite
-    )
-    .is_err());
+    for bad in ["2000-13-40", "2000-1-5", "2000- 1-05", "+2000-01-05"] {
+        let invalid_date = vec![UsageBackupRow {
+            date: bad.into(),
+            app: "code.exe".into(),
+            seconds: 10,
+        }];
+        assert!(
+            UsageStore::validate_backup_rows(
+                &invalid_date,
+                crate::database::ImportMode::Overwrite
+            )
+            .is_err(),
+            "{bad:?} must be rejected"
+        );
+    }
 }
 
 #[test]

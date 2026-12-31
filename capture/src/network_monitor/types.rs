@@ -181,9 +181,7 @@ pub struct TrafficMonitorImportSummary {
 pub fn validate_backup_rows(rows: &[DailyTraffic]) -> Result<(), String> {
     let mut seen = std::collections::HashSet::new();
     for row in rows {
-        chrono::NaiveDate::parse_from_str(&row.date, "%Y-%m-%d")
-            .map_err(|_| format!("网络流量记录日期无效：{}", row.date))?;
-        if row.date.len() != 10 {
+        if flowdesk_common::date::parse_canonical_date(&row.date).is_none() {
             return Err(format!("网络流量记录日期无效：{}", row.date));
         }
         if row.up_bytes > i64::MAX as u64 || row.down_bytes > i64::MAX as u64 {

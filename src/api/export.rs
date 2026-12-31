@@ -27,12 +27,7 @@ pub(super) async fn export_handler(
         .into_iter()
         .flatten()
     {
-        NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({"error": "Invalid date format, please use YYYY-MM-DD."})),
-            )
-        })?;
+        validate_api_date(value)?;
     }
     if let (Some(start), Some(end)) = (params.start.as_deref(), params.end.as_deref()) {
         if start > end {

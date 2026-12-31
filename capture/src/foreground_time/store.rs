@@ -625,8 +625,8 @@ pub(super)     fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> 
     ) -> Result<(), String> {
         let mut seen = std::collections::HashSet::new();
         for row in rows {
-            chrono::NaiveDate::parse_from_str(&row.date, "%Y-%m-%d")
-                .map_err(|_| "前台时长记录日期无效".to_string())?;
+            flowdesk_common::date::parse_canonical_date(&row.date)
+                .ok_or_else(|| "前台时长记录日期无效".to_string())?;
             let app = row.app.trim();
             if app.is_empty() || row.app.len() > 512 || row.seconds > i64::MAX as u64 {
                 return Err("前台时长记录无效".into());

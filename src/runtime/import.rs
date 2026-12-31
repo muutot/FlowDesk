@@ -31,7 +31,8 @@ impl Runtime {
             Vec::new()
         };
         for d in &metadata {
-            chrono::NaiveDate::parse_from_str(&d.date, "%Y-%m-%d").map_err(|_| "日统计日期无效")?;
+            flowdesk_common::date::parse_canonical_date(&d.date)
+                .ok_or("日统计日期无效")?;
             if d.peak_kps > i64::MAX as u64
                 || d.peak_cps > i64::MAX as u64
                 || d.apps
@@ -54,7 +55,7 @@ impl Runtime {
                     || r.minute < 0
                     || r.minute % 60 != 0
                     || r.active_mask >> 60 != 0
-                    || chrono::NaiveDate::parse_from_str(&r.date, "%Y-%m-%d").is_err()
+                    || flowdesk_common::date::parse_canonical_date(&r.date).is_none()
                 {
                     return Err("活动记录格式无效".into());
                 }

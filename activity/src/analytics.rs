@@ -1,6 +1,7 @@
 //! Local minute-level activity journal. Never stores typed text or window titles.
 use crate::data::EventKind;
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
+use flowdesk_common::date::parse_canonical_date;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{ser::SerializeSeq, Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};

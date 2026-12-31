@@ -11,6 +11,9 @@ async fn export_validates_date_and_format_parameters() {
         "/api/export?format=xml",
         "/api/export?start=not-a-date&end=2026-01-01",
         "/api/export?start=2026-01-01&end=2026-13-40",
+        "/api/export?start=2026-1-5&end=2026-01-01",
+        "/api/export?start=2026-01-01&end=%2B2026-01-02",
+        "/api/export?start=2026-%201-05&end=2026-01-02",
         "/api/export?start=2026-01-02&end=2026-01-01",
     ] {
         let (status, body) = send_request(&router, get_request(uri)).await;

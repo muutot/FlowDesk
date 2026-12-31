@@ -195,6 +195,8 @@ fn metadata_dates_are_bounded_and_checked_before_range_filtering() {
         ("max_date", "x".repeat(1024 * 1024)),
         ("min_date", "2026-99-99".into()),
         ("max_date", "2026-99-99".into()),
+        ("min_date", "+026-01-01".into()),
+        ("max_date", "1970-0-1".into()),
         ("min_date", "1970-01-02".into()),
     ] {
         let mut conn = store();
@@ -263,4 +265,15 @@ fn decoder_rejects_corruption_metadata_duplicates_and_size_bombs() {
     assert!(unpack(&bomb, 0, 1, &min, &max)
         .unwrap_err()
         .contains("超过大小限制"));
+}
+
+#[test]
+fn archive_rows_reject_non_canonical_dates() {
+    for bad in ["1970-1-1", "1970- 1-01", "+970-01-01"] {
+        assert!(
+            validate_rows(&[bucket(0, bad, "a")], 0).is_err(),
+            "{bad:?} must be rejected"
+        );
+    }
+    assert!(validate_rows(&[bucket(0, "1970-01-01", "a")], 0).is_ok());
 }

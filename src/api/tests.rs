@@ -154,6 +154,27 @@ async fn date_range_routes_validate_parameters_and_serve_valid_requests() {
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{route} invalid end");
 
+        for (start, end) in [
+            ("2026-1-5", "2026-01-02"),
+            ("2026-01-01", "2026-01-2"),
+            ("2026-%201-05", "2026-01-02"),
+            ("2026-01-01", "%2B2026-01-02"),
+            ("2023-02-29", "2026-01-02"),
+        ] {
+            let (status, body) = send_request(
+                &router,
+                get_request(&format!("{route}?start={start}&end={end}")),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{route} non-canonical {start}..{end}: {}",
+                String::from_utf8_lossy(&body)
+            );
+            assert!(serde_json::from_slice::<Value>(&body).unwrap()["error"].is_string());
+        }
+
         let (status, body) = send_request(
             &router,
             get_request(&format!("{route}?start=2026-01-01&end=2026-01-02")),

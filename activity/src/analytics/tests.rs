@@ -70,6 +70,8 @@ fn invalid_ranges_are_rejected() {
     assert!(validate_range("2026-12-01", "2026-11-01").is_err());
     assert!(validate_range("bad", "2026-11-01").is_err());
     assert!(validate_range("+2026-01-01", "2026-01-02").is_err());
+    assert!(validate_range("2026-1-5", "2026-01-06").is_err());
+    assert!(validate_range("2026-01-01", "2026- 1-05").is_err());
     assert!(validate_range("-0001-01-01", "0001-01-01").is_err());
     assert!(validate_range("10000-01-01", "10000-01-02").is_err());
     assert!(validate_range("2026-02-31", "2026-03-01").is_err());

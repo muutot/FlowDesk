@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 rdev = "0.5"
 serde = { version = "1", features = ["derive"] }
+chrono = "0.4"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Security_Cryptography", "Win32_Foundation"] }

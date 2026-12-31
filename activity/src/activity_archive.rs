@@ -9,6 +9,7 @@ use serde::de::{self, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use crate::analytics::Bucket;
+use flowdesk_common::date::parse_canonical_date;
 
 
 mod format;
