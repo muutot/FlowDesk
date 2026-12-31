@@ -271,3 +271,69 @@ fn pause_changes_wait_for_exclusive_operation() {
     handle.join().unwrap();
     assert!(!rt.data.read().paused);
 }
+
+#[tokio::test]
+async fn failed_second_stop_flush_restores_save_loop_and_foreground_sampler() {
+    use std::sync::atomic::AtomicBool;
+    let mut rt = runtime();
+    rt.config.save_interval_secs = 1;
+    seed(&rt);
+    let rt = Arc::new(rt);
+    let stop_rx = rt.shutdown.subscribe();
+    let timer = tokio::spawn(save_loop(
+        rt.clone(),
+        std::time::Duration::from_secs(60),
+        stop_rx,
+    ));
+    *rt.timer.lock() = Some(timer);
+    let fg_flag = Arc::new(AtomicBool::new(true));
+    *rt.fg_stop.lock() = Some(fg_flag.clone());
+
+    let hook_rt = rt.clone();
+    let target = Arc::as_ptr(&rt) as usize;
+    *super::AFTER_FIRST_FLUSH_HOOK.lock().unwrap() = Some((
+        target,
+        Box::new(move || {
+            // Make the second flush dirty and unable to write activity.
+            hook_rt.activity.lock().block_writes_for_test();
+            let mut data = hook_rt.data.write();
+            data.paused = false;
+            data.record_event(
+                "b",
+                crate::data::EventKind::Keyboard,
+                &Arc::from("test.exe"),
+            );
+            data.paused = true;
+        }),
+    ));
+
+    let err = rt.stop().await.expect_err("second flush must fail");
+    assert!(err.contains("readonly"), "{err}");
+    assert!(!rt.data.read().paused, "previous paused state restored");
+    assert!(rt.last_save_error.lock().is_some());
+    assert!(
+        rt.timer.lock().is_some(),
+        "save loop must be restarted after the failed final flush"
+    );
+    assert!(
+        rt.fg_stop.lock().is_some(),
+        "foreground flag must stay alive after the failed final flush"
+    );
+    assert!(fg_flag.load(Ordering::Relaxed));
+
+    rt.activity.lock().unblock_writes_for_test();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while rt.data.read().has_pending_changes() || rt.last_save_error.lock().is_some() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("restarted save loop must retry the failed final save");
+    let today = rt.data.read().today.clone();
+    assert_eq!(rt.db.lock().get_stats_for_day(&today).get("b"), Some(&1));
+
+    rt.stop().await.expect("subsequent stop succeeds");
+    assert!(rt.timer.lock().is_none());
+    assert!(rt.fg_stop.lock().is_none());
+    assert!(!fg_flag.load(Ordering::Relaxed));
+}

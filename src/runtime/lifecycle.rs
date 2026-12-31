@@ -12,7 +12,44 @@ pub(super) struct ArchiveStatus {
     pub(super) error: Option<String>,
 }
 
+/// Test-only hook invoked after the first stop flush succeeds and before the
+/// background loops are torn down, keyed by runtime address so parallel tests
+/// cannot trigger each other. Lets a regression inject work that makes the
+/// final flush fail.
+#[cfg(test)]
+static AFTER_FIRST_FLUSH_HOOK: std::sync::Mutex<
+    Option<(usize, Box<dyn FnOnce() + Send>)>,
+> = std::sync::Mutex::new(None);
+
 impl Runtime {
+    #[cfg(test)]
+    fn run_after_first_flush_hook(&self) {
+        let hook = {
+            let mut slot = AFTER_FIRST_FLUSH_HOOK
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let target = self as *const Runtime as usize;
+            if slot.as_ref().is_some_and(|(key, _)| *key == target) {
+                slot.take().map(|(_, hook)| hook)
+            } else {
+                None
+            }
+        };
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+
+    #[cfg(not(test))]
+    fn run_after_first_flush_hook(&self) {}
+
+    /// Remember the previous pause state so a failed save can restore it:
+    /// leaving the collector paused after a recoverable save error would
+    /// silently stop capture while the user believes it is still running.
+    fn restore_pause_after_failed_stop(&self, previous_paused: bool) {
+        self.data.write().paused = previous_paused;
+        self.network.wake();
+    }
     #[cfg(test)]
 pub(super)     fn invoke_day_base_load_hook(&self, date: &str) {
         let hook = self.day_base_load_hook.lock().clone();
@@ -163,9 +200,6 @@ pub(super)     fn archive_after_save(&self) {
         }
     }
     pub async fn stop(self: &Arc<Self>) -> Result<(), String> {
-        // Remember the previous state so a failed save can restore it: leaving
-        // the collector paused after a recoverable save error would silently
-        // stop capture while the user believes it is still running.
         let previous_paused = {
             let mut d = self.data.write();
             let previous = d.paused;
@@ -182,26 +216,23 @@ pub(super)     fn archive_after_save(&self) {
             // The app keeps running after a failed save (the UI offers a
             // retry), so leave the save loop and foreground sampler alive and
             // retrying instead of silently going dead.
-            self.data.write().paused = previous_paused;
+            self.restore_pause_after_failed_stop(previous_paused);
             return Err(e);
         }
+        self.run_after_first_flush_hook();
 
-        // The live data is persisted; now tear down the background loops.
+        // The live data is persisted; now tear down the save loop and seal the
+        // foreground session before the final flush. Keep the foreground flag
+        // running until the final flush succeeds so a failure leaves the
+        // sampler alive.
         let _ = self.shutdown.send(true);
-        // Stop the foreground sampler. The sampler thread may be mid-5s-sleep
-        // and is detached, so process exit will not wait for its own finish().
-        // Seal the open session synchronously here to avoid losing the tail
-        // segment (bounded to ROLL_AFTER_SECS); finish() is idempotent, so if
-        // the thread does run finish() afterwards it simply sees no open row.
-        if let Some(flag) = self.fg_stop.lock().take() {
-            flag.store(false, Ordering::Relaxed);
-        }
         // finish() is a no-op when there is no open session (e.g. HTTP compat
         // service that never started the sampler), so it is safe unconditionally.
         if let Err(e) = self.foreground.finish() {
             twarn!("runtime", "前台时长结算失败: {e}");
         }
         let timer = self.timer.lock().take();
+        let had_save_loop = timer.is_some();
         if let Some(t) = timer {
             let _ = t.await;
         }
@@ -213,6 +244,14 @@ pub(super)     fn archive_after_save(&self) {
 
         match second {
             Ok(()) => {
+                // Now that the final flush succeeded, stop the foreground
+                // sampler and seal any session opened during the final flush.
+                if let Some(flag) = self.fg_stop.lock().take() {
+                    flag.store(false, Ordering::Relaxed);
+                }
+                if let Err(e) = self.foreground.finish() {
+                    twarn!("runtime", "前台时长结算失败: {e}");
+                }
                 // Stop the network sampler only after both saves succeeded so
                 // a recoverable failure leaves it running with the save loop.
                 if let Some(flag) = self.network_stop.lock().take() {
@@ -224,7 +263,19 @@ pub(super)     fn archive_after_save(&self) {
                 Ok(())
             }
             Err(e) => {
-                self.data.write().paused = previous_paused;
+                // Leave no half-torn-down state: restore capture and restart
+                // the save loop we stopped for the final flush so retries and
+                // normal autosave continue while the app stays open.
+                self.restore_pause_after_failed_stop(previous_paused);
+                if had_save_loop {
+                    self.shutdown.send_replace(false);
+                    let interval =
+                        std::time::Duration::from_secs(self.config.save_interval_secs.clamp(1, 300));
+                    let rt = self.clone();
+                    let timer =
+                        tokio::spawn(save_loop(rt, interval, self.shutdown.subscribe()));
+                    *self.timer.lock() = Some(timer);
+                }
                 Err(e)
             }
         }
