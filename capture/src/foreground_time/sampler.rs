@@ -75,6 +75,10 @@ pub struct Sampler {
     /// focus/tick/exit errors are not silently lost.
     pub(super) last_error: Mutex<Option<String>>,
     pub(super) running: Arc<AtomicBool>,
+    /// Shared collector pause flag. While true, focus/tick events never
+    /// accrue usage; the runtime syncs the exact pause/resume instants via
+    /// `sync_pause_at`.
+    pub(super) paused: Arc<dyn Fn() -> bool + Send + Sync>,
     /// The project's existing real-time foreground tracker. Focus changes are
     /// delivered as WinEvent callbacks, so we never poll `GetForegroundWindow`
     /// a second time — we only read this cached label.
@@ -88,6 +92,17 @@ impl Sampler {
     }
 
     pub fn new(path: &Path, app_monitor: Arc<crate::app_monitor::AppMonitor>) -> Result<Arc<Self>, String> {
+        Self::new_with_pause(path, app_monitor, Arc::new(|| false))
+    }
+
+    /// Construct a sampler that honours a shared collector pause predicate.
+    /// The runtime passes its `MonitorData::paused` predicate so entering
+    /// pause stops foreground usage collection together with input/network.
+    pub fn new_with_pause(
+        path: &Path,
+        app_monitor: Arc<crate::app_monitor::AppMonitor>,
+        paused: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             store: UsageStore::open(path)?,
             open: Mutex::new(OpenSession::default()),
@@ -95,6 +110,7 @@ impl Sampler {
             write_lock: Mutex::new(()),
             last_error: Mutex::new(None),
             running: Arc::new(AtomicBool::new(false)),
+            paused,
             app_monitor,
         }))
     }
@@ -180,6 +196,75 @@ pub(super)     fn restore_after_failed_seal(&self, open: OpenSession, prev_tick:
         *prev_guard = prev_tick;
     }
 
+    /// Seal any open session at `now` and leave the sampler idle. Must be
+    /// called with `write_lock` held.
+    fn pause_locked(&self, now: i64) -> Result<(), String> {
+        let (previous_open, previous_prev_tick, pending) = {
+            let mut open = self.open.lock();
+            let mut prev_tick = self.prev_tick.lock();
+            let previous_open = open.clone();
+            let previous_prev_tick = *prev_tick;
+            let pending = Self::pending_seal(&previous_open, now);
+            *open = OpenSession::default();
+            *prev_tick = None;
+            (previous_open, previous_prev_tick, pending)
+        };
+        if let Some(pending) = pending {
+            if let Err(error) = self.write_pending_seal(&pending) {
+                self.restore_after_failed_seal(previous_open, previous_prev_tick);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    /// Open the current app at the resume instant when the sampler is idle
+    /// after a pause, without backfilling the paused interval. Must be called
+    /// with `write_lock` held.
+    fn resume_locked(&self, now: i64) {
+        let (open_empty, prev_none) = {
+            let open = self.open.lock();
+            let prev_tick = self.prev_tick.lock();
+            (open.app.is_empty(), prev_tick.is_none())
+        };
+        if !open_empty || !prev_none {
+            return;
+        }
+        let cached = self.app_monitor.current_app();
+        let new_app = Self::usable(&cached).map(|s| s.to_string());
+        let idle = idle_seconds();
+        let session = Self::reopened_session(new_app.as_deref(), now, idle);
+        if session.app.is_empty() {
+            return;
+        }
+        let mut open = self.open.lock();
+        let mut prev_tick = self.prev_tick.lock();
+        if !open.app.is_empty() || prev_tick.is_some() {
+            return;
+        }
+        *open = session;
+        *prev_tick = Some(now);
+    }
+
+    /// Synchronize sampler state with the shared pause flag at `now`. Entering
+    /// pause seals the open session at the pause instant; leaving pause opens
+    /// the current app at the resume instant without backfilling the paused
+    /// interval. Idempotent, so the runtime may call it on every pause change.
+    pub fn sync_pause_at(&self, now: i64) -> Result<(), String> {
+        let result = self.sync_pause_at_inner(now);
+        self.track_result(result, "暂停状态同步")
+    }
+
+pub(super)     fn sync_pause_at_inner(&self, now: i64) -> Result<(), String> {
+        let _write = self.write_lock.lock();
+        if (self.paused)() {
+            self.pause_locked(now)
+        } else {
+            self.resume_locked(now);
+            Ok(())
+        }
+    }
+
 pub(super)     fn reopened_session(new_app: Option<&str>, open_at: i64, idle_secs: i64) -> OpenSession {
         match new_app {
             Some(name) if idle_secs < IDLE_AFTER_SECS => OpenSession {
@@ -205,8 +290,14 @@ pub(super)     fn on_focus_change_inner(
         idle_secs: i64,
         now: i64,
     ) -> Result<(), String> {
-        let new_app = Self::usable(&app).map(|s| s.to_string());
         let _write = self.write_lock.lock();
+        if (self.paused)() {
+            // Never open or update a session while paused. If the runtime did
+            // not sync at the exact pause instant, close the previous session
+            // at this event boundary rather than leaking paused time.
+            return self.pause_locked(now);
+        }
+        let new_app = Self::usable(&app).map(|s| s.to_string());
         let (previous_open, previous_prev_tick, pending) = {
             let mut open = self.open.lock();
             let mut prev_tick = self.prev_tick.lock();
@@ -268,10 +359,13 @@ pub(super)     fn on_focus_change_inner(
     }
 
 pub(super)     fn tick_inner(&self, app: Option<&str>, idle_secs: i64, now: i64) -> Result<(), String> {
+        let _write = self.write_lock.lock();
+        if (self.paused)() {
+            return self.pause_locked(now);
+        }
         // Filter placeholders once, up front, so the sleep path below can
         // reopen the now-focused app immediately too.
         let app = app.and_then(Self::usable);
-        let _write = self.write_lock.lock();
         let (previous_open, previous_prev_tick, pending) = {
             let mut open = self.open.lock();
             let mut prev_tick = self.prev_tick.lock();

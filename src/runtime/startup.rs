@@ -87,14 +87,18 @@ impl Runtime {
         if capture {
             app_monitor.start();
         }
-        let foreground =
-            crate::foreground_time::Sampler::new(&foreground_store_path, Arc::clone(&app_monitor))?;
+        let data = Arc::new(RwLock::new(data));
+        let fg_data = Arc::clone(&data);
+        let foreground = crate::foreground_time::Sampler::new_with_pause(
+            &foreground_store_path,
+            Arc::clone(&app_monitor),
+            Arc::new(move || fg_data.read().paused),
+        )?;
         let fg_stop = if capture {
             Some(foreground.spawn())
         } else {
             None
         };
-        let data = Arc::new(RwLock::new(data));
         let net_data = Arc::clone(&data);
         let network_enabled = config.network.enabled;
         let network = crate::network_monitor::NetworkMonitor::new(

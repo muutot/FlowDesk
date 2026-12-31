@@ -167,3 +167,131 @@ fn merge_app_commits_usage_and_category_mapping_atomically() {
     drop(rt);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn runtime_with_paused_foreground(label: &str) -> (crate::runtime::Runtime, PathBuf) {
+    let dir = config_test_dir(label);
+    let fg_path = dir.join("foreground.sqlite");
+    let mut rt = runtime();
+    let data = Arc::clone(&rt.data);
+    rt.foreground = crate::foreground_time::Sampler::new_with_pause(
+        &fg_path,
+        Arc::new(AppMonitor::new()),
+        Arc::new(move || data.read().paused),
+    )
+    .unwrap();
+    (rt, dir)
+}
+
+fn foreground_seconds(rt: &crate::runtime::Runtime, app: &str) -> u64 {
+    rt.foreground
+        .snapshot()
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.app == app)
+        .map(|row| row.seconds)
+        .sum()
+}
+
+#[test]
+fn paused_collection_ignores_foreground_focus_and_ticks() {
+    let (rt, dir) = runtime_with_paused_foreground("foreground-pause");
+    let start = crate::foreground_time::now_secs() - 20;
+    rt.foreground
+        .on_focus_change(Arc::from("code.exe"), 0, start)
+        .unwrap();
+    rt.set_paused(true);
+    let code_before = foreground_seconds(&rt, "code.exe");
+    assert!(
+        code_before >= 20,
+        "pause must seal the open session at the pause instant: {code_before}"
+    );
+    let paused_at = crate::foreground_time::now_secs();
+    rt.foreground
+        .on_focus_change(Arc::from("privacy.exe"), 0, paused_at)
+        .unwrap();
+    rt.foreground
+        .tick(Some("privacy.exe"), 0, paused_at + 1)
+        .unwrap();
+    assert_eq!(
+        foreground_seconds(&rt, "privacy.exe"),
+        0,
+        "focus events while paused must not record app usage"
+    );
+    assert_eq!(
+        foreground_seconds(&rt, "code.exe"),
+        code_before,
+        "paused ticks must not change existing totals"
+    );
+
+    rt.set_paused(false);
+    let resume = crate::foreground_time::now_secs();
+    rt.foreground
+        .on_focus_change(Arc::from("privacy.exe"), 0, resume)
+        .unwrap();
+    rt.foreground
+        .tick(Some("privacy.exe"), 0, resume + 5)
+        .unwrap();
+    rt.foreground.finish_at(resume + 10).unwrap();
+    assert_eq!(
+        foreground_seconds(&rt, "privacy.exe"),
+        10,
+        "resumed collection must start at the resume instant without backfill"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn import_pause_window_ignores_foreground_focus_and_resumes_after() {
+    let (rt, dir) = runtime_with_paused_foreground("foreground-import-pause");
+    let backup = rt.export_snapshot().unwrap();
+    let start = crate::foreground_time::now_secs() - 20;
+    rt.foreground
+        .on_focus_change(Arc::from("code.exe"), 0, start)
+        .unwrap();
+    let rt = Arc::new(rt);
+    // Block the import at its activity stage while its internal pause window
+    // is active, then prove focus/tick events are ignored during that window.
+    let activity_guard = rt.activity.lock();
+    let worker = rt.clone();
+    let backup_for_worker = backup.clone();
+    let handle = std::thread::spawn(move || {
+        worker.import(&backup_for_worker, ImportMode::Overwrite)
+    });
+    let wait_start = std::time::Instant::now();
+    let mut code_before = 0;
+    while code_before == 0 || !rt.data.read().paused {
+        assert!(
+            wait_start.elapsed() < std::time::Duration::from_secs(2),
+            "import never entered its pause window after sealing foreground"
+        );
+        code_before = foreground_seconds(&rt, "code.exe");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(code_before >= 20, "{code_before}");
+    let paused_at = crate::foreground_time::now_secs();
+    rt.foreground
+        .on_focus_change(Arc::from("privacy.exe"), 0, paused_at)
+        .unwrap();
+    rt.foreground
+        .tick(Some("privacy.exe"), 0, paused_at + 1)
+        .unwrap();
+    assert_eq!(foreground_seconds(&rt, "privacy.exe"), 0);
+    assert_eq!(foreground_seconds(&rt, "code.exe"), code_before);
+
+    drop(activity_guard);
+    handle.join().unwrap().expect("import must succeed");
+    assert!(!rt.data.read().paused);
+    assert_eq!(foreground_seconds(&rt, "privacy.exe"), 0);
+
+    let resume = crate::foreground_time::now_secs();
+    rt.foreground
+        .on_focus_change(Arc::from("privacy.exe"), 0, resume)
+        .unwrap();
+    rt.foreground
+        .tick(Some("privacy.exe"), 0, resume + 5)
+        .unwrap();
+    rt.foreground.finish_at(resume + 10).unwrap();
+    assert_eq!(foreground_seconds(&rt, "privacy.exe"), 10);
+    assert!(foreground_seconds(&rt, "code.exe") >= code_before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

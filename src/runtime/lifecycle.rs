@@ -49,6 +49,16 @@ impl Runtime {
     fn restore_pause_after_failed_stop(&self, previous_paused: bool) {
         self.data.write().paused = previous_paused;
         self.network.wake();
+        self.sync_foreground_pause();
+    }
+
+    /// Mirror a pause-flag transition to the foreground sampler at the current
+    /// instant so paused time is not attributed and resume never backfills.
+    /// Errors are recorded by the sampler (`foreground_error` in status).
+pub(super) fn sync_foreground_pause(&self) {
+        let _ = self
+            .foreground
+            .sync_pause_at(crate::foreground_time::now_secs());
     }
     #[cfg(test)]
 pub(super)     fn invoke_day_base_load_hook(&self, date: &str) {
@@ -316,6 +326,7 @@ pub(super)     fn archive_after_save(&self) {
         let _operation = self.operation.lock();
         self.data.write().paused = paused;
         self.network.wake();
+        self.sync_foreground_pause();
         self.change_tx.send_modify(|_| ());
         self.status()
     }
@@ -328,6 +339,7 @@ pub(super)     fn archive_after_save(&self) {
             d.paused = !d.paused;
         }
         self.network.wake();
+        self.sync_foreground_pause();
         self.change_tx.send_modify(|_| ());
         self.status()
     }

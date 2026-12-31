@@ -129,9 +129,11 @@ impl Runtime {
             d.paused = true;
             previous
         };
+        self.sync_foreground_pause();
         if let Err(error) = self.flush_locked() {
             self.data.write().paused = paused;
             self.network.wake();
+            self.sync_foreground_pause();
             return Err(error);
         }
         let mut db = self.db.lock();
@@ -200,6 +202,7 @@ impl Runtime {
                     *self.data.write() = loaded;
                     self.change_tx.send_modify(|_| ());
                     self.network.wake();
+                    self.sync_foreground_pause();
                     return Err(err);
                 }
                 Err(reload_err) => {
@@ -247,6 +250,7 @@ impl Runtime {
         // Pick up the restored pause state promptly (and re-baseline counters
         // after the import fence in `NetworkMonitor::import_backup`).
         self.network.wake();
+        self.sync_foreground_pause();
         Ok(())
     }
 }

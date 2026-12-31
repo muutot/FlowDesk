@@ -54,9 +54,11 @@ impl Runtime {
             d.paused = true;
             previous
         };
+        self.sync_foreground_pause();
         if let Err(error) = self.flush_locked() {
             self.data.write().paused = previous_paused;
             self.network.wake();
+            self.sync_foreground_pause();
             return Err(error);
         }
         let result = self.network.import_backup(&rows, ImportMode::Overwrite);
@@ -64,6 +66,7 @@ impl Runtime {
         // Pick up the restored pause state and re-baseline counters after
         // the store swap.
         self.network.wake();
+        self.sync_foreground_pause();
         result?;
         self.change_tx.send_modify(|_| ());
         let summary =

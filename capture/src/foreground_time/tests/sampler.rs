@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use super::*;
 
 #[test]
@@ -385,4 +386,88 @@ fn hw_cost() {
         "HW_COST focus_switch={:.1}us/op tick_continue={:.3}us/op report={:.2}ms rows={} db={}B wal={}B",
         focus_us, tick_us, report_ms, n, size(&main), size(&wal)
     );
+}
+
+fn paused_sampler() -> (Arc<Sampler>, Arc<AtomicBool>) {
+    let paused = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&paused);
+    let sampler = Sampler::new_with_pause(
+        Path::new(":memory:"),
+        Arc::new(crate::app_monitor::AppMonitor::new()),
+        Arc::new(move || flag.load(Ordering::Relaxed)),
+    )
+    .unwrap();
+    (sampler, paused)
+}
+
+fn seconds_for(sampler: &Sampler, app: &str) -> u64 {
+    sampler
+        .report("0001-01-01", "9999-12-31")
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.app == app)
+        .map(|row| row.seconds)
+        .sum()
+}
+
+#[test]
+fn pause_seals_session_at_pause_instant_and_ignores_paused_focus() {
+    let (s, paused) = paused_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 105).unwrap();
+
+    // Pausing at t=110 seals code.exe at the pause instant, not later.
+    paused.store(true, Ordering::Relaxed);
+    s.sync_pause_at(110).unwrap();
+    assert!(s.open_session_for_test().is_none());
+    assert_eq!(seconds_for(&s, "code.exe"), 10);
+
+    // Focus and timer events while paused must neither record the privacy app
+    // nor reopen a session.
+    s.on_focus_change(Arc::from("private.exe"), 0, 115).unwrap();
+    s.tick(Some("private.exe"), 0, 120).unwrap();
+    assert!(s.open_session_for_test().is_none());
+    assert_eq!(seconds_for(&s, "private.exe"), 0);
+    assert_eq!(seconds_for(&s, "code.exe"), 10);
+
+    // Resuming at t=130 starts the next session at the resume instant; the
+    // paused 110..130 interval is never backfilled.
+    paused.store(false, Ordering::Relaxed);
+    s.sync_pause_at(130).unwrap();
+    s.on_focus_change(Arc::from("private.exe"), 0, 130).unwrap();
+    s.tick(Some("private.exe"), 0, 135).unwrap();
+    s.finish_at(140).unwrap();
+    assert_eq!(seconds_for(&s, "code.exe"), 10);
+    assert_eq!(seconds_for(&s, "private.exe"), 10);
+}
+
+#[test]
+fn resume_tick_starts_same_app_at_resume_instant_without_backfill() {
+    let (s, paused) = paused_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 105).unwrap();
+    paused.store(true, Ordering::Relaxed);
+    s.sync_pause_at(110).unwrap();
+    s.tick(Some("code.exe"), 0, 120).unwrap();
+    paused.store(false, Ordering::Relaxed);
+    s.sync_pause_at(130).unwrap();
+    s.tick(Some("code.exe"), 0, 130).unwrap();
+    s.finish_at(140).unwrap();
+    // 100..110 (10s) plus 130..140 (10s); the paused 110..130 is excluded.
+    assert_eq!(seconds_for(&s, "code.exe"), 20);
+}
+
+#[test]
+fn paused_event_without_explicit_sync_seals_previous_session_and_opens_nothing() {
+    let (s, paused) = paused_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    paused.store(true, Ordering::Relaxed);
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    assert!(s.open_session_for_test().is_none());
+    s.on_focus_change(Arc::from("private.exe"), 0, 115).unwrap();
+    s.tick(Some("private.exe"), 0, 120).unwrap();
+    assert!(s.open_session_for_test().is_none());
+    s.finish_at(130).unwrap();
+    assert_eq!(seconds_for(&s, "code.exe"), 10);
+    assert_eq!(seconds_for(&s, "private.exe"), 0);
 }
