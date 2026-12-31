@@ -37,15 +37,25 @@ impl DatabaseBackend for MongoBackend {
         let start = sorted.first().expect("non-empty dates").clone();
         let end = sorted.last().expect("non-empty dates").clone();
         // Three range queries total regardless of how many dirty dates exist.
-        // Both plaintext and secure mode use the range overrides (secure mode
-        // delegates them to SecureOps), so secure reads are batched too.
-        let counts_by_day = self.get_stats_by_day(&start, &end)?;
+        // In secure mode only this device's snapshots may seed the local
+        // fallback base; the all-device aggregate is for reports/exports and
+        // would double-count other devices when written back as our snapshot.
+        let (counts_by_day, apps_by_day) = if let Some(ops) = self.secure_ops() {
+            (
+                ops.get_local_stats_by_day(&start, &end)?,
+                ops.get_local_daily_app_stats_by_day(&start, &end)?,
+            )
+        } else {
+            (
+                self.get_stats_by_day(&start, &end)?,
+                self.get_daily_app_stats_by_day(&start, &end)?,
+            )
+        };
         let peaks_by_day: HashMap<String, (u64, u64)> = self
             .get_daily_summary_range(&start, &end)?
             .into_iter()
             .map(|(date, kps, cps)| (date, (kps, cps)))
             .collect();
-        let apps_by_day = self.get_daily_app_stats_by_day(&start, &end)?;
         let mut rows = Vec::with_capacity(sorted.len());
         for date in sorted {
             rows.push(DayRow {

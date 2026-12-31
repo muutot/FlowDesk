@@ -261,6 +261,13 @@ fn secure_multi_device_by_day_sums_and_export_has_no_duplicate_dates() {
     assert_eq!(local_b.get("a"), Some(&5));
     assert_eq!(local_b.get("c"), Some(&2));
 
+    // Fallback mirroring reads through `read_day_rows`; in secure mode it
+    // must also stay local to this device, never the cross-device aggregate.
+    let rows_a =
+        DatabaseBackend::read_day_rows(&backend_a, &["2026-12-03".to_string()]).unwrap();
+    assert_eq!(rows_a[0].counts.get("a"), Some(&7));
+    assert_eq!(rows_a[0].counts.get("c"), None);
+
     // B's next full-day save (base = its own snapshot) and a simulated
     // restart must not change the aggregate: 7 + 5 stays 12.
     backend_b.upsert_day_stats("2026-12-03", &local_b).unwrap();
@@ -297,6 +304,10 @@ fn secure_multi_device_by_day_sums_and_export_has_no_duplicate_dates() {
         DatabaseBackend::get_local_daily_app_stats(&backend_b, "2026-12-03").unwrap();
     assert_eq!(local_apps_b.get("code.exe"), Some(&(5, 2)));
     assert_eq!(local_apps_b.get("browser.exe"), Some(&(1, 0)));
+    let rows_b =
+        DatabaseBackend::read_day_rows(&backend_b, &["2026-12-03".to_string()]).unwrap();
+    assert_eq!(rows_b[0].apps.get("code.exe"), Some(&(5, 2)));
+    assert_eq!(rows_b[0].apps.get("browser.exe"), Some(&(1, 0)));
     let all_apps =
         DatabaseBackend::get_daily_app_stats_range(&backend_a, "2026-12-03", "2026-12-03")
             .unwrap();

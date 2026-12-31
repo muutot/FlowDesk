@@ -112,6 +112,67 @@ pub(super)     fn get_local_daily_app_stats(
         }
     }
 
+    /// This device's own snapshots across a date range, for fallback
+    /// mirroring. Aggregate reads below sum every device and are only valid
+    /// for reports/exports, never as a per-device base.
+pub(super)     fn get_local_stats_by_day(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, HashMap<String, u64>>, String> {
+        let col = self.secure_collection();
+        let device_id = self.sync.device_id.clone();
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(doc! {
+                    "device_id": &device_id,
+                    "date": { "$gte": start_date, "$lte": end_date },
+                })
+                .await
+                .map_err(|e| format!("query local secure stats by day: {e}"))?;
+            let mut out: HashMap<String, HashMap<String, u64>> = HashMap::new();
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor local secure stats by day: {e}"))?
+            {
+                validate_local_secure_doc(&device_id, &d.date, &d.device_id, &d.date)?;
+                let map = self.decrypt_blob_for(&d.blob, &device_id, &d.date)?;
+                out.insert(d.date.clone(), map);
+            }
+            Ok(out)
+        })
+    }
+
+pub(super)     fn get_local_daily_app_stats_by_day(
+        &self,
+        start_date: &str,
+        end_date: &str,
+    ) -> Result<HashMap<String, HashMap<String, (u64, u64)>>, String> {
+        let col = self.secure_app_collection();
+        let device_id = self.sync.device_id.clone();
+        self.rt.block_on(async {
+            let mut cursor = col
+                .find(doc! {
+                    "device_id": &device_id,
+                    "date": { "$gte": start_date, "$lte": end_date },
+                })
+                .await
+                .map_err(|e| format!("query local secure app stats by day: {e}"))?;
+            let mut out: HashMap<String, HashMap<String, (u64, u64)>> = HashMap::new();
+            while let Some(d) = cursor
+                .try_next()
+                .await
+                .map_err(|e| format!("cursor local secure app stats by day: {e}"))?
+            {
+                validate_local_secure_doc(&device_id, &d.date, &d.device_id, &d.date)?;
+                let map = self.decrypt_app_blob_for(&d.blob, &device_id, &d.date)?;
+                out.insert(d.date.clone(), map);
+            }
+            Ok(out)
+        })
+    }
+
 pub(super)     fn get_stats_by_day(
         &self,
         start_date: &str,
