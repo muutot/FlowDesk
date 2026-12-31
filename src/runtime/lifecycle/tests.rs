@@ -198,6 +198,13 @@ fn finalize_on_exit_flushes_pending_counts_and_seals_foreground_once() {
     rt.foreground
         .on_focus_change(Arc::from("code.exe"), 0, base)
         .unwrap();
+    // Keep the 5s tick cadence so finishing after a minute is not mistaken
+    // for a sleep gap and cut back to the previous tick.
+    let mut tick = base + 5;
+    while tick <= crate::foreground_time::now_secs() {
+        rt.foreground.tick(Some("code.exe"), 0, tick).unwrap();
+        tick += 5;
+    }
     rt.finalize_on_exit().unwrap();
     assert!(!rt.data.read().has_pending_changes());
     assert_eq!(rt.db.lock().get_stats_for_day(&today).get("a"), Some(&7));
