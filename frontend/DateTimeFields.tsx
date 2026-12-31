@@ -8,6 +8,7 @@ import {
 import { createPortal } from "react-dom";
 import { CalendarDays, Clock3 } from "lucide-react";
 import { useEscapeDismiss } from "./escapeLayer";
+import { useFocusTrap } from "./modalFocus";
 
 const pad = (n: number, w = 2) => String(n).padStart(w, "0");
 const inRange = (raw: string, min: number, max: number, width: number) =>
@@ -434,6 +435,10 @@ export function DateTimeFields({
     // any panel, so escaping the panels still works.
     if (open) setHost(document.getElementById("root") ?? document.body);
   }, [open]);
+  // Outside a modal panel's DOM, the popups are their own focus-trapped dialog:
+  // this keeps Tab inside them and restores the trigger when they close. Wait
+  // until the portal host is resolved so the popup ref is populated.
+  useFocusTrap(popRef, undefined, open !== null && host !== null);
   useLayoutEffect(() => {
     if (open && host) place();
   }, [open, host]);
@@ -453,7 +458,7 @@ export function DateTimeFields({
     return () => {
       window.removeEventListener("resize", place);
     };
-  }, []);
+  }, [open]);
   useEscapeDismiss(open !== null, () => {
     setOpen(null);
     activeTrig()?.focus();
@@ -513,12 +518,7 @@ export function DateTimeFields({
                           }
                           onClick={() =>
                             applyUpdate(
-                              selectDateTimeColumn(
-                                draft,
-                                ci,
-                                n,
-                                showSeconds,
-                              ),
+                              selectDateTimeColumn(draft, ci, n, showSeconds),
                             )
                           }
                         >
@@ -570,6 +570,7 @@ export function DateTimeFields({
                 ),
               );
               setOpen(null);
+              activeTrig()?.focus();
             }}
           />
         </div>

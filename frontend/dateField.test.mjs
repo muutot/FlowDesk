@@ -253,6 +253,32 @@ describe("日期时间六框与穿透修复", () => {
     expect(detail).toContain("<DateTimeFields");
   });
 
+  it("弹层接管焦点陷阱并在选择/换面板后归还或迁移焦点", () => {
+    expect(df).toContain('from "./modalFocus"');
+    expect(df).toContain(
+      "useFocusTrap(popRef, undefined, open && portalTarget !== null);",
+    );
+    expect(df).toContain("popup.contains(document.activeElement)");
+    expect(df).toContain(".fg-datepicker-grid button.selected:not([disabled])");
+    expect(df).toContain("trigRef.current?.focus();");
+
+    expect(dtf).toContain('from "./modalFocus"');
+    expect(dtf).toContain(
+      "useFocusTrap(popRef, undefined, open !== null && host !== null);",
+    );
+    const resize = dtf.slice(
+      dtf.indexOf('window.addEventListener("resize", place);'),
+      dtf.indexOf('window.addEventListener("resize", place);') + 260,
+    );
+    expect(resize).toContain("}, [open]);");
+    const selectDay = dtf.slice(
+      dtf.indexOf("onSelectDay={(day) => {"),
+      dtf.indexOf("onSelectDay={(day) => {") + 400,
+    );
+    expect(selectDay).toContain("setOpen(null);");
+    expect(selectDay).toContain("activeTrig()?.focus();");
+  });
+
   it("关闭用按压阶段吞掉同一次点击，快速连点触发按钮仍能关-开", () => {
     expect(dtf).toContain("closingPressRef.current = true");
     expect(dtf).toContain("closingPressRef.current = false");

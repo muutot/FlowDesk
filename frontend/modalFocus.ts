@@ -115,6 +115,76 @@ function applyBackgroundInert(): void {
   }
 }
 
+type FocusTrap = {
+  dispose(): void;
+  restore(): void;
+};
+
+function installFocusTrap(
+  panel: HTMLElement,
+  initialFocusRef?: RefObject<HTMLElement | null>,
+): FocusTrap {
+  const focused = document.activeElement as HTMLElement | null;
+  const alreadyInside = !!focused && panel.contains(focused);
+  let previous: HTMLElement | null = null;
+  if (!alreadyInside) {
+    previous = focused;
+    const preferred = initialFocusRef?.current;
+    const target =
+      preferred && !preferred.matches(":disabled")
+        ? preferred
+        : (focusableElements(panel)[0] ?? panel);
+    target?.focus();
+  }
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Tab" || event.defaultPrevented) return;
+    const items = focusableElements(panel);
+    if (items.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    const next = nextTabIndex(items.length, current, event.shiftKey);
+    if (next < 0) return;
+    event.preventDefault();
+    items[next].focus();
+  };
+  panel.addEventListener("keydown", onKeyDown);
+  return {
+    dispose: () => panel.removeEventListener("keydown", onKeyDown),
+    restore: () => {
+      if (previous) restoreModalFocus(previous);
+    },
+  };
+}
+
+/**
+ * Lightweight focus scope for a conditionally rendered dialog layer (calendar
+ * and time popups): focus its first control, trap Tab/Shift+Tab inside it, and
+ * restore the trigger when it closes. Unlike `useModalFocus`, it leaves the
+ * page's modal/inert stack alone, so a popup opened inside a modal rides on
+ * the surrounding modal's background state.
+ */
+export function useFocusTrap(
+  panelRef: RefObject<HTMLElement | null>,
+  initialFocusRef?: RefObject<HTMLElement | null>,
+  active = true,
+): void {
+  useEffect(() => {
+    if (!active) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+    const trap = installFocusTrap(panel, initialFocusRef);
+    return () => {
+      trap.dispose();
+      trap.restore();
+    };
+    // `active` marks the conditionally rendered layer mounting/unmounting;
+    // initialFocusRef is read once when the layer opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+}
+
 /**
  * Shared modal focus contract: focus the initial target (or the first usable
  * control), keep Tab/Shift+Tab inside the panel, mark the rest of the page
@@ -130,41 +200,16 @@ export function useModalFocus(
   useEffect(() => {
     const panel = panelRef.current;
     if (!panel) return;
-    const active = document.activeElement as HTMLElement | null;
-    const alreadyInside = !!active && panel.contains(active);
-    let previous: HTMLElement | null = null;
-    if (!alreadyInside) {
-      previous = active;
-      const preferred = initialFocusRef?.current;
-      const target =
-        preferred && !preferred.matches(":disabled")
-          ? preferred
-          : focusableElements(panel)[0] ?? panel;
-      target?.focus();
-    }
+    const trap = installFocusTrap(panel, initialFocusRef);
     const layer: Layer = { root: modalRootFor(panel) };
     openLayers.push(layer);
     applyBackgroundInert();
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || event.defaultPrevented) return;
-      const items = focusableElements(panel);
-      if (items.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const current = items.indexOf(document.activeElement as HTMLElement);
-      const next = nextTabIndex(items.length, current, event.shiftKey);
-      if (next < 0) return;
-      event.preventDefault();
-      items[next].focus();
-    };
-    panel.addEventListener("keydown", onKeyDown);
     return () => {
-      panel.removeEventListener("keydown", onKeyDown);
+      trap.dispose();
       const index = openLayers.indexOf(layer);
       if (index >= 0) openLayers.splice(index, 1);
       applyBackgroundInert();
-      if (previous) restoreModalFocus(previous);
+      trap.restore();
     };
     // Mount/unmount only: initialFocusRef is read once when the modal opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps

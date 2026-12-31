@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { nextTabIndex, restoreModalFocus } from "./modalFocus";
+import modalFocusSource from "./modalFocus.ts?raw";
 import { todoPageSource as todoPage } from "./todoPageSource.mjs";
 import todoMeetingPicker from "./TodoMeetingPicker.tsx?raw";
 import todoDeleteDialog from "./TodoDeleteDialog.tsx?raw";
@@ -49,6 +50,19 @@ describe("restoreModalFocus", () => {
       }),
     ).toBe(false);
     expect(disconnectedFocus).toBe(0);
+  });
+
+  it("条件渲染的弹层用 useFocusTrap 只管焦点，不改模态背景 inert 栈", () => {
+    expect(modalFocusSource).toContain("export function useFocusTrap(");
+    expect(modalFocusSource).toContain("active = true,");
+    expect(modalFocusSource).toContain("if (!active) return;");
+    expect(modalFocusSource).toContain("}, [active]);");
+    const popupHook = modalFocusSource.slice(
+      modalFocusSource.indexOf("export function useFocusTrap("),
+      modalFocusSource.indexOf("export function useModalFocus("),
+    );
+    expect(popupHook).not.toContain("openLayers");
+    expect(popupHook).not.toContain("applyBackgroundInert");
   });
 
   it("仍然连接的目标聚焦并返回 true", () => {

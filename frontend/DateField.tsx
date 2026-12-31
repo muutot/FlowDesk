@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { CalendarDays, ChevronLeft, ChevronRight } from "lucide-react";
 import { isValidDateKey } from "./lib";
 import { useEscapeDismiss } from "./escapeLayer";
+import { useFocusTrap } from "./modalFocus";
 
 const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
 
@@ -44,13 +45,20 @@ export function DateField({
   }, [value, resetKey]);
   const [view, setView] = useState(() => {
     const [y, m] = value.split("-").map(Number);
-    return { y: y || new Date().getFullYear(), m: m || new Date().getMonth() + 1 };
+    return {
+      y: y || new Date().getFullYear(),
+      m: m || new Date().getMonth() + 1,
+    };
   });
   const [panel, setPanel] = useState<"day" | "month" | "year">("day");
   const boxRef = useRef<HTMLDivElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const trigRef = useRef<HTMLButtonElement>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; up: boolean } | null>(null);
+  const [pos, setPos] = useState<{
+    left: number;
+    top: number;
+    up: boolean;
+  } | null>(null);
   // The calendar is appended to a positioned host and placed in that host's
   // coordinate space, because a backdrop-filtered ancestor (modal <dialog> or
   // any other overlay) turns `position: fixed` coordinates into host-relative
@@ -90,10 +98,7 @@ export function DateField({
     const below = box.bottom - host.top - originY + 8;
     const up = below + gridH > host.height;
     setPos({
-      left: Math.min(
-        Math.max(left, 8),
-        Math.max(8, hostEl.clientWidth - 268),
-      ),
+      left: Math.min(Math.max(left, 8), Math.max(8, hostEl.clientWidth - 268)),
       top: up ? box.top - host.top - originY - gridH - 8 : below,
       up,
     });
@@ -107,6 +112,11 @@ export function DateField({
       );
   }, [open]);
 
+  // The calendar is a real dialog: while open it keeps Tab inside it and
+  // returns focus to the trigger when it closes. Activate only once the portal
+  // has mounted so the ref is non-null on install.
+  useFocusTrap(popRef, undefined, open && portalTarget !== null);
+
   // Wait until the portal is actually mounted, then measure its real height
   // before paint. Measuring in the previous effect used a 280px fallback and
   // left the calendar floating above the field for five-row months.
@@ -114,11 +124,31 @@ export function DateField({
     if (open && portalTarget) place();
   }, [open, portalTarget, view.y, view.m, panel]);
 
+  // Picking a year/month swaps the focused grid button out for another panel;
+  // move focus to that panel's selected (or first enabled) control instead of
+  // dropping it to <body>.
+  useLayoutEffect(() => {
+    if (!open) return;
+    const popup = popRef.current;
+    if (!popup || popup.contains(document.activeElement)) return;
+    const target =
+      popup.querySelector<HTMLElement>(
+        ".fg-datepicker-grid button.selected:not([disabled])",
+      ) ??
+      popup.querySelector<HTMLElement>(
+        ".fg-datepicker-grid button:not([disabled])",
+      );
+    target?.focus();
+    // Only a panel swap removes the focused grid button.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panel]);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       const t = e.target as Node;
-      if (!boxRef.current?.contains(t) && !popRef.current?.contains(t)) setOpen(false);
+      if (!boxRef.current?.contains(t) && !popRef.current?.contains(t))
+        setOpen(false);
     };
     document.addEventListener("pointerdown", onDown);
     window.addEventListener("resize", place);
@@ -144,16 +174,18 @@ export function DateField({
   ];
   const maxDate = max ?? "9999-12-31";
   const [maxYear, maxMonth] = maxDate.split("-").map(Number);
-  const viewISO = (day: number) => `${view.y}-${String(view.m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  const viewISO = (day: number) =>
+    `${view.y}-${String(view.m).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
   const yearStart = Math.floor((view.y - 1) / 12) * 12 + 1;
   const years = Array.from({ length: 12 }, (_, i) => yearStart + i);
   const step = (delta: number) => {
     if (panel === "year") setView((v) => ({ ...v, y: v.y + delta * 12 }));
     else if (panel === "month") setView((v) => ({ y: v.y + delta, m: v.m }));
-    else setView((v) => {
-      const next = new Date(v.y, v.m - 1 + delta, 1);
-      return { y: next.getFullYear(), m: next.getMonth() + 1 };
-    });
+    else
+      setView((v) => {
+        const next = new Date(v.y, v.m - 1 + delta, 1);
+        return { y: next.getFullYear(), m: next.getMonth() + 1 };
+      });
   };
 
   const grid = open ? (
@@ -168,23 +200,43 @@ export function DateField({
         <button
           type="button"
           className="fg-datepicker-nav"
-          aria-label={panel === "year" ? "上十二年" : panel === "month" ? "上一年" : "上一月"}
+          aria-label={
+            panel === "year"
+              ? "上十二年"
+              : panel === "month"
+                ? "上一年"
+                : "上一月"
+          }
           onClick={() => step(-1)}
         >
           <ChevronLeft size={13} />
         </button>
         <div className="fg-datepicker-title">
-          <button type="button" aria-label="选择年份" onClick={() => setPanel(panel === "year" ? "day" : "year")}>
+          <button
+            type="button"
+            aria-label="选择年份"
+            onClick={() => setPanel(panel === "year" ? "day" : "year")}
+          >
             {view.y} 年
           </button>
-          <button type="button" aria-label="选择月份" onClick={() => setPanel(panel === "month" ? "day" : "month")}>
+          <button
+            type="button"
+            aria-label="选择月份"
+            onClick={() => setPanel(panel === "month" ? "day" : "month")}
+          >
             {view.m} 月
           </button>
         </div>
         <button
           type="button"
           className="fg-datepicker-nav"
-          aria-label={panel === "year" ? "下十二年" : panel === "month" ? "下一年" : "下一月"}
+          aria-label={
+            panel === "year"
+              ? "下十二年"
+              : panel === "month"
+                ? "下一年"
+                : "下一月"
+          }
           onClick={() => step(1)}
         >
           <ChevronRight size={13} />
@@ -206,7 +258,11 @@ export function DateField({
                   type="button"
                   key={day}
                   className={
-                    viewISO(day) === picked ? "selected" : viewISO(day) > maxDate ? "disabled" : ""
+                    viewISO(day) === picked
+                      ? "selected"
+                      : viewISO(day) > maxDate
+                        ? "disabled"
+                        : ""
                   }
                   disabled={viewISO(day) > maxDate}
                   onClick={() => {
@@ -216,6 +272,9 @@ export function DateField({
                     // Clicking a calendar day is a real commit too: keep the
                     // parent draft (and any hidden form value) in sync.
                     onChange?.(next);
+                    // The clicked day button disappears with the popup; keep
+                    // keyboard focus on the trigger.
+                    trigRef.current?.focus();
                   }}
                 >
                   {day}
@@ -235,7 +294,10 @@ export function DateField({
               type="button"
               className={m === view.m ? "selected" : ""}
               disabled={view.y === maxYear && m > maxMonth}
-              onClick={() => { setView((v) => ({ ...v, m })); setPanel("day"); }}
+              onClick={() => {
+                setView((v) => ({ ...v, m }));
+                setPanel("day");
+              }}
             >
               {m} 月
             </button>
@@ -252,7 +314,10 @@ export function DateField({
               type="button"
               className={y === view.y ? "selected" : ""}
               disabled={y > maxYear}
-              onClick={() => { setView((v) => ({ ...v, y })); setPanel("month"); }}
+              onClick={() => {
+                setView((v) => ({ ...v, y }));
+                setPanel("month");
+              }}
             >
               {y}
             </button>
@@ -274,7 +339,9 @@ export function DateField({
 
   return (
     <div ref={boxRef} className="fg-datefield">
-      <div className={"fg-datefield-input-wrap" + (actions ? " has-actions" : "")}>
+      <div
+        className={"fg-datefield-input-wrap" + (actions ? " has-actions" : "")}
+      >
         <input
           type="text"
           inputMode="numeric"
