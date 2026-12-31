@@ -523,16 +523,16 @@ pub(super)     fn finish_at_inner(&self, now: i64) -> Result<(), String> {
         // without holding the open/prev_tick state locks.
         let focus_sampler = self.clone();
         let focus_running = flag.clone();
-        self.app_monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
-            if !focus_running.load(Ordering::Relaxed) {
-                return;
-            }
-            let idle = idle_seconds();
-            if let Err(_error) = focus_sampler.on_focus_change(app, idle, at) {
-                // Recorded in `last_error` and logged by `track_result`; keep
-                // the focus callback alive for future changes.
-            }
-        }));
+        self.app_monitor
+            .subscribe(Arc::new(move |app: Arc<str>, at: i64, idle: i64| {
+                if !focus_running.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Err(_error) = focus_sampler.on_focus_change(app, idle, at) {
+                    // Recorded in `last_error` and logged by `track_result`; keep
+                    // the focus callback alive for future changes.
+                }
+            }));
 
         // The timer only handles boundaries that have no event: idle close,
         // 30s rollover, sleep gap. It reads the cached app — no OS polling.

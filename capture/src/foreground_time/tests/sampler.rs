@@ -418,11 +418,19 @@ fn app_monitor_subscription_seals_on_focus_event() {
     let sampler = Sampler::new(Path::new(":memory:"), monitor.clone()).unwrap();
     // Wire the same subscription spawn() uses, but without the timer thread.
     let s = sampler.clone();
-    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
-        let _ = s.on_focus_change(app, 0, at);
+    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64, idle: i64| {
+        let _ = s.on_focus_change(app, idle, at);
     }));
     monitor.set_current_at(Arc::from("code.exe"), 100);
     monitor.set_current_at(Arc::from("chrome.exe"), 110);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while sampler.open_session_for_test() != Some(("chrome.exe".to_string(), 110)) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "async focus subscriber did not process both events"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     sampler.finish_at(120).unwrap();
     let rows = sampler.report("0001-01-01", "9999-12-31").unwrap();
     // code.exe: 100..110 -> 10s; chrome.exe: 110..120 -> 10s.
@@ -446,11 +454,11 @@ fn blocked_import_does_not_hold_state_locks_or_block_focus_enqueue() {
     sampler.tick(Some("code.exe"), 0, base + 10).unwrap();
     sampler.tick(Some("code.exe"), 0, base + 20).unwrap();
     let focus_sampler = sampler.clone();
-    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
-        let _ = focus_sampler.on_focus_change(app, 0, at);
+    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64, idle: i64| {
+        let _ = focus_sampler.on_focus_change(app, idle, at);
     }));
     let (seen_tx, seen_rx) = std::sync::mpsc::channel();
-    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64| {
+    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64, _idle: i64| {
         let _ = seen_tx.send((app.to_string(), at));
     }));
     // Hold the store connection so import_at stalls inside its first write.
@@ -517,6 +525,72 @@ fn blocked_import_does_not_hold_state_locks_or_block_focus_enqueue() {
     assert_eq!(seconds("chrome.exe"), 30);
     assert_eq!(seconds("app1.exe"), 1);
     assert_eq!(seconds("app8.exe"), 12);
+}
+
+#[test]
+fn blocked_store_does_not_stall_current_app_or_drop_focus_events() {
+    let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
+    let sampler = Sampler::new(Path::new(":memory:"), monitor.clone()).unwrap();
+    let base = Local
+        .with_ymd_and_hms(2026, 1, 15, 10, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    let date = date_of(base);
+    let focus_sampler = sampler.clone();
+    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64, idle: i64| {
+        let _ = focus_sampler.on_focus_change(app, idle, at);
+    }));
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel();
+    monitor.subscribe(Arc::new(move |app: Arc<str>, at: i64, _idle: i64| {
+        let _ = seen_tx.send((app.to_string(), at));
+    }));
+    monitor.install_event_queue_for_test(Arc::new(|hwnd| format!("app{hwnd}.exe")));
+    // Simulate a long import/DB write holding the sampler write lock.
+    let write_guard = sampler.write_lock.lock();
+    let count = 80usize;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    for hwnd in 1..=count {
+        monitor.submit_focus_event_with_idle(hwnd, base + hwnd as i64, 0);
+        // Wait for the resolver to publish each current app so the bounded
+        // hook queue never overflows; the subscriber queue still accumulates
+        // all 80 events behind the held write lock.
+        let expected = format!("app{hwnd}.exe");
+        while monitor.current_app().as_ref() != expected.as_str() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "current app did not advance while the sampler write lock was held"
+            );
+            std::thread::yield_now();
+        }
+    }
+    let expected_current = format!("app{count}.exe");
+    drop(write_guard);
+    let mut events = Vec::new();
+    for _ in 0..count {
+        events.push(
+            seen_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("focus event dropped while the sampler was blocked"),
+        );
+    }
+    assert_eq!(events.first().unwrap().0, "app1.exe");
+    assert_eq!(events.last().unwrap().0, expected_current);
+    sampler.finish_at(base + count as i64 + 5).unwrap();
+    let rows = sampler.report(&date, &date).unwrap();
+    for hwnd in 1..count {
+        let app = format!("app{hwnd}.exe");
+        let row = rows
+            .iter()
+            .find(|row| row.app == app)
+            .unwrap_or_else(|| panic!("missing {app}"));
+        assert_eq!(row.seconds, 1, "{app}");
+    }
+    let last = rows
+        .iter()
+        .find(|row| row.app == expected_current)
+        .expect("missing last app");
+    assert_eq!(last.seconds, 5);
 }
 
 /// Hardware-cost benchmark on a throwaway temp DB (never the user's data).
