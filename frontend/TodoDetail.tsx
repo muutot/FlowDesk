@@ -400,7 +400,8 @@ export default function TodoDetail({
           el.tagName === "SELECT" ||
           el.isContentEditable);
       const targetInDialog =
-        !!el?.closest("dialog") || !!document.querySelector("dialog[open]");
+        !!el?.closest("dialog, [data-modal-layer]") ||
+        !!document.querySelector("dialog[open], [data-modal-layer]");
       const popupOpen = !!document.querySelector(
         "[data-popup-layer], .app-sort-menu.portal, [role='listbox']",
       );

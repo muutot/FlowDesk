@@ -1,5 +1,5 @@
-import { useEffect, useRef } from "react";
 import { X } from "lucide-react";
+import { TodoModal } from "./TodoModal";
 
 export function TodoDeleteDialog({
   title,
@@ -16,25 +16,8 @@ export function TodoDeleteDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
-  const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    const d = ref.current;
-    d?.showModal();
-    return () => d?.close();
-  }, []);
   return (
-    <dialog
-      ref={ref}
-      className="dialog"
-      aria-label={title}
-      onCancel={(e) => {
-        e.preventDefault();
-        onCancel();
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onCancel();
-      }}
-    >
+    <TodoModal aria-label={title} onClose={onCancel}>
       <div className="dialog-heading">
         <h2>{title}</h2>
         <button
@@ -59,6 +42,6 @@ export function TodoDeleteDialog({
           {confirmLabel}
         </button>
       </div>
-    </dialog>
+    </TodoModal>
   );
 }

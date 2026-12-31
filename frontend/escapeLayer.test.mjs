@@ -263,8 +263,10 @@ describe("弹层与详情页 Escape 接线", () => {
   });
 
   it("详情识别原生 dialog 与共享弹层标记，弹层根节点都带 data-popup-layer", () => {
-    expect(detail).toContain('document.querySelector("dialog[open]")');
-    expect(detail).toContain('el?.closest("dialog")');
+    expect(detail).toContain(
+      'document.querySelector("dialog[open], [data-modal-layer]")',
+    );
+    expect(detail).toContain('el?.closest("dialog, [data-modal-layer]")');
     expect(detail).toContain("data-popup-layer");
     expect(components).toContain("data-popup-layer");
     expect(dateTimeFields).toContain("data-popup-layer");

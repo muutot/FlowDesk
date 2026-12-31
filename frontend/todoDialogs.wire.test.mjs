@@ -24,7 +24,7 @@ describe("待办全局弹窗不依赖当前分组", () => {
       expect(at, mount).toBeGreaterThan(listBranchEnd);
       expect(at, mount).toBeLessThan(detailPortal);
     }
-    expect(page.match(/<TodoModal/g) ?? []).toHaveLength(3);
+    expect(page.match(/<TodoModal/g) ?? []).toHaveLength(4);
   });
 
   it("清单通过同一动作打开周回顾", () => {

@@ -1,9 +1,4 @@
-import {
-  useEffect,
-  useRef,
-  type ReactNode,
-  type RefObject,
-} from "react";
+import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useModalFocus } from "./modalFocus";
 
@@ -105,6 +100,7 @@ export function TodoModal({
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel}
+      data-modal-layer=""
       onClick={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}

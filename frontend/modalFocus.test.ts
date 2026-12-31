@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { nextTabIndex, restoreModalFocus } from "./modalFocus";
 import { todoPageSource as todoPage } from "./todoPageSource.mjs";
 import todoMeetingPicker from "./TodoMeetingPicker.tsx?raw";
+import todoDeleteDialog from "./TodoDeleteDialog.tsx?raw";
 import { todoDetailSource as todoDetail } from "./todoDetailSource.mjs";
 
 describe("nextTabIndex", () => {
@@ -100,6 +101,28 @@ describe("待办弹窗、详情与会议选择器共用模态焦点契约", () =
     expect(overlay).toContain("useModalFocus(panelRef, panelRef);");
     expect(overlay).toContain("tabIndex={-1}");
     expect(overlay).toContain("data-popup-host");
+  });
+
+  it("待办删除确认通过 TodoModal 挂到 body，不再是 #root 内的原生 dialog", () => {
+    expect(todoDeleteDialog).toContain(
+      'import { TodoModal } from "./TodoModal";',
+    );
+    expect(todoDeleteDialog).toContain(
+      "<TodoModal aria-label={title} onClose={onCancel}>",
+    );
+    expect(todoDeleteDialog).not.toContain("<dialog");
+    expect(todoDeleteDialog).not.toContain("showModal");
+    const modal = sliceBetween(
+      todoPage,
+      "function TodoModal(",
+      "type TodoListRowProps",
+    );
+    expect(modal).toContain("createPortal(");
+    expect(modal).toContain("document.body,");
+    expect(modal).toContain('data-modal-layer=""');
+    expect(todoPage).toMatch(
+      /<TodoDeleteDialog[\s\S]*?onConfirm=\{\(\) => deleteItem\(pendingDelete\)\}/,
+    );
   });
 
   it("周回顾弹窗把初始焦点指向标题而不是关闭按钮", () => {
