@@ -40,7 +40,7 @@ describe("ingestAppIcons 缓存重试", () => {
 
     // First report: Qoder not running -> nothing resolved -> "" placeholder.
     inv.mockResolvedValueOnce({});
-    ingestAppIcons(h.setIcons, ["Qoder.exe"], () => false);
+    ingestAppIcons(h.setIcons, ["Qoder.exe"]);
     expect(h.state["Qoder.exe"]).toBe("");
     await tick();
 
@@ -48,13 +48,13 @@ describe("ingestAppIcons 缓存重试", () => {
     inv.mockResolvedValueOnce({
       "Qoder.exe": "data:image/png;base64,AAA",
     });
-    ingestAppIcons(h.setIcons, ["Qoder.exe"], () => false);
+    ingestAppIcons(h.setIcons, ["Qoder.exe"]);
     await tick();
     expect(inv).toHaveBeenCalledTimes(2);
     expect(h.state["Qoder.exe"]).toBe("data:image/png;base64,AAA");
 
     // A resolved data URL must never be re-requested.
-    ingestAppIcons(h.setIcons, ["Qoder.exe"], () => false);
+    ingestAppIcons(h.setIcons, ["Qoder.exe"]);
     await tick();
     expect(inv).toHaveBeenCalledTimes(2);
   });
@@ -65,10 +65,10 @@ describe("ingestAppIcons 缓存重试", () => {
     // icon cache persists across tests in this file): VSCode resolves on the
     // first report, so the second report must only request Zed.exe.
     inv.mockResolvedValueOnce({ "VSCode.exe": "data:image/png;base64,REAL" });
-    ingestAppIcons(h.setIcons, ["VSCode.exe"], () => false);
+    ingestAppIcons(h.setIcons, ["VSCode.exe"]);
     await tick();
     inv.mockResolvedValueOnce({ "Zed.exe": "data:image/png;base64,Z" });
-    ingestAppIcons(h.setIcons, ["VSCode.exe", "Zed.exe"], () => false);
+    ingestAppIcons(h.setIcons, ["VSCode.exe", "Zed.exe"]);
     await tick();
     expect(inv).toHaveBeenLastCalledWith("get_app_icons", {
       apps: ["Zed.exe"],
@@ -90,8 +90,8 @@ describe("ingestAppIcons 缓存重试", () => {
       { length: MAX_ICON_CACHE_ENTRIES + 1 },
       (_, i) => `app${i}.exe`,
     );
-    ingestAppIcons(h.setIcons, names, () => false);
-    ingestAppIcons(h.setIcons, names, () => false);
+    ingestAppIcons(h.setIcons, names);
+    ingestAppIcons(h.setIcons, names);
     expect(inv).toHaveBeenCalledTimes(1);
     expect(inv).toHaveBeenLastCalledWith("get_app_icons", {
       apps: names.slice(0, MAX_ICON_CACHE_ENTRIES),
@@ -102,7 +102,7 @@ describe("ingestAppIcons 缓存重试", () => {
     inv.mockResolvedValueOnce({
       [names.at(-1)!]: "data:image/png;base64,LAST",
     });
-    ingestAppIcons(h.setIcons, names, () => false);
+    ingestAppIcons(h.setIcons, names);
     await tick();
     expect(h.state[names.at(-1)!]).toBe("data:image/png;base64,LAST");
     expect(Object.keys(h.state)).toHaveLength(MAX_ICON_CACHE_ENTRIES);
@@ -117,15 +117,47 @@ describe("ingestAppIcons 缓存重试", () => {
           finish = resolve;
         }),
     );
-    ingestAppIcons(h.setIcons, ["Mixed.EXE"], () => false);
+    ingestAppIcons(h.setIcons, ["Mixed.EXE"]);
     clearAppIconMemoryCache();
     finish({ "mixed.exe": "data:image/png;base64,OLD" });
     await tick();
     expect(h.state["Mixed.EXE"]).toBe("");
     inv.mockResolvedValueOnce({ "mixed.exe": "data:image/png;base64,NEW" });
-    ingestAppIcons(h.setIcons, ["Mixed.EXE"], () => false);
+    ingestAppIcons(h.setIcons, ["Mixed.EXE"]);
     await tick();
     expect(h.state["Mixed.EXE"]).toBe("data:image/png;base64,NEW");
     expect(inv).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("ingestAppIcons 并发与取消", () => {
+  beforeEach(() => {
+    inv.mockReset();
+    clearAppIconMemoryCache();
+  });
+
+  it("旧请求被取消后仍把解析到的图标应用到共享状态，无需第三次请求", async () => {
+    const h = harness();
+    let cancelled = false;
+    let finish: (icons: Record<string, string>) => void = () => {};
+    inv.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    // 请求 A 在途时调用方被取消（例如切换时段导致旧 effect 清理）。
+    ingestAppIcons(h.setIcons, ["Race.exe"]);
+    cancelled = true;
+    // 新请求 B 同时到达：在途去重让 B 跳过该应用，不再发第二次 IPC。
+    ingestAppIcons(h.setIcons, ["Race.exe"]);
+    expect(inv).toHaveBeenCalledTimes(1);
+    expect(h.state["Race.exe"]).toBe("");
+
+    finish({ "Race.exe": "data:image/png;base64,RACE" });
+    await tick();
+    expect(cancelled).toBe(true);
+    expect(h.state["Race.exe"]).toBe("data:image/png;base64,RACE");
+    expect(inv).toHaveBeenCalledTimes(1);
   });
 });

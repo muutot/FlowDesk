@@ -72,7 +72,6 @@ export function useDashboardData(
           service.ingestAppIcons(
             setAppIcons,
             r.current.activity.apps.map((a) => a.app),
-            () => cancelled,
           );
         }
       } catch (e) {
@@ -123,7 +122,6 @@ export function useDashboardData(
         service.ingestAppIcons(
           setAppIcons,
           r.apps.map((a) => a.app),
-          () => disposed,
         );
       },
       onError: (error) => {

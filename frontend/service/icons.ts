@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { desktop } from "./runtime";
-import { IconCache, MAX_ICON_CACHE_ENTRIES, mergeIconState } from "../iconCache";
+import {
+  IconCache,
+  MAX_ICON_CACHE_ENTRIES,
+  mergeIconState,
+} from "../iconCache";
 
 /// Display icons for foreground apps (exe name -> PNG data URL). Running apps
 /// resolve fresh from their process; apps that are merely closed come back
@@ -42,7 +46,6 @@ export function ingestAppIcons(
     updater: (prev: Record<string, string>) => Record<string, string>,
   ) => void,
   names: string[],
-  isCancelled: () => boolean,
 ) {
   // Falsy (`""` placeholder or absent) = still needs resolving; a real data
   // URL is truthy and is never re-requested.
@@ -84,7 +87,11 @@ export function ingestAppIcons(
         iconCache.set(app, url);
         resolved[app] = url;
       }
-      if (!isCancelled() && Object.keys(resolved).length > 0)
+      // Apply even when the caller that started the IPC was cancelled: a
+      // newer ingest skips in-flight names, so skipping here would leave its
+      // placeholders empty until a later report; the App-level icon state is
+      // shared and a resolved icon is valid for every caller.
+      if (Object.keys(resolved).length > 0)
         setIcons((cur) => mergeIconState(cur, resolved, names));
     })
     .catch(() => {
