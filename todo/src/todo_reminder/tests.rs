@@ -176,10 +176,19 @@ impl WallClock for FakeWall {
         if naive == gap {
             return LocalResult::None;
         }
-        // Every other wall-clock time is unambiguous; in particular 01:30
-        // on the gap day resolves with the pre-gap -05:00 offset.
-        let pre_gap = FixedOffset::west_opt(5 * 3600).expect("valid offset");
-        LocalResult::Single(pre_gap.from_local_datetime(&naive).unwrap())
+        // Every other wall-clock time is unambiguous; on the gap day times
+        // before 03:00 use the pre-gap -05:00 offset and times from 03:00 on
+        // use the post-gap -04:00 offset, mirroring the real transition.
+        let gap_switch = NaiveDate::from_ymd_opt(2026, 3, 8)
+            .unwrap()
+            .and_hms_opt(3, 0, 0)
+            .unwrap();
+        let offset = if naive >= gap_switch {
+            FixedOffset::west_opt(4 * 3600).expect("valid offset")
+        } else {
+            FixedOffset::west_opt(5 * 3600).expect("valid offset")
+        };
+        LocalResult::Single(offset.from_local_datetime(&naive).unwrap())
     }
 }
 
@@ -898,6 +907,11 @@ fn meeting_start_uses_wall_clock_dst_rules() {
     let mut fired = FiredSet::default();
     let out = due_meeting_reminders_with(&[fold_item], earlier, 0, &mut fired, &wall, fold_day);
     assert_eq!(out.len(), 1, "回拨重复时刻应在更早实例提醒");
+    assert!(
+        out[0].body.contains("2026-11-01 01:30–02:30"),
+        "回拨日应显示实际存在的 01:30–02:30：{}",
+        out[0].body
+    );
 
     let gap_day = date(2026, 3, 8);
     let gap_item = meeting("gap", "2026-03-08", "02:30", "none");
@@ -909,6 +923,11 @@ fn meeting_start_uses_wall_clock_dst_rules() {
     let mut gap_fired = FiredSet::default();
     let out = due_meeting_reminders_with(&[gap_item], shifted, 0, &mut gap_fired, &wall, gap_day);
     assert_eq!(out.len(), 1, "空洞时刻顺延后应正常提醒");
+    assert!(
+        out[0].body.contains("2026-03-08 03:30–04:30"),
+        "空洞时刻应按顺延后的实际时间显示 03:30–04:30：{}",
+        out[0].body
+    );
 }
 
 #[test]

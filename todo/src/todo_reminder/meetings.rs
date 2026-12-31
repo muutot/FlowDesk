@@ -55,7 +55,15 @@ pub(super) fn meeting_start_at_with<W: WallClock + ?Sized>(
     date: NaiveDate,
     wall: &W,
 ) -> Option<i64> {
-    resolve_with(meeting_start_naive(item, date)?, wall)
+    meeting_start_wall_with(item, date, wall).map(|resolved| resolved.timestamp)
+}
+
+pub(super) fn meeting_start_wall_with<W: WallClock + ?Sized>(
+    item: &MeetingItem,
+    date: NaiveDate,
+    wall: &W,
+) -> Option<ResolvedWall> {
+    resolve_wall_with(meeting_start_naive(item, date)?, wall)
 }
 
 pub(super) fn meeting_start_at(item: &MeetingItem, date: NaiveDate) -> Option<i64> {
@@ -163,12 +171,11 @@ pub(super) fn due_meeting_reminders_with<W: WallClock + ?Sized>(
             continue;
         };
         for date in series.dates_between(from_date, to_date, MAX_SCAN_OCCURRENCES) {
-            let Some(start_time) = parse_start_time(&item.start_time) else {
+            let Some(start) = meeting_start_wall_with(item, date, wall) else {
                 continue;
             };
-            let Some(at) = meeting_start_at_with(item, date, wall) else {
-                continue;
-            };
+            let at = start.timestamp;
+            let start_time = start.local.time();
             let key = meeting_key(&item.id, date);
             // Each moment is paired with the lead it represents; the start
             // itself (lead 0) is the latest moment. Every matched moment is

@@ -14,22 +14,69 @@ impl WallClock for Local {
     }
 }
 
+/// A wall-clock time resolved to both its real instant and the local wall time
+/// it actually lands on (they differ only when the input falls in a DST gap).
+pub(super) struct ResolvedWall {
+    pub(super) timestamp: i64,
+    pub(super) local: NaiveDateTime,
+}
+
 /// Map a local wall-clock time to epoch seconds with explicit DST rules:
 /// - `Single`: the unique instant.
 /// - `Ambiguous` (fall-back fold): always take the earlier instant, so a
 ///   repeated wall-clock reminder fires at its first occurrence.
 /// - `None` (spring-forward gap): the wall-clock time does not exist; interpret
 ///   it with the offset in effect just before the gap, which shifts it forward
-///   over the jump to the matching real instant.
-pub(super) fn resolve_with<W: WallClock + ?Sized>(naive: NaiveDateTime, wall: &W) -> Option<i64> {
+///   over the jump to the matching real instant. The resolved local time is
+///   shifted by the same offset delta (02:30 -> 03:30) so reminders display the
+///   wall time that actually exists.
+pub(super) fn resolve_wall_with<W: WallClock + ?Sized>(
+    naive: NaiveDateTime,
+    wall: &W,
+) -> Option<ResolvedWall> {
     match wall.resolve(naive) {
-        LocalResult::Single(at) => Some(at.timestamp()),
-        LocalResult::Ambiguous(earlier, _) => Some(earlier.timestamp()),
+        LocalResult::Single(at) => Some(ResolvedWall {
+            timestamp: at.timestamp(),
+            local: at.naive_local(),
+        }),
+        LocalResult::Ambiguous(earlier, _) => Some(ResolvedWall {
+            timestamp: earlier.timestamp(),
+            local: earlier.naive_local(),
+        }),
         LocalResult::None => {
             let offset = pre_gap_offset(naive, wall)?;
-            Some(naive.and_utc().timestamp() - i64::from(offset.local_minus_utc()))
+            let timestamp = naive.and_utc().timestamp() - i64::from(offset.local_minus_utc());
+            let local = match post_gap_offset(naive, wall) {
+                Some(post) => {
+                    let delta = post.local_minus_utc() - offset.local_minus_utc();
+                    naive.checked_add_signed(chrono::Duration::seconds(i64::from(delta)))?
+                }
+                None => naive,
+            };
+            Some(ResolvedWall { timestamp, local })
         }
     }
+}
+
+pub(super) fn resolve_with<W: WallClock + ?Sized>(naive: NaiveDateTime, wall: &W) -> Option<i64> {
+    resolve_wall_with(naive, wall).map(|resolved| resolved.timestamp)
+}
+
+/// Offset in effect shortly after a spring-forward gap, used to report the
+/// shifted local wall time. Probing forward finds the first unambiguous time
+/// after the jump.
+fn post_gap_offset<W: WallClock + ?Sized>(
+    naive: NaiveDateTime,
+    wall: &W,
+) -> Option<FixedOffset> {
+    for hours in 1..=4 {
+        let probe = naive + chrono::Duration::hours(hours);
+        match wall.resolve(probe) {
+            LocalResult::Single(at) | LocalResult::Ambiguous(at, _) => return Some(*at.offset()),
+            LocalResult::None => {}
+        }
+    }
+    None
 }
 
 /// Offset in effect shortly before `naive`, used only when `naive` falls into
