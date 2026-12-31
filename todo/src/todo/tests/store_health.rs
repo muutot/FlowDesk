@@ -307,6 +307,33 @@ fn load_health_exposes_read_only_and_quarantine() {
 }
 
 #[test]
+fn quarantine_preserves_existing_bad_copy() {
+    let dir = TempDir::new("todo-bad-exists");
+    fs::write(dir.file(), "first corrupt").unwrap();
+    let first = store(&dir);
+    let bad = dir.0.join("todos.json.bad");
+    assert_eq!(fs::read_to_string(&bad).unwrap(), "first corrupt");
+    let expected = bad.display().to_string();
+    assert_eq!(
+        first.health().quarantined_to.as_deref(),
+        Some(expected.as_str())
+    );
+
+    fs::write(dir.file(), "second corrupt").unwrap();
+    let second = store(&dir);
+    let next = dir.0.join("todos.json.bad.1");
+    let expected_next = next.display().to_string();
+    assert_eq!(
+        second.health().quarantined_to.as_deref(),
+        Some(expected_next.as_str())
+    );
+    assert_eq!(fs::read_to_string(&bad).unwrap(), "first corrupt");
+    assert_eq!(fs::read_to_string(&next).unwrap(), "second corrupt");
+    assert!(!dir.file().exists());
+    assert!(second.create(input("恢复后")).is_ok());
+}
+
+#[test]
 fn persist_writes_compact_json_that_reloads_identically() {
     let dir = TempDir::new("persist-compact-json");
     let s = store(&dir);

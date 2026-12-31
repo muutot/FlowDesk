@@ -19,6 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
+use crate::file_util::{quarantine, sibling};
 use chrono::{Datelike, Local, NaiveDate};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};

@@ -1,29 +1,5 @@
 use super::*;
 
-pub(super) fn sibling(file: &Path, suffix: &str) -> PathBuf {
-    let mut raw = file.as_os_str().to_os_string();
-    raw.push(suffix);
-    PathBuf::from(raw)
-}
-
-/// Move corrupt content aside without clobbering an earlier `.bad` copy,
-/// returning where the bad bytes were preserved. A failed rename leaves the
-/// original in place, so load stays read-only and a later save cannot
-/// overwrite it.
-pub(super) fn quarantine(file: &Path) -> Option<PathBuf> {
-    let first = sibling(file, ".bad");
-    if !first.exists() {
-        return fs::rename(file, &first).ok().map(|()| first);
-    }
-    for index in 1..=999u32 {
-        let candidate = sibling(file, &format!(".bad.{index}"));
-        if !candidate.exists() {
-            return fs::rename(file, &candidate).ok().map(|()| candidate);
-        }
-    }
-    None
-}
-
 /// Quarantine a file that failed to parse or normalize, logging the original
 /// path and the preserved copy, and report the load outcome for `health()`.
 pub(super) fn quarantine_failure(

@@ -26,12 +26,6 @@ pub(super)     fn to_compact_json(&self) -> Result<String, String> {
     }
 }
 
-pub(super) fn sibling(file: &Path, suffix: &str) -> PathBuf {
-    let mut raw = file.as_os_str().to_os_string();
-    raw.push(suffix);
-    PathBuf::from(raw)
-}
-
 /// Rename an unreadable `todos.json` aside before a read-only snapshot restore
 /// writes over it. A missing file has nothing to preserve; a failed rename
 /// aborts the restore before the file is touched. Existing backups are never
@@ -47,19 +41,5 @@ pub(super) fn backup_unreadable_file(file: &Path) -> Result<Option<PathBuf>, Str
         Ok(()) => Ok(Some(candidate)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.to_string()),
-    }
-}
-
-/// Move a corrupt file aside, returning where the bad bytes were preserved.
-/// A failed rename means the original still sits at `file`; load must stay
-/// read-only so a later save cannot replace it.
-pub(super) fn quarantine(file: &Path) -> Option<PathBuf> {
-    // A rename can fail (locked file, read-only volume); the caller keeps going
-    // with an empty list either way, but refuses to write if it failed.
-    let bad = sibling(file, ".bad");
-    if fs::rename(file, &bad).is_ok() {
-        Some(bad)
-    } else {
-        None
     }
 }
