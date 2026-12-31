@@ -141,7 +141,7 @@ impl Database {
     /// Write a batch of full-day rows to a remote backup. Callers hand over
     /// all rows at once so the backend can issue bounded concurrent writes
     /// instead of 3-4 serial round trips per date.
-    fn write_remote_backup_rows(
+    pub(super) fn write_remote_backup_rows(
         backup: &dyn DatabaseBackend,
         rows: &[DayRow],
     ) -> Result<(usize, usize), String> {

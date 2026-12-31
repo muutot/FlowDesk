@@ -307,3 +307,98 @@ pub(super) fn import_app_stats_merge_replay_is_idempotent_after_ambiguous_failur
         .unwrap()
         .is_empty());
 }
+
+#[test]
+pub(super) fn import_mirrors_authoritative_day_state_to_stale_backup() {
+    let date = "2024-06-01";
+    let primary = FakeBackend::new(BackendType::Sqlite);
+    let backup = FakeBackend::new(BackendType::MongoDb);
+    primary.seed_day(
+        date,
+        HashMap::from([("a".into(), 5)]),
+        Some((1, 1)),
+        HashMap::new(),
+    );
+    let mut db = database_with_fake_backends(primary.clone(), backup.clone());
+
+    // The backup is failing writes: a snapshot write lands on the primary but
+    // leaves the date dirty while the backup stays empty.
+    backup.set_fail_write(date, true);
+    db.upsert_day_snapshot(
+        date,
+        &HashMap::from([("a".into(), 5)]),
+        (2, 2),
+        &HashMap::new(),
+    )
+    .unwrap();
+    assert!(db.disconnected);
+    assert!(db.dirty_dates.contains(date));
+    assert!(backup.day(date).is_empty());
+
+    // The backup heals before the next reconnect tick. The import must mirror
+    // the full-day primary state rather than replay the Merge delta into the
+    // stale backup; replaying would produce {a:10} on the backup and clear
+    // the dirty marker, permanently diverging from the primary ({a:15}).
+    backup.set_fail_write(date, false);
+    db.clear_remote_backoff_for_test();
+    db.import_from_json_with_dates(
+        r#"{"records":{"2024-06-01":{"a":10}}}"#,
+        ImportMode::Merge,
+        vec![date.into()],
+    )
+    .unwrap();
+
+    assert_eq!(primary.day(date).get("a"), Some(&15));
+    assert_eq!(
+        backup.day(date).get("a"),
+        Some(&15),
+        "backup must converge to the authoritative primary state"
+    );
+    assert!(db.dirty_dates.is_empty());
+    assert!(!db.disconnected);
+}
+
+#[test]
+pub(super) fn import_queues_dates_when_backup_mirror_fails() {
+    let date = "2024-06-02";
+    let primary = FakeBackend::new(BackendType::Sqlite);
+    let backup = FakeBackend::new(BackendType::MongoDb);
+    primary.seed_day(
+        date,
+        HashMap::from([("a".into(), 5)]),
+        Some((1, 1)),
+        HashMap::new(),
+    );
+    let mut db = database_with_fake_backends(primary.clone(), backup.clone());
+
+    backup.set_fail_write(date, true);
+    db.upsert_day_snapshot(
+        date,
+        &HashMap::from([("a".into(), 5)]),
+        (2, 2),
+        &HashMap::new(),
+    )
+    .unwrap();
+    assert!(db.dirty_dates.contains(date));
+
+    // The backup circuit is open again (backoff elapsed, writes still fail):
+    // the failed mirror must keep the date dirty instead of clearing it.
+    db.clear_remote_backoff_for_test();
+    db.import_from_json_with_dates(
+        r#"{"records":{"2024-06-02":{"a":10}}}"#,
+        ImportMode::Merge,
+        vec![date.into()],
+    )
+    .unwrap();
+    assert_eq!(primary.day(date).get("a"), Some(&15));
+    assert!(backup.day(date).is_empty());
+    assert!(db.dirty_dates.contains(date));
+    assert!(db.disconnected);
+
+    backup.set_fail_write(date, false);
+    db.clear_remote_backoff_for_test();
+    assert!(db.try_reconnect());
+    assert_eq!(backup.day(date).get("a"), Some(&15));
+    assert!(db.dirty_dates.is_empty());
+    assert!(!db.disconnected);
+}

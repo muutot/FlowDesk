@@ -162,29 +162,60 @@ impl Database {
             .fallback
             .as_ref()
             .is_some_and(|fb| fb.backend_type() == BackendType::MongoDb);
-        if backup_remote && !self.remote_can_attempt() {
-            self.disconnected = true;
-            for date in dates {
-                self.dirty_dates.insert(date);
+        if backup_remote {
+            // Mirror the full-day final primary state instead of replaying
+            // the import delta onto the backup. A backup that is behind
+            // (dirty dates from an earlier failed mirror) would otherwise
+            // absorb only the delta and then be marked clean, permanently
+            // diverging from the authoritative primary. Idempotent full-day
+            // snapshots repair any stale backup state.
+            if !self.remote_can_attempt() {
+                self.queue_dirty_dates(&dates);
+                let _ = self.persist_sync_state_or_degrade(false);
+                return Ok(());
+            }
+            let rows = match self.inner.read_day_rows(&dates) {
+                Ok(rows) => rows,
+                Err(e) => {
+                    twarn!("database", "Primary read failed during import mirror: {}", e);
+                    self.queue_dirty_dates(&dates);
+                    let _ = self.persist_sync_state_or_degrade(false);
+                    return Ok(());
+                }
+            };
+            let batch_result = match self.fallback.as_ref() {
+                Some(fb) => Self::write_remote_backup_rows(fb.as_ref(), &rows),
+                None => Ok((0, 0)),
+            };
+            match batch_result {
+                Ok(_) => {
+                    self.mark_remote_success();
+                    for date in &dates {
+                        self.dirty_dates.remove(date);
+                    }
+                    if self.disconnected
+                        && !self.primary_offline
+                        && self.dirty_dates.is_empty()
+                        && self.pending_primary.is_empty()
+                    {
+                        self.disconnected = false;
+                    }
+                }
+                Err(e) => {
+                    self.mark_remote_failure();
+                    twarn!("database", "Backup import failed: {}", e);
+                    self.queue_dirty_dates(&dates);
+                }
             }
             let _ = self.persist_sync_state_or_degrade(false);
             return Ok(());
         }
         let fb_result: Option<Result<(), ImportFailure>> = match self.fallback.as_mut() {
-            Some(fb) => Some(if backup_remote {
-                fb.ensure_ready()
-                    .map_err(ImportFailure::remote)
-                    .and_then(|()| fb.import_from_json(json_str, mode))
-            } else {
-                fb.import_from_json(json_str, mode)
-            }),
+            Some(fb) => Some(fb.import_from_json(json_str, mode)),
             None => None,
         };
         match fb_result {
             Some(Ok(())) => {
-                if backup_remote {
-                    self.mark_remote_success();
-                }
                 for date in &dates {
                     self.dirty_dates.remove(date);
                 }
@@ -197,9 +228,6 @@ impl Database {
                 }
             }
             Some(Err(failure)) => {
-                if backup_remote && failure.remote {
-                    self.mark_remote_failure();
-                }
                 twarn!("database", "Backup import failed: {}", failure);
                 for date in dates {
                     self.dirty_dates.insert(date);
