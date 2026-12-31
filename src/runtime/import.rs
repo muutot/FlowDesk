@@ -117,6 +117,10 @@ impl Runtime {
         if let Some(fg) = &foreground_rows {
             affected_dates.extend(fg.iter().map(|row| row.date.clone()));
         }
+        // The journal, pause flag and flush must be serialized with other
+        // exclusive operations: acquiring the lock after them allowed two
+        // imports to clobber the journal and each other's previous_paused.
+        let _operation = self.operation.lock();
         let mut journal =
             self.prepare_import_journal(&Self::import_signature(text, mode), mode)?;
         let paused = {
@@ -125,11 +129,10 @@ impl Runtime {
             d.paused = true;
             previous
         };
-        if let Err(error) = self.flush() {
+        if let Err(error) = self.flush_locked() {
             self.data.write().paused = paused;
             return Err(error);
         }
-        let _operation = self.operation.lock();
         let mut db = self.db.lock();
         let result = (|| {
             self.run_import_stage(&mut journal, "day_stats", mode, || {

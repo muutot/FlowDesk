@@ -189,3 +189,24 @@ fn export_network_traffic_formats_trafficmonitor_and_csv() {
     );
     assert!(rt.export_network_traffic("xml").is_err());
 }
+
+#[test]
+fn network_import_acquires_operation_before_pausing() {
+    let rt = Arc::new(runtime());
+    let guard = rt.operation.lock();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let worker = rt.clone();
+    let handle = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        worker.import_traffic_monitor_history("lines: 1\r\n2026/01/03 1/2\r\n")
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(
+        !rt.data.read().paused,
+        "network import must not pause before holding the operation lock"
+    );
+    drop(guard);
+    handle.join().unwrap().unwrap();
+    assert!(!rt.data.read().paused);
+}

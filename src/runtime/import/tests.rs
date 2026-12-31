@@ -773,3 +773,43 @@ fn local_import_failure_does_not_leave_pending_intent() {
     assert!(!journal_path.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn import_acquires_operation_before_pausing_or_writing_journal() {
+    let dir = config_test_dir("import-operation-order");
+    let mut rt = runtime();
+    rt.data_dir = dir.clone();
+    let rt = Arc::new(rt);
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let backup = json!({
+        "schema": "flowdesk-desktop/v1",
+        "legacy": { "records": { &today: { "a": 1u64 } } },
+        "metadata": [],
+        "activity": []
+    })
+    .to_string();
+    let guard = rt.operation.lock();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let worker = rt.clone();
+    let worker_backup = backup.clone();
+    let handle = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        worker.import(&worker_backup, ImportMode::Merge)
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(
+        !rt.data.read().paused,
+        "import must not pause before holding the operation lock"
+    );
+    assert!(
+        !dir.join("import_journal.json").exists(),
+        "import must not write the journal before holding the operation lock"
+    );
+    drop(guard);
+    handle.join().unwrap().unwrap();
+    assert!(!rt.data.read().paused);
+    assert_eq!(rt.db.lock().get_stats_for_day(&today).get("a"), Some(&1));
+    assert!(!dir.join("import_journal.json").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

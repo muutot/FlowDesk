@@ -39,12 +39,14 @@ impl Runtime {
     ///
     /// Only dates present in the file are replaced; days FlowDesk recorded
     /// that the file does not contain are kept. Same guard order as
-    /// `Runtime::import`: pause the collector, flush pending totals first so
-    /// an earlier in-memory total cannot be written over the imported rows
-    /// later, then hold `operation` while the store is rewritten and today's
-    /// in-memory totals are reloaded from it.
+    /// `Runtime::import`: acquire `operation` first, then pause the collector
+    /// and flush pending totals before rewriting the store and reloading
+    /// today's in-memory totals.
     pub fn import_traffic_monitor_history(&self, text: &str) -> Result<Value, String> {
         let rows = self.parse_traffic_monitor_rows(text)?;
+        // Serialize the coverage snapshot, pause flag, flush and store swap
+        // with imports and other exclusive operations.
+        let _operation = self.operation.lock();
         let existing_days = self.network.existing_days(&rows)?;
         let previous_paused = {
             let mut d = self.data.write();
@@ -52,14 +54,11 @@ impl Runtime {
             d.paused = true;
             previous
         };
-        if let Err(error) = self.flush() {
+        if let Err(error) = self.flush_locked() {
             self.data.write().paused = previous_paused;
             return Err(error);
         }
-        let result = {
-            let _operation = self.operation.lock();
-            self.network.import_backup(&rows, ImportMode::Overwrite)
-        };
+        let result = self.network.import_backup(&rows, ImportMode::Overwrite);
         self.data.write().paused = previous_paused;
         // Pick up the restored pause state and re-baseline counters after
         // the store swap.

@@ -236,3 +236,38 @@ fn finalize_on_exit_still_flushes_when_foreground_seal_fails() {
     assert!(!rt.data.read().has_pending_changes());
     assert_eq!(rt.db.lock().get_stats_for_day(&today).get("a"), Some(&7));
 }
+
+#[test]
+fn pause_changes_wait_for_exclusive_operation() {
+    let rt = Arc::new(runtime());
+    let guard = rt.operation.lock();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let worker = rt.clone();
+    let handle = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        worker.set_paused(true)
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(!rt.data.read().paused, "set_paused must wait for operation");
+    drop(guard);
+    handle.join().unwrap();
+    assert!(rt.data.read().paused);
+
+    let guard = rt.operation.lock();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let worker = rt.clone();
+    let handle = std::thread::spawn(move || {
+        started_tx.send(()).unwrap();
+        worker.toggle_paused()
+    });
+    started_rx.recv().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert!(
+        rt.data.read().paused,
+        "toggle_paused must wait for operation"
+    );
+    drop(guard);
+    handle.join().unwrap();
+    assert!(!rt.data.read().paused);
+}

@@ -82,6 +82,13 @@ pub(super)     fn ensure_day_bases_for_db(
     }
     pub fn flush(&self) -> Result<(), String> {
         let _operation = self.operation.lock();
+        self.flush_locked()
+    }
+
+    /// Flush while the caller already holds the `operation` lock. Import paths
+    /// use this so pausing, journaling, flushing and writing are one
+    /// exclusive critical section.
+    pub(super) fn flush_locked(&self) -> Result<(), String> {
         // Even a clean flush retries a degraded database connection so pending
         // backup/fallback sync work is not stranded while no new input arrives.
         self.db.lock().try_reconnect();
@@ -255,6 +262,7 @@ pub(super)     fn archive_after_save(&self) {
         self.change_tx.subscribe()
     }
     pub fn set_paused(&self, paused: bool) -> Value {
+        let _operation = self.operation.lock();
         self.data.write().paused = paused;
         self.network.wake();
         self.change_tx.send_modify(|_| ());
@@ -263,6 +271,7 @@ pub(super)     fn archive_after_save(&self) {
     /// Flip the paused flag in a single critical section. The tray menu uses
     /// this to avoid a check-then-act race with the main window's pause button.
     pub fn toggle_paused(&self) -> Value {
+        let _operation = self.operation.lock();
         {
             let mut d = self.data.write();
             d.paused = !d.paused;
