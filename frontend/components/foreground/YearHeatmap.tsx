@@ -37,6 +37,8 @@ export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
   );
   const max = Math.max(1, ...byDate.values());
   const year = days[0]?.date.slice(0, 4) ?? String(new Date().getFullYear());
+  const recordedDays = [...byDate.values()].filter((s) => s > 0).length;
+  const yearTotal = [...byDate.values()].reduce((s, v) => s + v, 0);
   const start = new Date(`${year}-01-01T00:00:00`);
   const end = new Date(`${year}-12-31T00:00:00`);
 
@@ -119,30 +121,55 @@ export function YearHeatmap({ days }: { days: ForegroundDay[] }) {
         <span>周四</span>
         <span>周日</span>
       </div>
-      <div className="fg-heat-grid" style={{ ["--fg-heat-cols" as any]: cols }}>
+      <div
+        className="fg-heat-grid"
+        style={{ ["--fg-heat-cols" as any]: cols }}
+        role="group"
+        aria-label={`${year} 年前台时长热力图，${recordedDays} 天有记录，合计 ${duration(yearTotal)}`}
+      >
         {weeks.flatMap((week, col) =>
-          week.map((item, row) => (
-            <span
-              key={`${col}-${row}`}
-              className={`fg-heat-cell${item ? "" : " blank"}`}
-              style={{
-                ...(item && item.level > 0
-                  ? { backgroundColor: shades[item.level] }
-                  : {}),
-                ...(monthLine(col, row)
-                  ? ({ "--heat-month-edge": "1" } as React.CSSProperties)
-                  : {}),
-                // 月份边界也发生在同一列内垂直方向（1/31 → 2/1 相邻两行），
-                // 那条分割线画在该格下缝。
-                ...(monthLineBelow(col, row)
-                  ? ({ "--heat-month-bottom": "1" } as React.CSSProperties)
-                  : {}),
-              }}
-              data-tip={
-                item ? `${item.date} · ${duration(item.secs)}` : undefined
-              }
-            />
-          )),
+          week.map((item, row) => {
+            if (!item)
+              return (
+                <span
+                  key={`${col}-${row}`}
+                  className="fg-heat-cell blank"
+                  aria-hidden="true"
+                  style={{
+                    ...(monthLine(col, row)
+                      ? ({ "--heat-month-edge": "1" } as React.CSSProperties)
+                      : {}),
+                    ...(monthLineBelow(col, row)
+                      ? ({ "--heat-month-bottom": "1" } as React.CSSProperties)
+                      : {}),
+                  }}
+                />
+              );
+            const label = `${item.date} · ${duration(item.secs)}`;
+            return (
+              <span
+                key={`${col}-${row}`}
+                className="fg-heat-cell"
+                role="img"
+                tabIndex={0}
+                aria-label={label}
+                style={{
+                  ...(item.level > 0
+                    ? { backgroundColor: shades[item.level] }
+                    : {}),
+                  ...(monthLine(col, row)
+                    ? ({ "--heat-month-edge": "1" } as React.CSSProperties)
+                    : {}),
+                  // 月份边界也发生在同一列内垂直方向（1/31 → 2/1 相邻两行），
+                  // 那条分割线画在该格下缝。
+                  ...(monthLineBelow(col, row)
+                    ? ({ "--heat-month-bottom": "1" } as React.CSSProperties)
+                    : {}),
+                }}
+                data-tip={label}
+              />
+            );
+          }),
         )}
       </div>
     </div>

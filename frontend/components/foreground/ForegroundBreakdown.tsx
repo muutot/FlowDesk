@@ -1,5 +1,5 @@
 import { AppIcon } from "../../AppIcon";
-import { fgColor, fgLabel } from "../../fgTheme";
+import { fgColor, fgLabel, type FgCategoryMeta } from "../../fgTheme";
 import {
   Clapperboard,
   Code2,
@@ -22,9 +22,11 @@ import type { Cat } from "./ForegroundCharts";
 export function CategoryDonut({
   categories,
   total,
+  categoriesMeta,
 }: {
   categories: Cat[];
   total: number;
+  categoriesMeta?: readonly FgCategoryMeta[];
 }) {
   const size = 150;
   const thickness = 24;
@@ -123,8 +125,8 @@ export function CategoryDonut({
               <path
                 key={c.category}
                 d={d}
-                fill={fgColor(c.category)}
-                data-tip={`${fgLabel(c.category)} · ${duration(c.seconds)}`}
+                fill={fgColor(c.category, categoriesMeta)}
+                data-tip={`${fgLabel(c.category, categoriesMeta)} · ${duration(c.seconds)}`}
               />
             );
           })}
@@ -143,12 +145,14 @@ export function ForegroundRanking({
   total,
   icons = {},
   filterCategory,
+  categoriesMeta,
 }: {
   apps: ForegroundApp[];
   total: number;
   icons?: Record<string, string>;
   /** Current category filter; null shows all apps. */
   filterCategory?: string | null;
+  categoriesMeta?: readonly FgCategoryMeta[];
 }) {
   const denom = Math.max(1, total);
   // The builtin "other" (No Kind) bucket is the catch-all for unclassified
@@ -161,7 +165,7 @@ export function ForegroundRanking({
     <>
       {filterCategory && (
         <div className="fg-filter-bar">
-          <span>只看 {fgLabel(filterCategory)}</span>
+          <span>只看 {fgLabel(filterCategory, categoriesMeta)}</span>
           <small>
             {shown.length} / {ranked.length} 个应用
           </small>
@@ -177,13 +181,15 @@ export function ForegroundRanking({
                 icon={icons[app.app]}
                 iconClass="fg-rank-icon"
                 letterClass="fg-rank-icon"
-                letterStyle={{ background: fgColor(app.category) }}
+                letterStyle={{
+                  background: fgColor(app.category, categoriesMeta),
+                }}
               />
               <span className="fg-rank-meta">
                 <span className="fg-rank-title">
                   <b>{appName(app.app)}</b>
                   {(() => {
-                    const cat = fgLabel(app.category);
+                    const cat = fgLabel(app.category, categoriesMeta);
                     const name = appName(app.app);
                     // Same text (e.g. built-in label equals display name):
                     // showing both would render the word twice in a row.
@@ -196,7 +202,7 @@ export function ForegroundRanking({
                   <i
                     style={{
                       width: `${(app.seconds / denom) * 100}%`,
-                      background: fgColor(app.category),
+                      background: fgColor(app.category, categoriesMeta),
                     }}
                   />
                 </span>
@@ -224,6 +230,7 @@ export function ForegroundCategories({
   total,
   selected = null,
   onSelect,
+  categoriesMeta,
 }: {
   categories: { category: string; seconds: number }[];
   total: number;
@@ -231,6 +238,7 @@ export function ForegroundCategories({
   selected?: string | null;
   /** Click handler; passing a category toggles the filter, null clears it. */
   onSelect?: (category: string | null) => void;
+  categoriesMeta?: readonly FgCategoryMeta[];
 }) {
   const denom = Math.max(1, total);
   const ICONS: Record<string, ReactNode> = {
@@ -265,7 +273,7 @@ export function ForegroundCategories({
               data-tip={
                 otherBucket
                   ? "内置「其它」分类的应用不显示在排行中"
-                  : `只看 ${fgLabel(cat.category)} 的应用`
+                  : `只看 ${fgLabel(cat.category, categoriesMeta)} 的应用`
               }
               onClick={() => {
                 if (!filterable) return;
@@ -275,17 +283,17 @@ export function ForegroundCategories({
               <span className="fg-rank-no">{i + 1}</span>
               <span
                 className="fg-cat-icon"
-                style={{ background: fgColor(cat.category) }}
+                style={{ background: fgColor(cat.category, categoriesMeta) }}
               >
                 {ICONS[cat.category] ?? ICONS.other}
               </span>
               <span className="fg-rank-meta">
-                <b>{fgLabel(cat.category)}</b>
+                <b>{fgLabel(cat.category, categoriesMeta)}</b>
                 <span className="fg-rank-track">
                   <i
                     style={{
                       width: `${(cat.seconds / denom) * 100}%`,
-                      background: fgColor(cat.category),
+                      background: fgColor(cat.category, categoriesMeta),
                     }}
                   />
                 </span>

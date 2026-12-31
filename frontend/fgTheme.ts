@@ -23,19 +23,34 @@ export const FG_CATEGORY_LABEL: Record<string, string> = {
   game: "游戏",
   other: "其它",
 };
-// User-defined categories (id -> name/color) from the foreground report.
-// Set once per report build so every chart/list picks up custom categories
-// without threading a prop through every component (O(1) lookup).
-let dynamicCategories: Record<string, { name: string; color: string }> = {};
-export function setDynamicCategories(
-  list: { id: string; name: string; color: string }[] | undefined,
-): void {
-  dynamicCategories = {};
-  if (list) for (const c of list) dynamicCategories[c.id] = { name: c.name, color: c.color };
+
+/** Category metadata shipped on each foreground report. */
+export type FgCategoryMeta = { id: string; name: string; color: string };
+
+const findMeta = (
+  category: string,
+  meta?: readonly FgCategoryMeta[],
+): FgCategoryMeta | undefined => meta?.find((c) => c.id === category);
+
+/** Colour for a category in a specific report; built-ins remain the fallback
+ *  when the report has no metadata (or no entry for a custom id). */
+export function fgColor(
+  category: string,
+  meta?: readonly FgCategoryMeta[],
+): string {
+  return (
+    findMeta(category, meta)?.color ??
+    FG_CATEGORY_COLOR[category] ??
+    FG_CATEGORY_COLOR.other
+  );
 }
-export function fgColor(category: string): string {
-  return dynamicCategories[category]?.color ?? FG_CATEGORY_COLOR[category] ?? FG_CATEGORY_COLOR.other;
-}
-export function fgLabel(category: string): string {
-  return dynamicCategories[category]?.name ?? FG_CATEGORY_LABEL[category] ?? category;
+
+/** Display label for a category in a specific report. */
+export function fgLabel(
+  category: string,
+  meta?: readonly FgCategoryMeta[],
+): string {
+  return (
+    findMeta(category, meta)?.name ?? FG_CATEGORY_LABEL[category] ?? category
+  );
 }

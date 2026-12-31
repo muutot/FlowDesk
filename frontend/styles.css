@@ -1218,7 +1218,8 @@ main > .page-heading { margin-bottom: 14px; }
   border-radius: 4px 4px 0 0; overflow: hidden;
   transition: filter 160ms ease-out, opacity 160ms ease-out;
 }
-.fg-bar-col:hover .fg-bar { filter: brightness(1.08) saturate(1.05); }
+.fg-bar-col:focus-visible { outline: 2px solid var(--gold-text); outline-offset: -2px; border-radius: 4px; }
+.fg-bar-col:hover .fg-bar, .fg-bar-col:focus-visible .fg-bar { filter: brightness(1.08) saturate(1.05); }
 .fg-bar.blank { background: rgb(var(--glass-rgb) / .10); }
 /* 悬浮提示卡片：所有 data-tip 元素、指标说明、面板标题说明和柱图共用这一份
    表面语言；单例提示由 tip.ts 挂到 body 上并按内容测量定位。 */
@@ -3780,6 +3781,7 @@ textarea { font-size: inherit; }
 }
 /* 非本年的占位格（上年末/下年初溢出）：全透 + 虚线框 + 居中点装饰，
    与本年格子明确区分。 */
+.fg-heat-cell:focus-visible { outline: 2px solid var(--gold-text); outline-offset: 1px; z-index: 1; }
 .fg-heat-cell.blank { background: transparent; }
 .fg-heat-cell.blank::before {
   content: "";

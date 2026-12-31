@@ -7,6 +7,8 @@ import {
   ForegroundCategories,
 } from "./components";
 import type { ForegroundDay, ForegroundApp } from "./types";
+import { fgColor, fgLabel } from "./fgTheme";
+import chartsSource from "./components/foreground/ForegroundCharts.tsx?raw";
 
 const CAT = (category: string, seconds: number) => ({ category, seconds });
 
@@ -201,5 +203,105 @@ describe("前台周/月视图", () => {
     expect(noIcons).toContain("code");
     expect(noIcons).toContain("fg-rank-icon");
     expect(noIcons).not.toContain("<img");
+  });
+
+  it("柱图每列可聚焦，aria-label 含标题、合计与分类明细", () => {
+    const html = renderToStaticMarkup(
+      <DayStackChart
+        days={DAYS}
+        start="2026-11-23"
+        end="2026-11-29"
+        labelMode="weekday"
+      />,
+    );
+    expect(
+      (html.match(/class="fg-bar-col" role="img" tabindex="0"/g) ?? []).length,
+    ).toBe(7);
+    expect(html).toContain(
+      'aria-label="2026-11-23 周一，合计 1.3 小时，开发 1.0 小时，浏览 20 分钟"',
+    );
+    expect(html).toContain('aria-label="2026-11-28 周六，合计 0 秒"');
+    // 聚焦/失焦/Enter/Escape 与悬停共用同一提示状态
+    expect(chartsSource).toMatch(/onFocus=\{\(e\) => showTip\(/);
+    expect(chartsSource).toMatch(/onBlur=\{/);
+    expect(chartsSource).toContain('e.key === "Enter"');
+    expect(chartsSource).toContain('e.key === "Escape"');
+  });
+
+  it("分类名称和颜色来自本次报表的 categories_meta，互不影响", () => {
+    const metaA = [{ id: "custom", name: "写作", color: "#aa0000" }];
+    const metaB = [{ id: "custom", name: "剪辑", color: "#00bb00" }];
+    const categories = [CAT("custom", 600)];
+    const a = renderToStaticMarkup(
+      <CategoryDonut
+        categories={categories}
+        total={600}
+        categoriesMeta={metaA}
+      />,
+    );
+    const b = renderToStaticMarkup(
+      <CategoryDonut
+        categories={categories}
+        total={600}
+        categoriesMeta={metaB}
+      />,
+    );
+    expect(a).toContain('fill="#aa0000"');
+    expect(a).toContain('data-tip="写作 · 10 分钟"');
+    expect(b).toContain('fill="#00bb00"');
+    expect(b).toContain('data-tip="剪辑 · 10 分钟"');
+    expect(a).not.toContain("#00bb00");
+    expect(b).not.toContain("#aa0000");
+
+    const list = renderToStaticMarkup(
+      <ForegroundCategories
+        categories={categories}
+        total={600}
+        onSelect={() => {}}
+        categoriesMeta={metaA}
+      />,
+    );
+    expect(list).toContain("<b>写作</b>");
+    expect(list).toContain("background:#aa0000");
+    expect(list).toContain('data-tip="只看 写作 的应用"');
+
+    const chart = renderToStaticMarkup(
+      <DayStackChart
+        days={[{ date: "2026-11-23", categories }]}
+        start="2026-11-23"
+        end="2026-11-23"
+        labelMode="weekday"
+        categoriesMeta={metaB}
+      />,
+    );
+    expect(chart).toContain("background:#00bb00");
+    expect(chart).toContain("2026-11-23 周一，合计 10 分钟，剪辑 10 分钟");
+
+    const ranking = renderToStaticMarkup(
+      <ForegroundRanking
+        apps={[{ app: "writer.exe", seconds: 600, category: "custom" }]}
+        total={600}
+        categoriesMeta={metaA}
+      />,
+    );
+    expect(ranking).toContain("<small>写作</small>");
+    expect(ranking).toContain("background:#aa0000");
+  });
+
+  it("缺失 categories_meta 时回退内置名称与颜色，且不残留上一份报表", () => {
+    const customMeta = [{ id: "code", name: "写代码", color: "#123456" }];
+    expect(fgLabel("code", customMeta)).toBe("写代码");
+    expect(fgColor("code", customMeta)).toBe("#123456");
+    // 纯函数：不传 meta 时立即回到内置值，没有模块级状态残留
+    expect(fgLabel("code")).toBe("开发");
+    expect(fgColor("code")).toBe("var(--fg-code)");
+    expect(fgColor("unknown")).toBe("var(--fg-other)");
+    expect(fgLabel("unknown")).toBe("unknown");
+
+    const donut = renderToStaticMarkup(
+      <CategoryDonut categories={[CAT("browse", 600)]} total={600} />,
+    );
+    expect(donut).toContain('fill="var(--fg-browse)"');
+    expect(donut).toContain('data-tip="浏览 · 10 分钟"');
   });
 });

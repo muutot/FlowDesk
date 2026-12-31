@@ -7,7 +7,6 @@ import {
   createForegroundFetchScheduler,
   type ForegroundFetchScheduler,
 } from "./foregroundFetch";
-import { setDynamicCategories } from "./fgTheme";
 import type { ForegroundReport, Report, Status } from "./types";
 
 /**
@@ -118,7 +117,6 @@ export function useDashboardData(
         setForeground(r);
         setForegroundError("");
         setForegroundLoading(false);
-        setDynamicCategories(r.categories_meta);
         // Real app icons resolve fresh while the process runs (self-healing
         // on icon changes); closed apps fall back to the persistent icons/
         // cache. Request them after the ranking arrives; results stay cached.

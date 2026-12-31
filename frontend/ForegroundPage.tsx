@@ -57,6 +57,7 @@ export default function ForegroundPage({
   fgCatFilter: string | null;
   setFgCatFilter: (v: string | null) => void;
 }) {
+  const categoriesMeta = foreground?.categories_meta;
   return (
     <>
       {/* 主图卡片：Hindsight 式卡片头（标题 + 时段/占比切换 + 周期导航）+ 图表 + 图例 */}
@@ -160,30 +161,40 @@ export default function ForegroundPage({
                 <CategoryDonut
                   categories={foreground.categories}
                   total={foreground.total_seconds}
+                  categoriesMeta={categoriesMeta}
                 />
                 <div className="fg-donut-legend">
                   <ForegroundCategories
                     categories={foreground.categories}
                     total={foreground.total_seconds}
+                    categoriesMeta={categoriesMeta}
                   />
                 </div>
               </div>
             ) : fgPreset === "day" ? (
-              <HourStackChart hours={foreground.by_hour} />
+              <HourStackChart
+                hours={foreground.by_hour}
+                categoriesMeta={categoriesMeta}
+              />
             ) : (
               <DayStackChart
                 days={foreground.by_date}
                 start={fgRange.start}
                 end={fgRange.end}
                 labelMode={fgPreset === "week" ? "weekday" : "date"}
+                categoriesMeta={categoriesMeta}
               />
             )}
             {fgPreset !== "year" && fgView === "bars" && (
               <div className="fg-legend" aria-label="分类图例">
                 {foreground.categories.map((cat) => (
                   <span key={cat.category}>
-                    <i style={{ background: fgColor(cat.category) }} />
-                    {fgLabel(cat.category)}
+                    <i
+                      style={{
+                        background: fgColor(cat.category, categoriesMeta),
+                      }}
+                    />
+                    {fgLabel(cat.category, categoriesMeta)}
                   </span>
                 ))}
               </div>
@@ -241,6 +252,7 @@ export default function ForegroundPage({
               total={foreground.total_seconds}
               icons={appIcons}
               filterCategory={fgCatFilter}
+              categoriesMeta={categoriesMeta}
             />
           ) : (
             <Empty
@@ -263,6 +275,7 @@ export default function ForegroundPage({
               total={foreground.total_seconds}
               selected={fgCatFilter}
               onSelect={setFgCatFilter}
+              categoriesMeta={categoriesMeta}
             />
           ) : (
             <Empty

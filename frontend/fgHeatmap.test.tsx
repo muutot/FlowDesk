@@ -31,7 +31,9 @@ describe("年热力图着色", () => {
       <YearHeatmap days={[day("2026-01-05", 3600)]} />,
     );
     // 网格组件里只渲染格子：365 天里仅 1 天有数据
-    expect((html.match(/background-color:var\(--heat-l/g) ?? []).length).toBe(1);
+    expect((html.match(/background-color:var\(--heat-l/g) ?? []).length).toBe(
+      1,
+    );
     expect(html).not.toContain("fg-heat-legend"); // 图例已移到标题行组件
     // 单一 grid：没有列容器，格子总数是 7 的整数倍（首尾补齐）
     expect(html).not.toMatch(/fg-heat-week(?![a-z])/); // 精确匹配旧列容器类名
@@ -48,5 +50,25 @@ describe("年热力图着色", () => {
     const html = renderToStaticMarkup(<FgHeatLegend />);
     expect(html).toContain('class="blank"');
     expect(html.match(/--heat-l\d/g)?.length).toBe(4);
+  });
+
+  it("网格有分组标签，有数据的格子可聚焦并带日期与时长", () => {
+    const html = renderToStaticMarkup(
+      <YearHeatmap days={[day("2026-01-05", 3600), day("2026-01-06", 7200)]} />,
+    );
+    expect(html).toMatch(
+      /role="group" aria-label="2026 年前台时长热力图，2 天有记录，合计 3\.0 小时"/,
+    );
+    expect(html).toContain(
+      'class="fg-heat-cell" role="img" tabindex="0" aria-label="2026-01-05 · 1.0 小时"',
+    );
+    expect(html).toContain('data-tip="2026-01-06 · 2.0 小时"');
+    // 全年 365 个日期格均可聚焦（含零时长日），密码/占位格不可聚焦且对读屏隐藏
+    const real = html.match(/class="fg-heat-cell" role="img"/g) ?? [];
+    expect(real.length).toBe(365);
+    const blank =
+      html.match(/class="fg-heat-cell blank" aria-hidden="true"/g) ?? [];
+    expect(blank.length).toBeGreaterThan(0);
+    expect((html.match(/tabindex="0"/g) ?? []).length).toBe(365);
   });
 });

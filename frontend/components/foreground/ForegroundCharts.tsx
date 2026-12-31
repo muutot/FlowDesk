@@ -1,13 +1,35 @@
 import { createPortal } from "react-dom";
 import { useState } from "react";
-import type { MouseEvent as ReactMouseEvent } from "react";
 import { duration } from "../../lib";
-import { fgColor, fgLabel } from "../../fgTheme";
+import { fgColor, fgLabel, type FgCategoryMeta } from "../../fgTheme";
 import type { ForegroundHour, ForegroundDay } from "../../types";
 
 // ---- Foreground screen-time visualizations (pure DOM/CSS, no chart lib) ----
 
 export type Cat = { category: string; seconds: number };
+
+type BarColumn = {
+  key: string;
+  /** Tooltip heading: "09:00" for the day view, "2026-11-25 周二" otherwise. */
+  title: string;
+  categories: Cat[];
+  sum: number;
+};
+
+/** Positive categories, largest first; shared by the tooltip and its label. */
+const positiveRows = (categories: Cat[]): Cat[] =>
+  categories.filter((c) => c.seconds > 0).sort((a, b) => b.seconds - a.seconds);
+
+/** Screen-reader summary of one column: heading, total and breakdown. */
+export const fgColumnLabel = (
+  column: BarColumn,
+  meta?: readonly FgCategoryMeta[],
+): string => {
+  const detail = positiveRows(column.categories)
+    .map((c) => `${fgLabel(c.category, meta)} ${duration(c.seconds)}`)
+    .join("，");
+  return `${column.title}，合计 ${duration(column.sum)}${detail ? `，${detail}` : ""}`;
+};
 
 /** Compact axis tick: 45m / 1h / 1.25h style (whole-hour steps stay exact). */
 export const fgAxisTick = (seconds: number): string => {
@@ -21,26 +43,24 @@ export const fgAxisTick = (seconds: number): string => {
 
 /** Shared plot skeleton: Y axis ticks + gridlines + columns + X labels.
  *  One renderer for the 24h day view and the per-day week/month view.
- *  Hovering a column opens a portaled tooltip card (period heading +
- *  per-category breakdown + total) in the same surface language as the
- *  dropdown menus; the browser's native `title` bubble is never used. */
+ *  Hovering or focusing a column opens a portaled tooltip card (period heading
+ *  + per-category breakdown + total) in the same surface language as the
+ *  dropdown menus; the browser's native `title` bubble is never used. Each
+ *  column is focusable with the same summary as an aria-label. */
 function FgBarPlot({
   columns,
   yMax,
   xLabels,
   ticks,
+  categoriesMeta,
 }: {
-  columns: {
-    key: string;
-    /** Tooltip heading: "09:00" for the day view, "2026-11-25 周二" otherwise. */
-    title: string;
-    categories: Cat[];
-    sum: number;
-  }[];
+  columns: BarColumn[];
   yMax: number;
   xLabels: { key: string; label: string; at: number }[];
   /** Absolute tick values (seconds, ascending, last = yMax). Defaults to quarters. */
   ticks?: number[];
+  /** Per-report category names/colours; built-in palette is the fallback. */
+  categoriesMeta?: readonly FgCategoryMeta[];
 }) {
   const tickVals =
     ticks ?? [0.25, 0.5, 0.75, 1].map((t) => Math.round(yMax * t));
@@ -48,19 +68,20 @@ function FgBarPlot({
     key: string;
     x: number;
     y: number;
+    source: "hover" | "focus";
   } | null>(null);
   const active = hover
     ? (columns.find((c) => c.key === hover.key) ?? null)
     : null;
   // Anchor above the column when there is room, else below; x clamped so the
   // translateX(-50%) card never pokes out of the viewport.
-  const onColEnter = (key: string, e: ReactMouseEvent<HTMLDivElement>) => {
+  const showTip = (key: string, el: HTMLElement, source: "hover" | "focus") => {
     const col = columns.find((c) => c.key === key);
     if (!col || col.sum <= 0) {
       setHover(null);
       return;
     }
-    const box = e.currentTarget.getBoundingClientRect();
+    const box = el.getBoundingClientRect();
     const rowCount = col.categories.filter((c) => c.seconds > 0).length;
     // Matches the .fg-tip box: 8px/10px padding + 1px border, 12px text at
     // line-height 1.5, and the 5px head/total gaps around the rows.
@@ -77,13 +98,10 @@ function FgBarPlot({
         window.innerWidth - tipEdge,
       ),
       y: up ? box.top - tipH - 6 : box.bottom + 6,
+      source,
     });
   };
-  const tipRows = active
-    ? active.categories
-        .filter((c) => c.seconds > 0)
-        .sort((a, b) => b.seconds - a.seconds)
-    : [];
+  const tipRows = active ? positiveRows(active.categories) : [];
   const tip =
     active && hover ? (
       <div
@@ -94,8 +112,8 @@ function FgBarPlot({
         <div className="fg-tip-head">{active.title}</div>
         {tipRows.map((c) => (
           <div className="fg-tip-row" key={c.category}>
-            <i style={{ background: fgColor(c.category) }} />
-            <span>{fgLabel(c.category)}</span>
+            <i style={{ background: fgColor(c.category, categoriesMeta) }} />
+            <span>{fgLabel(c.category, categoriesMeta)}</span>
             <b>{duration(c.seconds)}</b>
           </div>
         ))}
@@ -124,14 +142,40 @@ function FgBarPlot({
               aria-hidden="true"
             />
           ))}
-          <div className="fg-bars" onMouseLeave={() => setHover(null)}>
+          <div
+            className="fg-bars"
+            onMouseLeave={() =>
+              setHover((cur) => (cur?.source === "hover" ? null : cur))
+            }
+          >
             {columns.map((col) => {
               const sum = Math.max(1, col.sum);
               return (
                 <div
                   className="fg-bar-col"
                   key={col.key}
-                  onMouseEnter={(e) => onColEnter(col.key, e)}
+                  role="img"
+                  tabIndex={0}
+                  aria-label={fgColumnLabel(col, categoriesMeta)}
+                  onMouseEnter={(e) =>
+                    showTip(col.key, e.currentTarget, "hover")
+                  }
+                  onFocus={(e) => showTip(col.key, e.currentTarget, "focus")}
+                  onBlur={() =>
+                    setHover((cur) =>
+                      cur?.source === "focus" && cur.key === col.key
+                        ? null
+                        : cur,
+                    )
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      showTip(col.key, e.currentTarget, "focus");
+                    } else if (e.key === "Escape") {
+                      setHover((cur) => (cur?.key === col.key ? null : cur));
+                    }
+                  }}
                 >
                   <div
                     className={"fg-bar" + (col.sum === 0 ? " blank" : "")}
@@ -143,7 +187,7 @@ function FgBarPlot({
                           key={c.category}
                           style={{
                             height: `${(c.seconds / sum) * 100}%`,
-                            background: fgColor(c.category),
+                            background: fgColor(c.category, categoriesMeta),
                           }}
                         />
                       ))}
@@ -167,7 +211,13 @@ function FgBarPlot({
 }
 
 /** Day view: 24 hourly stacked columns, X labels every 4 hours (00 06 12 18 24). */
-export function HourStackChart({ hours }: { hours: ForegroundHour[] }) {
+export function HourStackChart({
+  hours,
+  categoriesMeta,
+}: {
+  hours: ForegroundHour[];
+  categoriesMeta?: readonly FgCategoryMeta[];
+}) {
   const peak = Math.max(
     0,
     ...hours.map((h) => h.categories.reduce((s, c) => s + c.seconds, 0)),
@@ -198,7 +248,13 @@ export function HourStackChart({ hours }: { hours: ForegroundHour[] }) {
     at: h / 24,
   }));
   return (
-    <FgBarPlot columns={columns} yMax={yMax} xLabels={xLabels} ticks={ticks} />
+    <FgBarPlot
+      columns={columns}
+      yMax={yMax}
+      xLabels={xLabels}
+      ticks={ticks}
+      categoriesMeta={categoriesMeta}
+    />
   );
 }
 
@@ -210,21 +266,17 @@ export function DayStackChart({
   start,
   end,
   labelMode,
+  categoriesMeta,
 }: {
   days: ForegroundDay[];
   start: string;
   end: string;
   labelMode: "weekday" | "date";
+  categoriesMeta?: readonly FgCategoryMeta[];
 }) {
   const byDate = new Map(days.map((d) => [d.date, d.categories]));
   const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
-  const columns: {
-    key: string;
-    label: string;
-    title: string;
-    categories: Cat[];
-    sum: number;
-  }[] = [];
+  const columns: (BarColumn & { label: string })[] = [];
   for (
     let d = new Date(start + "T12:00:00");
     d <= new Date(end + "T12:00:00");
@@ -276,5 +328,12 @@ export function DayStackChart({
       label: col.label,
       at: (i + 0.5) / columns.length,
     }));
-  return <FgBarPlot columns={columns} yMax={yMax} xLabels={xLabels} />;
+  return (
+    <FgBarPlot
+      columns={columns}
+      yMax={yMax}
+      xLabels={xLabels}
+      categoriesMeta={categoriesMeta}
+    />
+  );
 }
