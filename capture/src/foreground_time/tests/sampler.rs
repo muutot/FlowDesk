@@ -170,6 +170,69 @@ fn same_app_focus_uses_real_last_input_time() {
 }
 
 #[test]
+fn idle_gap_crossed_between_ticks_is_dropped_on_resume() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 105).unwrap();
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    // Keep the 5s cadence so the long gap is not mistaken for a sleep: idle is
+    // still below the threshold at the last tick before input recovers.
+    let mut now = 115;
+    while now < 285 {
+        s.tick(Some("code.exe"), now - 110, now).unwrap();
+        now += 5;
+    }
+    s.tick(Some("code.exe"), 177, 287).unwrap();
+    // Input resumes at 291; idle is only 1s at the next tick, but 181s passed
+    // since the last real input recorded in `last_active`.
+    s.tick(Some("code.exe"), 1, 292).unwrap();
+    s.finish_at(320).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    assert_eq!(code.seconds, 10 + 29, "idle tail 110..291 must be dropped");
+}
+
+#[test]
+fn idle_gap_crossed_between_ticks_is_dropped_on_focus_change() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 105).unwrap();
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    let mut now = 115;
+    while now < 285 {
+        s.tick(Some("code.exe"), now - 110, now).unwrap();
+        now += 5;
+    }
+    s.tick(Some("code.exe"), 177, 287).unwrap();
+    s.on_focus_change(Arc::from("chrome.exe"), 0, 291).unwrap();
+    s.finish_at(301).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    let chrome = rows.iter().find(|r| r.app == "chrome.exe").unwrap();
+    assert_eq!(code.seconds, 10);
+    assert_eq!(chrome.seconds, 10);
+}
+
+#[test]
+fn same_app_focus_after_missed_idle_gap_reseals_old_session() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 105).unwrap();
+    s.tick(Some("code.exe"), 0, 110).unwrap();
+    let mut now = 115;
+    while now < 285 {
+        s.tick(Some("code.exe"), now - 110, now).unwrap();
+        now += 5;
+    }
+    s.tick(Some("code.exe"), 177, 287).unwrap();
+    s.on_focus_change(Arc::from("code.exe"), 0, 291).unwrap();
+    s.finish_at(320).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    assert_eq!(code.seconds, 10 + 29);
+}
+
+#[test]
 fn focus_change_seals_old_and_opens_new_immediately() {
     let s = test_sampler();
     s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();

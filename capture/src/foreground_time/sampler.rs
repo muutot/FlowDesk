@@ -54,6 +54,15 @@ pub(super) fn decide(
     Decision::Continue
 }
 
+/// True when the idle grace has been crossed either at this event or since the
+/// last recorded real-input instant. The 5s tick may miss the threshold when
+/// input resumes (or focus switches) between two ticks, so compare
+/// `last_active` with the current event's implied last-input instant too.
+pub(super) fn idle_gap_exceeded(last_active: i64, last_input: i64, idle_secs: i64) -> bool {
+    idle_secs >= IDLE_AFTER_SECS
+        || last_input.saturating_sub(last_active) >= IDLE_AFTER_SECS
+}
+
 /// A session sealed out of the in-memory state, ready to be committed to the
 /// store after the state locks are released.
 pub(super) struct PendingSeal {
@@ -321,23 +330,37 @@ pub(super)     fn on_focus_change_inner(
                 (previous_open, previous_prev_tick, pending)
             } else {
                 let snapshot = previous_open.clone();
-                // A focus switch between windows of the same process is not a session
-                // boundary for a per-app metric — just refresh the activity stamp, but
-                // never extend an idle session (that would re-open closed time). The
-                // stamp is the real last-input instant, not this callback's clock.
-                if new_app.as_deref() == Some(snapshot.app.as_str()) && !snapshot.app.is_empty() {
-                    if idle_secs < IDLE_AFTER_SECS {
-                        open.last_active = now
-                            .saturating_sub(idle_secs.max(0))
-                            .max(snapshot.started);
-                    }
+                let last_input = now.saturating_sub(idle_secs.max(0));
+                if !snapshot.app.is_empty()
+                    && idle_gap_exceeded(snapshot.last_active, last_input, idle_secs)
+                {
+                    // The idle threshold was crossed between ticks: end the
+                    // session at the real last-input instant and discard the idle
+                    // tail instead of sealing it at this event's clock. Reopen
+                    // only while the idle grace has not expired.
+                    let pending = Self::pending_seal(&snapshot, snapshot.last_active);
+                    *open = Self::reopened_session(new_app.as_deref(), now, idle_secs);
                     *prev_tick = Some(now);
-                    return Ok(());
+                    (previous_open, previous_prev_tick, pending)
+                } else {
+                    // A focus switch between windows of the same process is not a session
+                    // boundary for a per-app metric — just refresh the activity stamp, but
+                    // never extend an idle session (that would re-open closed time). The
+                    // stamp is the real last-input instant, not this callback's clock.
+                    if new_app.as_deref() == Some(snapshot.app.as_str())
+                        && !snapshot.app.is_empty()
+                    {
+                        if idle_secs < IDLE_AFTER_SECS {
+                            open.last_active = last_input.max(snapshot.started);
+                        }
+                        *prev_tick = Some(now);
+                        return Ok(());
+                    }
+                    let pending = Self::pending_seal(&snapshot, now);
+                    *open = Self::reopened_session(new_app.as_deref(), now, idle_secs);
+                    *prev_tick = Some(now);
+                    (previous_open, previous_prev_tick, pending)
                 }
-                let pending = Self::pending_seal(&snapshot, now);
-                *open = Self::reopened_session(new_app.as_deref(), now, idle_secs);
-                *prev_tick = Some(now);
-                (previous_open, previous_prev_tick, pending)
             }
         };
         if let Some(pending) = pending {
@@ -409,8 +432,17 @@ pub(super)     fn tick_inner(&self, app: Option<&str>, idle_secs: i64, now: i64)
                         let last_input = now
                             .saturating_sub(idle_secs.max(0))
                             .max(previous_open.started);
-                        let seal_at = if idle_secs > 0 { last_input } else { now };
-                        let open_at = if idle_secs > 0 { last_input } else { now };
+                        let dropped_idle = has_open
+                            && idle_gap_exceeded(previous_open.last_active, last_input, idle_secs);
+                        let (seal_at, open_at) = if dropped_idle {
+                            // The idle threshold was crossed between ticks: seal at
+                            // the last real input and discard the idle tail.
+                            (previous_open.last_active, last_input)
+                        } else if idle_secs > 0 {
+                            (last_input, last_input)
+                        } else {
+                            (now, now)
+                        };
                         let reopen = if decide(None, app, now, idle_secs) == Decision::StartNew {
                             app
                         } else {
