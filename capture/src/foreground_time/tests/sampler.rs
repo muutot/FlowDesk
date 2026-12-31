@@ -250,6 +250,57 @@ fn same_app_focus_after_missed_idle_gap_reseals_old_session() {
 }
 
 #[test]
+fn first_tick_with_no_open_session_starts_now_instead_of_backdating() {
+    let s = test_sampler();
+    // Startup seed does not notify subscribers, so the first tick sees an
+    // empty open session with idle_secs > 0.
+    s.tick(Some("code.exe"), 60, 1000).unwrap();
+    assert_eq!(
+        s.open_session_for_test(),
+        Some(("code.exe".to_string(), 1000))
+    );
+    s.finish_at(1005).unwrap();
+    let rows = s.report("0001-01-01", "9999-12-31").unwrap();
+    let code = rows.iter().find(|r| r.app == "code.exe").unwrap();
+    assert_eq!(code.seconds, 5, "pre-observation idle time must not count");
+}
+
+#[test]
+fn first_tick_after_import_starts_now_instead_of_backdating() {
+    let s = test_sampler();
+    let base = Local
+        .with_ymd_and_hms(2026, 1, 15, 10, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    s.on_focus_change(Arc::from("code.exe"), 0, base).unwrap();
+    s.tick(Some("code.exe"), 0, base + 10).unwrap();
+    s.tick(Some("code.exe"), 0, base + 20).unwrap();
+    let backup = vec![UsageBackupRow {
+        date: date_of(base),
+        app: "backup.exe".into(),
+        seconds: 5,
+    }];
+    s.import_at(&backup, crate::database::ImportMode::Merge, base + 30)
+        .unwrap();
+    // idle_secs=60: the last input predates the import, but the sampler was
+    // reset by the import and must not backfill pre-import time.
+    s.tick(Some("chrome.exe"), 60, base + 35).unwrap();
+    assert_eq!(
+        s.open_session_for_test(),
+        Some(("chrome.exe".to_string(), base + 35))
+    );
+    s.tick(Some("chrome.exe"), 60, base + 45).unwrap();
+    s.tick(Some("chrome.exe"), 60, base + 55).unwrap();
+    s.finish_at(base + 65).unwrap();
+    let rows = s.report(&date_of(base), &date_of(base)).unwrap();
+    let chrome = rows.iter().find(|r| r.app == "chrome.exe").unwrap();
+    let backup = rows.iter().find(|r| r.app == "backup.exe").unwrap();
+    assert_eq!(chrome.seconds, 30, "chrome only counts from its first tick");
+    assert_eq!(backup.seconds, 5);
+}
+
+#[test]
 fn finish_at_cuts_a_sleep_gap_at_the_previous_tick() {
     let s = test_sampler();
     s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();

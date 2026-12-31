@@ -450,7 +450,10 @@ pub(super)     fn tick_inner(&self, app: Option<&str>, idle_secs: i64, now: i64)
                             // The idle threshold was crossed between ticks: seal at
                             // the last real input and discard the idle tail.
                             (previous_open.last_active, last_input)
-                        } else if idle_secs > 0 {
+                        } else if has_open && idle_secs > 0 {
+                            // Only an existing open session may backdate its
+                            // uncommitted idle tail; a fresh session (startup seed,
+                            // import reset or idle close) starts at this tick.
                             (last_input, last_input)
                         } else {
                             (now, now)
