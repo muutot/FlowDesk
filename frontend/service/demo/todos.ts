@@ -55,10 +55,15 @@ function demoTodoSummary(items: TodoItem[]): TodoSummary {
   const stats = todoStats(items);
   let completed = 0;
   let archived = 0;
+  let topLevel = 0;
   const children: TodoSummary["children"] = {};
   for (const item of items) {
-    if (item.archived) archived += 1;
-    else if (item.done) completed += 1;
+    if (item.archived) {
+      archived += 1;
+    } else {
+      if (!item.parent_id) topLevel += 1;
+      if (item.done) completed += 1;
+    }
     if (!item.parent_id) continue;
     const stat = (children[item.parent_id] ??= { total: 0, done: 0 });
     stat.total += 1;
@@ -69,6 +74,7 @@ function demoTodoSummary(items: TodoItem[]): TodoSummary {
     completed,
     archived,
     done_today: stats.doneToday,
+    top_level: topLevel,
     children,
   };
 }
@@ -197,8 +203,7 @@ export function demoUpdateTodo(id: string, patch: TodoPatch): TodoItem {
     const error = validateTodoNotes(notes);
     if (error) throw new Error(error);
   }
-  const tags =
-    patch.tags === undefined ? item.tags : cleanDemoTags(patch.tags);
+  const tags = patch.tags === undefined ? item.tags : cleanDemoTags(patch.tags);
   const due = cleanDemoDue(
     patch.due_date,
     patch.due_time,
@@ -273,10 +278,7 @@ export function demoUpdateTodo(id: string, patch: TodoPatch): TodoItem {
   return item;
 }
 
-export function demoSetTodoDone(
-  id: string,
-  done: boolean,
-): TodoDoneResult {
+export function demoSetTodoDone(id: string, done: boolean): TodoDoneResult {
   const items = demoFixtures();
   const item = items.find((i) => i.id === id);
   if (!item) throw new Error("待办不存在");
@@ -384,10 +386,7 @@ export function demoArchiveCompletedTodos(): number {
   return count;
 }
 
-export function demoSetTodoArchived(
-  id: string,
-  archived: boolean,
-): TodoItem {
+export function demoSetTodoArchived(id: string, archived: boolean): TodoItem {
   const items = demoFixtures();
   const item = items.find((entry) => entry.id === id);
   if (!item) throw new Error("待办不存在");
@@ -440,8 +439,7 @@ export function demoReorderTodoChildren(
     throw new Error("子项顺序必须包含该父项下的全部子项，且不重复");
   }
   const position = new Map(orderedIds.map((id, index) => [id, index]));
-  for (const item of siblings)
-    item.sort_order = position.get(item.id) ?? null;
+  for (const item of siblings) item.sort_order = position.get(item.id) ?? null;
   return siblings.sort((a, b) => (a.sort_order ?? 0) - (b.sort_order ?? 0));
 }
 
@@ -487,10 +485,7 @@ export function demoUpdateTodoProgress(
   return item;
 }
 
-export function demoDeleteTodoProgress(
-  id: string,
-  index: number,
-): TodoItem {
+export function demoDeleteTodoProgress(id: string, index: number): TodoItem {
   const item = demoFixtures().find((i) => i.id === id);
   if (!item?.progress[index]) throw new Error("进展不存在");
   item.progress.splice(index, 1);

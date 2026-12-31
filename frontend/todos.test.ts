@@ -1372,6 +1372,7 @@ describe("父项数量上限与循环校验", () => {
     completed: 99,
     archived: 0,
     done_today: 0,
+    top_level: 2,
     children: { p: { total: 100, done: 99 } },
   };
 
@@ -1380,9 +1381,30 @@ describe("父项数量上限与循环校验", () => {
     const counts = todoParentCounts(summary);
     expect(counts?.childTotals?.p?.total).toBe(100);
     expect(counts?.topLevelCount).toBe(2);
-    expect(todoParentCounts({ ...summary, active: 501 })?.topLevelCount).toBe(
-      500,
-    );
+    expect(
+      todoParentCounts({ ...summary, top_level: TODO_MAX_ITEMS })
+        ?.topLevelCount,
+    ).toBe(TODO_MAX_ITEMS);
+  });
+
+  it("归档根条目不计入顶层配额", () => {
+    const counts = todoParentCounts({
+      ...summary,
+      active: 3,
+      completed: 0,
+      archived: 600,
+      top_level: 3,
+    });
+    expect(counts?.topLevelCount).toBe(3);
+    const child = item({ id: "child", parent_id: "p" });
+    expect(todoParentTopBlockedReason(child, counts)).toBeNull();
+    expect(
+      reparentTodoError([child], "child", null, undefined, counts),
+    ).toBeNull();
+    expect(resolveTodoParentDrop([child], "child", null, counts)).toEqual({
+      itemId: "child",
+      parentId: null,
+    });
   });
 
   it("已完成子项也计入满员父项", () => {

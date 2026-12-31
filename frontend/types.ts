@@ -220,6 +220,8 @@ export type TodoSummary = {
   completed: number;
   archived: number;
   done_today: number;
+  /** Non-archived top-level rows; mirrors the backend capacity quota. */
+  top_level: number;
   children: Record<string, TodoChildStat>;
 };
 /** Load-time health of one local JSON store (`todos.json` / `meetings.json`). */

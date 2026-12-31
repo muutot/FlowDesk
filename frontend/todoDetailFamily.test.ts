@@ -29,6 +29,7 @@ const summary = (
   completed: 0,
   archived: 0,
   done_today: 0,
+  top_level: 0,
   children,
 });
 

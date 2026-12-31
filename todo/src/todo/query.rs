@@ -61,14 +61,20 @@ pub(super) fn summary(store: &TodoStore) -> TodoSummary {
     let mut completed = 0usize;
     let mut archived = 0usize;
     let mut done_today = 0usize;
+    let mut top_level = 0usize;
     let mut children: BTreeMap<String, TodoChildStat> = BTreeMap::new();
     for item in items.iter() {
         if item.archived {
             archived += 1;
-        } else if item.done {
-            completed += 1;
         } else {
-            active += 1;
+            if item.parent_id.is_none() {
+                top_level += 1;
+            }
+            if item.done {
+                completed += 1;
+            } else {
+                active += 1;
+            }
         }
         if item.done
             && item
@@ -93,6 +99,7 @@ pub(super) fn summary(store: &TodoStore) -> TodoSummary {
         completed,
         archived,
         done_today,
+        top_level,
         children,
     }
 }

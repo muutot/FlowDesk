@@ -40,14 +40,12 @@ export async function listTodos(): Promise<TodoItem[]> {
 /** Completed but not yet archived todos, loaded on demand by the completed
  *  view. */
 export async function listCompletedTodos(): Promise<TodoItem[]> {
-  if (!desktop)
-    return todosDemoNow() ? demoListCompletedTodos() : [];
+  if (!desktop) return todosDemoNow() ? demoListCompletedTodos() : [];
   return invoke<TodoItem[]>("list_completed_todos");
 }
 /** Explicitly archived todos only, loaded on demand by the archive view. */
 export async function listArchivedTodos(): Promise<TodoItem[]> {
-  if (!desktop)
-    return todosDemoNow() ? demoListArchivedTodos() : [];
+  if (!desktop) return todosDemoNow() ? demoListArchivedTodos() : [];
   return invoke<TodoItem[]>("list_archived_todos");
 }
 /** Non-archived rows carrying a planned calendar day (active and completed),
@@ -72,7 +70,14 @@ export async function getTodoSummary(): Promise<TodoSummary> {
   if (!desktop)
     return todosDemoNow()
       ? demoGetTodoSummary()
-      : { active: 0, completed: 0, archived: 0, done_today: 0, children: {} };
+      : {
+          active: 0,
+          completed: 0,
+          archived: 0,
+          done_today: 0,
+          top_level: 0,
+          children: {},
+        };
   return invoke<TodoSummary>("get_todo_summary");
 }
 /** Resolve specific rows (e.g. completed todos linked from a meeting) without

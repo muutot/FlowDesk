@@ -277,6 +277,8 @@ pub struct TodoSummary {
     /// Rows explicitly archived by the user (`archived`, always also done).
     pub archived: usize,
     pub done_today: usize,
+    /// Non-archived top-level rows, matching the active capacity quota.
+    pub top_level: usize,
     pub children: BTreeMap<String, TodoChildStat>,
 }
 

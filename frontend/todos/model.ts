@@ -23,7 +23,10 @@ export const TODO_FULL_ERROR = "待办数量已达上限 500 条";
 export type TodoParentCounts = {
   /** Direct children per parent, including completed and archived rows. */
   childTotals?: Record<string, Pick<TodoChildStat, "total">> | null;
-  /** Top-level rows across all states, when known from the summary. */
+  /**
+   * Non-archived top-level rows, matching the backend's active capacity
+   * quota. Archived roots do not block moving a child to the top level.
+   */
   topLevelCount?: number | null;
 };
 
@@ -32,12 +35,9 @@ export function todoParentCounts(
   summary: TodoSummary | null | undefined,
 ): TodoParentCounts | null {
   if (!summary) return null;
-  let childRows = 0;
-  for (const stat of Object.values(summary.children)) childRows += stat.total;
-  const total = summary.active + summary.completed + summary.archived;
   return {
     childTotals: summary.children,
-    topLevelCount: Math.max(0, total - childRows),
+    topLevelCount: summary.top_level,
   };
 }
 

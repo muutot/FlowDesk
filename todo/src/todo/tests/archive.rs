@@ -183,6 +183,7 @@ fn summary_counts_active_completed_archived_today_and_child_progress() {
     assert_eq!(summary.completed, 1);
     assert_eq!(summary.archived, 0);
     assert_eq!(summary.done_today, 1);
+    assert_eq!(summary.top_level, 1, "children do not consume the top-level quota");
     assert_eq!(
         summary.children.get(&parent.id),
         Some(&TodoChildStat { total: 2, done: 1 })
@@ -194,6 +195,7 @@ fn summary_counts_active_completed_archived_today_and_child_progress() {
     assert_eq!(summary.completed, 0);
     assert_eq!(summary.archived, 1);
     assert_eq!(summary.done_today, 1);
+    assert_eq!(summary.top_level, 1, "archived rows do not consume the top-level quota");
 
     s.set_done(&b.id, true).unwrap();
     let summary = s.summary();
@@ -210,6 +212,7 @@ fn summary_counts_active_completed_archived_today_and_child_progress() {
     let summary = s.summary();
     assert_eq!(summary.completed, 0);
     assert_eq!(summary.archived, 3);
+    assert_eq!(summary.top_level, 0, "only archived roots remain");
 }
 
 #[test]
