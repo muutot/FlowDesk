@@ -1,6 +1,7 @@
 use crate::state::{DesktopState, PendingSaveError, ToastStatus};
 use crate::ui_events::UiEvents;
 use flowdesk::meeting::MeetingStore;
+use flowdesk::runtime::ReportResponse;
 use flowdesk::todo::{StoreHealth, TodoStore};
 use serde_json::Value;
 use std::sync::Arc;
@@ -41,11 +42,12 @@ pub(crate) async fn get_report(
     state: tauri::State<'_, DesktopState>,
     start: String,
     end: String,
-) -> Result<Arc<Value>, String> {
+) -> Result<ReportResponse, String> {
     let rt = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || rt.report(&start, &end))
         .await
         .map_err(|e| e.to_string())?
+        .map(|report| (*report).clone())
 }
 #[tauri::command]
 pub(crate) async fn get_foreground_time(

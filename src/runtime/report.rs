@@ -11,6 +11,63 @@ pub struct Totals {
     pub total: u64,
 }
 
+/// Report payload shared between cached periods and IPC serialization.
+/// `current` and `previous` stay behind `Arc`s so live revisions reuse the
+/// cached previous period without deep-cloning its JSON tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReportResponse {
+    start: Value,
+    end: Value,
+    compare: Value,
+    previous_start: Value,
+    previous_end: Value,
+    current: Arc<Value>,
+    previous: Arc<Value>,
+    degraded: Value,
+}
+
+impl Serialize for ReportResponse {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("ReportResponse", 8)?;
+        state.serialize_field("start", &self.start)?;
+        state.serialize_field("end", &self.end)?;
+        state.serialize_field("compare", &self.compare)?;
+        state.serialize_field("previous_start", &self.previous_start)?;
+        state.serialize_field("previous_end", &self.previous_end)?;
+        state.serialize_field("current", self.current.as_ref())?;
+        state.serialize_field("previous", self.previous.as_ref())?;
+        state.serialize_field("degraded", &self.degraded)?;
+        state.end()
+    }
+}
+
+impl std::ops::Index<&str> for ReportResponse {
+    type Output = Value;
+
+    fn index(&self, key: &str) -> &Value {
+        const NULL: Value = Value::Null;
+        match key {
+            "start" => &self.start,
+            "end" => &self.end,
+            "compare" => &self.compare,
+            "previous_start" => &self.previous_start,
+            "previous_end" => &self.previous_end,
+            "current" => self.current.as_ref(),
+            "previous" => self.previous.as_ref(),
+            "degraded" => &self.degraded,
+            _ => &NULL,
+        }
+    }
+}
+
+impl ReportResponse {
+    #[cfg(test)]
+    pub(super) fn previous_arc(&self) -> &Arc<Value> {
+        &self.previous
+    }
+}
+
 pub fn classify(counts: &HashMap<String, u64>) -> Totals {
     let mut t = Totals::default();
     for (k, n) in counts {
@@ -262,7 +319,7 @@ impl Runtime {
             .visit_live_dates(start, end, |date| consider(date));
         Ok(earliest.unwrap_or_else(|| start.to_string()))
     }
-    pub fn report(&self, start: &str, end: &str) -> Result<Arc<Value>, String> {
+    pub fn report(&self, start: &str, end: &str) -> Result<Arc<ReportResponse>, String> {
         let _operation = self.operation.lock();
         // Reuse the last report while in-memory data is unchanged. Revision is
         // bumped on every event/flush/import, so this is always fresh.
@@ -355,11 +412,16 @@ impl Runtime {
                 (
                     Some(previous_start),
                     Some(previous_end),
-                    Some(Arc::unwrap_or_clone(previous)),
+                    previous,
                     entry,
                 )
             }
-            None => (None, None, None, None),
+            None => (
+                None,
+                None,
+                Arc::new(Value::Null),
+                None,
+            ),
         };
         let (degraded, needs_sync, health_revision) = {
             let db = self.db.lock();
@@ -382,9 +444,16 @@ impl Runtime {
                 *self.previous_cache.lock() = Some(entry);
             }
         }
-        let value = Arc::new(json!({
-            "start":effective_start,"end":end,"compare":compare,"previous_start":previous_start,"previous_end":previous_end,"current":current,"previous":previous,"degraded":degraded
-        }));
+        let value = Arc::new(ReportResponse {
+            start: Value::String(effective_start),
+            end: Value::String(end.to_string()),
+            compare: Value::Bool(compare),
+            previous_start: previous_start.map(Value::String).unwrap_or(Value::Null),
+            previous_end: previous_end.map(Value::String).unwrap_or(Value::Null),
+            current: Arc::new(current),
+            previous,
+            degraded: Value::Bool(degraded),
+        });
         if degraded {
             *self.report_cache.lock() = None;
             self.history_cache.lock().clear();

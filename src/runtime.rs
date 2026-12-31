@@ -54,7 +54,7 @@ use foreground::*;
 use network::*;
 
 pub use config::RuntimeMode;
-pub use report::Totals;
+pub use report::{ReportResponse, Totals};
 pub use report::classify;
 pub use import::MAX_IMPORT_BYTES;
 
@@ -95,7 +95,7 @@ pub struct Runtime {
     /// connection health state are not reused after recovery/failure.
     /// The value is an `Arc`: a cache hit during UI refresh (every ~1.2s
     /// while input is active) must not deep-clone the whole report tree.
-    report_cache: Mutex<Option<((String, String, u64, u64, bool), Arc<Value>)>>,
+    report_cache: Mutex<Option<((String, String, u64, u64, bool), Arc<ReportResponse>)>>,
     /// The "previous period" is historical data that does not change while
     /// the user types. Cache it separately, keyed only on the persist
     /// revision, so an active-typing report miss only recomputes the current

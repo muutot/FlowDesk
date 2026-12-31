@@ -83,6 +83,44 @@ fn report_cache_reuses_result_and_invalidates_on_new_event() {
 }
 
 #[test]
+fn cached_previous_period_is_serialized_without_deep_cloning() {
+    let rt = runtime();
+    let seed_day = |date: &str, count: u64| {
+        rt.db
+            .lock()
+            .upsert_day_snapshot(
+                date,
+                &HashMap::from([("a".to_string(), count)]),
+                (0, 0),
+                &HashMap::new(),
+            )
+            .unwrap();
+    };
+    seed_day("2024-01-01", 5);
+    seed_day("2024-01-02", 3);
+    seed_day("2023-12-31", 7);
+
+    let first = rt.report("2024-01-01", "2024-01-02").unwrap();
+    assert_eq!(first["previous"]["totals"]["total"], 7);
+    let cached_previous = rt.previous_cache.lock().as_ref().unwrap().1.clone();
+    assert!(Arc::ptr_eq(first.previous_arc(), &cached_previous));
+
+    // A live revision outside the compared range misses report_cache but
+    // still reuses the cached previous Arc by pointer rather than cloning it.
+    rt.data.write().record_event(
+        "b",
+        crate::data::EventKind::Keyboard,
+        &Arc::from("test.exe"),
+    );
+    let after = rt.report("2024-01-01", "2024-01-02").unwrap();
+    assert_eq!(after["previous"], first["previous"]);
+    assert!(Arc::ptr_eq(after.previous_arc(), &cached_previous));
+    let serialized = serde_json::to_value(&*after).unwrap();
+    assert_eq!(serialized["previous"], after["previous"]);
+    assert_eq!(serialized["current"], after["current"]);
+}
+
+#[test]
 fn live_report_ticks_reuse_persisted_effective_start_until_data_is_persisted() {
     let today = Local::now().format("%Y-%m-%d").to_string();
     let older = (Local::now() - Duration::days(5))
