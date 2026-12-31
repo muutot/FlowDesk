@@ -427,6 +427,10 @@ describe("会议表单校验与规范化", () => {
       ok: true,
       input: { reminder_lead_seconds: null },
     });
+    expect(draftToMeetingInput(draft({ lead: "   " }))).toMatchObject({
+      ok: true,
+      input: { reminder_lead_seconds: null },
+    });
 
     const cases = [
       ["0", "second", 0],

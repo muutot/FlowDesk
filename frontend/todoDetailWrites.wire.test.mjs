@@ -32,7 +32,9 @@ describe("详情写操作成功后才清空输入并校验子项上限", () => {
     expect(run).toContain("return true;");
     expect(run).toContain("return false;");
     const changedCatch = run.indexOf("catch (changedError)");
-    expect(changedCatch).toBeGreaterThan(run.indexOf("await onChanged(scope);"));
+    expect(changedCatch).toBeGreaterThan(
+      run.indexOf("await onChanged(scope);"),
+    );
     expect(
       run.slice(changedCatch, run.indexOf("return true;", changedCatch)),
     ).not.toContain("return false;");
@@ -61,7 +63,9 @@ describe("详情写操作成功后才清空输入并校验子项上限", () => {
     expect(todos).toContain(
       'export const TODO_TOO_MANY_CHILDREN_ERROR = "同一父待办下最多 100 个子项";',
     );
-    expect(detailSource).toContain("const subTargetDirectCount = subTargetNode");
+    expect(detailSource).toContain(
+      "const subTargetDirectCount = subTargetNode",
+    );
     expect(detailSource).toContain("subTargetNode.children.length");
     expect(detailSource).toContain("stats.total;");
     expect(detailSource).toContain(
@@ -109,21 +113,28 @@ describe("详情写操作成功后才清空输入并校验子项上限", () => {
     expect(update).toMatch(
       /\.then\(\s*\(ok\) => \{\s*if \(ok\) \{\s*setEditingProgress\(null\);\s*setProgressEditDraft\(""\);\s*\}\s*\},?\s*\);/,
     );
-    expect(saveProgress.match(/setEditingProgress\(null\)/g) ?? []).toHaveLength(
-      3,
-    );
-    expect(saveProgress.match(/setProgressEditDraft\(""\)/g) ?? []).toHaveLength(
-      2,
-    );
+    expect(
+      saveProgress.match(/setEditingProgress\(null\)/g) ?? [],
+    ).toHaveLength(3);
+    expect(
+      saveProgress.match(/setProgressEditDraft\(""\)/g) ?? [],
+    ).toHaveLength(2);
   });
 
   it("详情截止草稿与时长校验使用共享 helper，非整数时长不会进入 patch 保存", () => {
-    expect(detailSource).toContain("const due = normalizeDueDraft(date, time);");
+    expect(detailSource).toContain(
+      "const due = normalizeDueDraft(date, time);",
+    );
     expect(detailSource).toContain("due_date: due.date,");
     expect(detailSource).toContain("due_time: due.time,");
     expect(detailSource).toContain(
       "const durationError = validateTodoDuration(draft.duration_minutes);",
     );
     expect(detailSource).toContain("if (durationError) return durationError;");
+    expect(detailSource).toContain(
+      "const leadError = validateLeadDraft(draft.lead, draft.lead_unit);",
+    );
+    expect(detailSource).toContain("if (leadError) return leadError;");
+    expect(detailSource).not.toContain("Number.isFinite(Number(draft.lead))");
   });
 });

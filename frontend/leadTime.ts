@@ -41,8 +41,9 @@ export function leadDraftFor(seconds: number | null | undefined): {
 
 /** Convert an editor value+unit to the stored second count. */
 export function leadToSeconds(value: string, unit: LeadUnit): number | null {
-  if (!value) return null;
-  const n = Number(value);
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const n = Number(trimmed);
   if (!Number.isFinite(n)) return null;
   return Math.round(n * LEAD_UNIT_SECONDS[unit]);
 }

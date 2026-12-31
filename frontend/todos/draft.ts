@@ -7,6 +7,7 @@ export {
   leadUnitFor,
   leadDraftFor,
   leadToSeconds,
+  validateLeadDraft,
 } from "../leadTime";
 export type { LeadUnit } from "../leadTime";
 
@@ -47,9 +48,8 @@ export function buildTodoPatch(
   if (time !== item.due_time) next.due_time = time;
   const repeat = draft.repeat_rule || null;
   if (repeat !== item.repeat_rule) next.repeat_rule = repeat;
-  const duration = draft.duration_minutes
-    ? Number(draft.duration_minutes)
-    : null;
+  const durationText = draft.duration_minutes.trim();
+  const duration = durationText ? Number(durationText) : null;
   if (duration !== item.duration_minutes) next.duration_minutes = duration;
   const lead = leadToSeconds(draft.lead, draft.lead_unit);
   if (lead !== item.reminder_lead_seconds) next.reminder_lead_seconds = lead;

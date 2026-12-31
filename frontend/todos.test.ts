@@ -313,6 +313,32 @@ describe("截止草稿与时长校验", () => {
     expect(patch.due_time).toBeNull();
   });
 
+  it("buildTodoPatch 把纯空白时长与提前提醒视为空，不产生脏补丁", () => {
+    const target = item({ id: "blank" });
+    const clean: TodoDetailDraft = {
+      title: target.title,
+      parent_id: "",
+      notes: "",
+      due_date: "",
+      due_time: "",
+      repeat_rule: "",
+      duration_minutes: "",
+      lead: "",
+      lead_unit: "second",
+      priority: 0,
+      tags: "",
+      manual_complete: false,
+    };
+    expect(buildTodoPatch(target, clean)).toEqual({});
+    expect(
+      buildTodoPatch(target, {
+        ...clean,
+        duration_minutes: "   ",
+        lead: "   ",
+      }),
+    ).toEqual({});
+  });
+
   it("validateTodoDuration 接受空值/0/90/1440，拒绝小数与越界", () => {
     for (const raw of ["", "  ", "0", "90", "1440"])
       expect(validateTodoDuration(raw)).toBeNull();
@@ -381,6 +407,8 @@ describe("提前提醒单位换算", () => {
     expect(leadToSeconds("2", "hour")).toBe(7200);
     expect(leadToSeconds("1", "day")).toBe(86400);
     expect(leadToSeconds("", "hour")).toBeNull();
+    expect(leadToSeconds("   ", "minute")).toBeNull();
+    expect(leadToSeconds(" 30 ", "minute")).toBe(1800);
     expect(leadToSeconds("0", "minute")).toBe(0);
   });
 

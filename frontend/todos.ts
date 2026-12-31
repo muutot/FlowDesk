@@ -100,11 +100,7 @@ export {
   resolveTodoParentDrop,
 } from "./todos/parent";
 export type { TodoStats } from "./todos/stats";
-export {
-  splitTodos,
-  todoStats,
-  childProgress,
-} from "./todos/stats";
+export { splitTodos, todoStats, childProgress } from "./todos/stats";
 export {
   formatTodosMarkdown,
   formatTodoTime,
@@ -116,6 +112,7 @@ export {
   leadUnitFor,
   leadDraftFor,
   leadToSeconds,
+  validateLeadDraft,
   buildTodoPatch,
 } from "./todos/draft";
 export type { WeeklyListKind } from "./todos/weekly";

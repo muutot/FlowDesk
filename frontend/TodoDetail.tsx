@@ -18,7 +18,7 @@ import {
   buildTodoPatch,
   compareTodoBySavedOrder,
   leadDraftFor,
-  leadToSeconds,
+  validateLeadDraft,
   reparentTodoError,
   todoParentTopBlockedReason,
   todoParentTree,
@@ -505,14 +505,8 @@ export default function TodoDetail({
     if (repeatError) return repeatError;
     const durationError = validateTodoDuration(draft.duration_minutes);
     if (durationError) return durationError;
-    if (
-      draft.lead &&
-      (!Number.isFinite(Number(draft.lead)) ||
-        Number(draft.lead) < 0 ||
-        (leadToSeconds(draft.lead, draft.lead_unit) ?? 0) > 86400)
-    ) {
-      return "提前提醒不能超过 1 天";
-    }
+    const leadError = validateLeadDraft(draft.lead, draft.lead_unit);
+    if (leadError) return leadError;
     if (draft.due_time && !draft.due_date) return "截止时间必须配合截止日期";
     if ("tags" in next) {
       const bad = validateTags(next.tags ?? []);
