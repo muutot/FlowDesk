@@ -287,7 +287,9 @@ describe("导出导入与快捷键接线", () => {
   const page = todoPageSource;
   const svc = readModuleSources(new URL("./service.ts", import.meta.url));
   const detail = todoDetailSource;
-  const todoRs = readRustModule(new URL("../todo/src/todo.rs", import.meta.url));
+  const todoRs = readRustModule(
+    new URL("../todo/src/todo.rs", import.meta.url),
+  );
   const mainRs = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 
   it("后端有导出/导入命令并注册", () => {
@@ -550,9 +552,7 @@ describe("截止日期快捷按钮", () => {
 
 describe("进展支持修改", () => {
   const detail = todoDetailSource;
-  const service = readModuleSources(
-    new URL("./service.ts", import.meta.url),
-  );
+  const service = readModuleSources(new URL("./service.ts", import.meta.url));
 
   it("点击文本内联编辑，回车保存、Esc 取消", () => {
     expect(detail).toContain("editingProgressIndex");
@@ -662,8 +662,8 @@ describe("进展按钮进入进展页签且倒序", () => {
   it("N 条进展按钮把初始页签设为 progress", () => {
     expect(page).toContain('openDetail(item.id, "progress")');
     expect(page).toContain("initialTab={detailTab}");
-    expect(detail).toContain(
-      'useState<"detail" | "subs" | "progress" | "meetings">(initialTab)',
+    expect(detail).toMatch(
+      /useState<"detail" \| "subs" \| "progress" \| "meetings">\(\s*initialTab,?\s*\)/,
     );
   });
 

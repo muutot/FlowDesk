@@ -35,7 +35,9 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
     expect(run).toContain("return true;");
     expect(run).toContain("return false;");
     const changedCatch = run.indexOf("catch (changedError)");
-    expect(changedCatch).toBeGreaterThan(run.indexOf("await onChanged(scope);"));
+    expect(changedCatch).toBeGreaterThan(
+      run.indexOf("await onChanged(scope);"),
+    );
     const changedBlock = run.slice(
       changedCatch,
       run.indexOf("return true;", changedCatch),
@@ -84,7 +86,9 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
     expect(saveChild).toContain("setEditingChildId(null);");
     const childRun = saveChild.indexOf("void run(");
     expect(childRun).toBeGreaterThan(-1);
-    expect(saveChild.slice(0, childRun).match(/setEditingChildId\(null\)/g) ?? []).toHaveLength(1);
+    expect(
+      saveChild.slice(0, childRun).match(/setEditingChildId\(null\)/g) ?? [],
+    ).toHaveLength(1);
     expect(saveChild.slice(childRun)).toMatch(
       /\.then\(\(ok\) => \{\s*if \(ok\) setEditingChildId\(null\);\s*\}\);/,
     );
@@ -116,9 +120,15 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
       detailSource.indexOf("</button>", closeStart),
     );
     expect(closeButton).toContain("disabled={busy}");
-    expect(closeButton).toContain("onClick={onClose}");
+    expect(closeButton).toContain("onClick={requestClose}");
 
-    expect(detailSource).toMatch(/if \(busy\) return;\s*onClose\(\);/);
+    const escapeClose = sliceBetween(
+      detailFile,
+      'if (action === "cancel-progress-edit") {',
+      'if (e.key === "ArrowUp" || e.key === "ArrowDown") {',
+    );
+    expect(escapeClose).toContain("requestClose();");
+    expect(escapeClose).not.toContain("onClose();");
 
     const prevStart = detailSource.indexOf('aria-label="上一个待办"');
     const prevButton = detailSource.slice(
@@ -126,8 +136,10 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
       detailSource.indexOf("</button>", prevStart),
     );
     expect(prevButton).toContain("disabled={busy || !canNavigatePrev}");
-    expect(prevButton).toContain("if (busy) return;");
-    expect(prevButton).toContain("onNavigate(-1);");
+    expect(prevButton).toContain(
+      "onClick={() => requestLeave(() => onNavigate(-1))}",
+    );
+    expect(prevButton).not.toContain("if (busy) return;");
 
     const nextStart = detailSource.indexOf('aria-label="下一个待办"');
     const nextButton = detailSource.slice(
@@ -135,8 +147,10 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
       detailSource.indexOf("</button>", nextStart),
     );
     expect(nextButton).toContain("disabled={busy || !canNavigateNext}");
-    expect(nextButton).toContain("if (busy) return;");
-    expect(nextButton).toContain("onNavigate(1);");
+    expect(nextButton).toContain(
+      "onClick={() => requestLeave(() => onNavigate(1))}",
+    );
+    expect(nextButton).not.toContain("if (busy) return;");
 
     const keyActionStart = detailSource.indexOf(
       "const action = resolveDetailKeyAction({",
@@ -146,7 +160,7 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
       detailSource.indexOf("});", keyActionStart),
     );
     expect(keyAction).toContain("busy,");
-    expect(keyAction).toContain("dirty,");
+    expect(keyAction).not.toContain("dirty,");
 
     const overlay = sliceBetween(
       page,
@@ -161,6 +175,51 @@ describe("待办写入失败保留输入并阻止忙碌中关闭", () => {
     expect(page).toContain("onBusyChange={setDetailBusy}");
     expect(page).toContain("onError={onToast}");
     expect(page).toContain("setDetailBusy(false);");
+  });
+
+  it("未保存草稿的所有离开入口共用同一个离开守卫", () => {
+    const leave = sliceBetween(
+      detailFile,
+      "const requestLeave = (",
+      "const run = async (",
+    );
+    expect(leave).toContain("resolveDetailLeave({ dirty, busy }");
+    expect(leave).toContain("window.confirm(DETAIL_UNSAVED_CONFIRM)");
+    expect(leave).toContain(
+      "const requestClose = () => requestLeave(onClose);",
+    );
+    expect(leave).toContain("const requestOpenChild = (child: TodoItem) =>");
+    expect(leave).toContain("requestLeave(() => onOpenChild(child))");
+    expect(leave).toContain(
+      "const requestOpenMeeting = (meeting: MeetingItem, occurrenceDate: string) =>",
+    );
+    expect(leave).toContain(
+      "requestLeave(() => onOpenMeeting(meeting, occurrenceDate))",
+    );
+    expect(leave).toContain(
+      "useImperativeHandle(ref, () => ({ requestClose }))",
+    );
+
+    const parentStart = detailSource.indexOf('className="todo-parent-link"');
+    const parentButton = detailSource.slice(
+      parentStart,
+      detailSource.indexOf("</button>", parentStart),
+    );
+    expect(parentButton).toContain(
+      "onClick={() => requestLeave(() => onOpenParent(parent))}",
+    );
+    expect(detailFile).toContain("onOpenChild={requestOpenChild}");
+    expect(detailFile).toContain("onOpenMeeting={requestOpenMeeting}");
+
+    const overlayStart = page.indexOf("<TodoDetailOverlay");
+    const detailStart = page.indexOf("<TodoDetail", overlayStart + 1);
+    const overlayTag = page.slice(overlayStart, detailStart);
+    expect(overlayTag).toContain(
+      "onClose={() => detailRef.current?.requestClose()}",
+    );
+    const detailTag = page.slice(detailStart, page.indexOf(">", detailStart));
+    expect(detailTag).toContain("ref={detailRef}");
+    expect(page).toContain("const detailRef = useRef<TodoDetailHandle>(null);");
   });
 
   it("会议关联确认同样上报忙碌与错误到页面", () => {

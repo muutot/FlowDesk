@@ -1,20 +1,19 @@
-import { useEffect, useMemo, useState } from "react";
 import {
-  ChevronLeft,
-  ChevronRight,
-  X,
-} from "lucide-react";
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useState,
+  type Ref,
+} from "react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import {
+  DETAIL_UNSAVED_CONFIRM,
   resolveDetailEscape,
   resolveDetailKeyAction,
+  resolveDetailLeave,
 } from "./escapeLayer";
 import * as service from "./service";
-import type {
-  MeetingItem,
-  TodoChildStat,
-  TodoItem,
-  TodoPatch,
-} from "./types";
+import type { MeetingItem, TodoChildStat, TodoItem, TodoPatch } from "./types";
 import {
   buildTodoPatch,
   compareTodoBySavedOrder,
@@ -39,10 +38,7 @@ import { TodoDetailFieldsTab } from "./TodoDetailFieldsTab";
 import { TodoDetailSubsTab } from "./TodoDetailSubsTab";
 import { TodoDetailProgressTab } from "./TodoDetailProgressTab";
 import { TodoDetailMeetingsTab } from "./TodoDetailMeetingsTab";
-import {
-  MeetingPickerFocus,
-  TodoMeetingPicker,
-} from "./TodoMeetingPicker";
+import { MeetingPickerFocus, TodoMeetingPicker } from "./TodoMeetingPicker";
 import { useTodoDetailSubs } from "./useTodoDetailSubs";
 import { useTodoChildReorder } from "./useTodoChildReorder";
 import { useTodoProgressEditor } from "./useTodoProgressEditor";
@@ -52,6 +48,12 @@ export {
   resolveProgressEditIndex,
   type ProgressEditTarget,
 } from "./todoProgressEdit";
+
+/** Guarded actions the enclosing detail overlay may call. */
+export interface TodoDetailHandle {
+  /** Close the panel through the unsaved-draft guard. */
+  requestClose: () => void;
+}
 
 /**
  * Full editor for one todo. Every field is edited in a local draft and written
@@ -80,6 +82,7 @@ export default function TodoDetail({
   initialTab = "detail",
   onOpenChild,
   onReparented,
+  ref,
 }: {
   item: TodoItem;
   /** The whole list, so the detail can resolve this item's depth, direct children and any nested add target. */
@@ -119,6 +122,8 @@ export default function TodoDetail({
   onError?: (message: string) => void;
   /** Called after a successful save that changed the parent. */
   onReparented?: (parentId: string | null) => void;
+  /** Lets the overlay shell route backdrop close through the leave guard. */
+  ref?: Ref<TodoDetailHandle>;
 }) {
   const [draft, setDraft] = useState<TodoDetailDraft>(() => {
     const leadDraft = leadDraftFor(item.reminder_lead_seconds);
@@ -142,7 +147,9 @@ export default function TodoDetail({
   // The panel used to be one long column: fields, actions, sub-items, progress.
   // Splitting it into tabs keeps the editable fields reachable without scrolling
   // past two lists, which is the shape the rest of the app uses for dense pages.
-  const [tab, setTab] = useState<"detail" | "subs" | "progress" | "meetings">(initialTab);
+  const [tab, setTab] = useState<"detail" | "subs" | "progress" | "meetings">(
+    initialTab,
+  );
 
   // Subtree view of this item. `subtree` is the authoritative source when the
   // whole list is passed; `children` remains a fallback for callers that only
@@ -218,6 +225,23 @@ export default function TodoDetail({
     [draft, item],
   );
   const dirty = Object.keys(patch).length > 0;
+
+  const requestLeave = (action: () => void) => {
+    if (
+      !resolveDetailLeave({ dirty, busy }, () =>
+        window.confirm(DETAIL_UNSAVED_CONFIRM),
+      )
+    ) {
+      return;
+    }
+    action();
+  };
+  const requestClose = () => requestLeave(onClose);
+  const requestOpenChild = (child: TodoItem) =>
+    requestLeave(() => onOpenChild(child));
+  const requestOpenMeeting = (meeting: MeetingItem, occurrenceDate: string) =>
+    requestLeave(() => onOpenMeeting(meeting, occurrenceDate));
+  useImperativeHandle(ref, () => ({ requestClose }));
 
   const run = async (
     fn: () => Promise<unknown>,
@@ -345,12 +369,7 @@ export default function TodoDetail({
   const parentEditable = !item.done && !item.archived;
   const parentTree = useMemo(
     () =>
-      todoParentTree(
-        items,
-        item.id,
-        draft.repeat_rule || null,
-        parentCounts,
-      ),
+      todoParentTree(items, item.id, draft.repeat_rule || null, parentCounts),
     [items, item.id, draft.repeat_rule, parentCounts],
   );
   const topDisabledReason = todoParentTopBlockedReason(item, parentCounts);
@@ -414,8 +433,7 @@ export default function TodoDetail({
           setEditingProgress(null);
           return;
         }
-        if (busy) return;
-        onClose();
+        requestClose();
         return;
       }
       if (e.key === "ArrowUp" || e.key === "ArrowDown") {
@@ -426,16 +444,15 @@ export default function TodoDetail({
           popupOpen,
           meetingPickerOpen,
           typing,
-          dirty,
           busy,
         });
         if (action === "ignore") return;
         if (action === "navigate-prev" && canNavigatePrev) {
           e.preventDefault();
-          onNavigate(-1);
+          requestLeave(() => onNavigate(-1));
         } else if (action === "navigate-next" && canNavigateNext) {
           e.preventDefault();
-          onNavigate(1);
+          requestLeave(() => onNavigate(1));
         }
       }
     };
@@ -487,7 +504,12 @@ export default function TodoDetail({
     if (repeatError) return repeatError;
     const durationError = validateTodoDuration(draft.duration_minutes);
     if (durationError) return durationError;
-    if (draft.lead && (!Number.isFinite(Number(draft.lead)) || Number(draft.lead) < 0 || (leadToSeconds(draft.lead, draft.lead_unit) ?? 0) > 86400)) {
+    if (
+      draft.lead &&
+      (!Number.isFinite(Number(draft.lead)) ||
+        Number(draft.lead) < 0 ||
+        (leadToSeconds(draft.lead, draft.lead_unit) ?? 0) > 86400)
+    ) {
       return "提前提醒不能超过 1 天";
     }
     if (draft.due_time && !draft.due_date) return "截止时间必须配合截止日期";
@@ -541,7 +563,7 @@ export default function TodoDetail({
             <button
               type="button"
               className="todo-parent-link"
-              onClick={() => onOpenParent(parent)}
+              onClick={() => requestLeave(() => onOpenParent(parent))}
               data-tip={`打开父待办：${parent.title}`}
             >
               属于
@@ -557,10 +579,7 @@ export default function TodoDetail({
             aria-label="上一个待办"
             data-tip="上一个待办"
             disabled={busy || !canNavigatePrev}
-            onClick={() => {
-              if (busy) return;
-              onNavigate(-1);
-            }}
+            onClick={() => requestLeave(() => onNavigate(-1))}
           >
             <ChevronLeft size={14} />
           </button>
@@ -570,10 +589,7 @@ export default function TodoDetail({
             aria-label="下一个待办"
             data-tip="下一个待办"
             disabled={busy || !canNavigateNext}
-            onClick={() => {
-              if (busy) return;
-              onNavigate(1);
-            }}
+            onClick={() => requestLeave(() => onNavigate(1))}
           >
             <ChevronRight size={14} />
           </button>
@@ -582,7 +598,7 @@ export default function TodoDetail({
             className="icon-button"
             aria-label="关闭详情"
             disabled={busy}
-            onClick={onClose}
+            onClick={requestClose}
           >
             <X size={15} />
           </button>
@@ -598,7 +614,11 @@ export default function TodoDetail({
         </div>
       )}
 
-      <div className="settings-tabs todo-detail-tabs" role="tablist" aria-label="详情分组">
+      <div
+        className="settings-tabs todo-detail-tabs"
+        role="tablist"
+        aria-label="详情分组"
+      >
         <button
           type="button"
           role="tab"
@@ -688,7 +708,7 @@ export default function TodoDetail({
           onStartChildEdit={startChildEdit}
           onSaveChildEdit={saveChildEdit}
           onCancelChildEdit={setEditingChildId}
-          onOpenChild={onOpenChild}
+          onOpenChild={requestOpenChild}
           onDelete={onDelete}
           dropTargetId={dropTargetId}
           onDragHandlePointerDown={onDragHandlePointerDown}
@@ -722,7 +742,7 @@ export default function TodoDetail({
           linkedMeetings={linkedMeetings}
           linkResolutionPending={linkResolutionPending}
           todoLinkState={todoLinkState}
-          onOpenMeeting={onOpenMeeting}
+          onOpenMeeting={requestOpenMeeting}
           onToggleMeetingLink={toggleMeetingLink}
           onOpenPicker={openMeetingPicker}
         />

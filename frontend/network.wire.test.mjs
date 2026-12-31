@@ -8,9 +8,13 @@ const read = (relative) =>
 
 const main = readRustTree(new URL("../src-tauri/src/", import.meta.url));
 const uiEvents = read("../src-tauri/src/ui_events.rs");
-const runtime = readRustModule(new URL("../src/" + "run" + "time.rs", import.meta.url));
+const runtime = readRustModule(
+  new URL("../src/" + "run" + "time.rs", import.meta.url),
+);
 const api = readRustModule(new URL("../src/api.rs", import.meta.url));
-const monitor = readRustModule(new URL("../capture/src/network_monitor.rs", import.meta.url));
+const monitor = readRustModule(
+  new URL("../capture/src/network_monitor.rs", import.meta.url),
+);
 const config = read("../src/config.rs");
 const lib = read("../src/lib.rs");
 const service = read("./service/network.ts");
@@ -68,9 +72,13 @@ describe("网络流量 IPC 与事件接线", () => {
     expect(monitor).toContain("pub struct TrafficMonitorImportSummary");
     expect(runtime).toContain("pub fn preview_traffic_monitor_import(");
     expect(runtime).toContain("pub fn import_traffic_monitor_history(");
-    expect(runtime).toContain("pub fn export_network_traffic(&self, format: &str)");
+    expect(runtime).toContain(
+      "pub fn export_network_traffic(&self, format: &str)",
+    );
     expect(runtime).toContain("parse_traffic_monitor_history(text, &today)");
-    expect(runtime).toContain("self.network.import_backup(&rows, ImportMode::Overwrite)");
+    expect(runtime).toContain(
+      "self.network.import_backup(&rows, ImportMode::Overwrite)",
+    );
     expect(runtime).toContain("self.network.snapshot()?");
     expect(service).toContain(
       'invoke("preview_traffic_monitor_import", { text })',
@@ -81,9 +89,13 @@ describe("网络流量 IPC 与事件接线", () => {
     expect(service).toContain(
       'invoke<string>("export_network_traffic", { format })',
     );
-    expect(service).toContain("export async function readTrafficMonitorImport(");
+    expect(service).toContain(
+      "export async function readTrafficMonitorImport(",
+    );
     expect(service).toContain("export async function exportNetworkTraffic(");
-    expect(files).toContain("export async function selectTrafficMonitorHistory(");
+    expect(files).toContain(
+      "export async function selectTrafficMonitorHistory(",
+    );
     expect(files).toContain('extensions: ["dat"]');
     // 导入/导出入口位于偏好设置「数据备份」，不再出现在网络流量页面。
     expect(page).not.toContain("TrafficMonitorImportDialog");
@@ -164,16 +176,20 @@ describe("网络流量 IPC 与事件接线", () => {
 
 describe("网络流量桌面接线", () => {
   it("runtime 启动采样、恢复/暂停唤醒、退出收尾并纳入备份导入", () => {
-    expect(lib).toMatch(/pub use flowdesk_capture::\{[\s\S]*\bnetwork_monitor\b/);
+    expect(lib).toMatch(
+      /pub use flowdesk_capture::\{[\s\S]*\bnetwork_monitor\b/,
+    );
     expect(runtime).toContain("NetworkMonitor::new(");
     expect(runtime).toContain('db_dir.join("network.sqlite")');
     expect(runtime).toContain('data_dir.join("network-settings.json")');
     expect(runtime).toContain("self.network.flush()?");
     expect(runtime).toContain("self.network.finish()");
     expect(runtime).toContain("self.network.wake();");
-    expect(runtime).toContain("let network_pending = self.network.has_pending();");
+    expect(runtime).toContain(
+      "let network_pending = self.network.has_pending();",
+    );
     expect(runtime).toContain("let network = self.network.snapshot()?;");
-    expect(runtime).toContain("self.network.import_backup(net, mode)");
+    expect(runtime).toMatch(/self\.network\s*\.import_backup\(net, mode\)/);
     expect(runtime).toMatch(/journal\.is_done\("network"\)|"network",\s*mode/);
     expect(runtime).toContain("self.network.wake();");
   });
@@ -206,7 +222,9 @@ describe("网络流量桌面接线", () => {
     expect(config).toContain("pub struct NetworkConfig");
     expect(config).toContain("#[serde(default)]");
     expect(config).toContain("Self { enabled: true }");
-    expect(config).toContain("network_is_enabled_by_default_and_can_be_disabled");
+    expect(config).toContain(
+      "network_is_enabled_by_default_and_can_be_disabled",
+    );
   });
 
   it("Cargo 启用 IP Helper 与 NDIS 绑定", () => {
@@ -221,10 +239,14 @@ describe("网络流量界面接线", () => {
       '{ id: "network", label: "网络流量", en: "Network traffic", icon: Network }',
     );
     expect(app).toContain('import NetworkPage from "./NetworkPage";');
-    expect(app).toContain('import { NetworkOverviewCard } from "./NetworkPage";');
-    expect(app).toContain('import { useNetworkReport } from "./useNetworkReport";');
+    expect(app).toContain(
+      'import { NetworkOverviewCard } from "./NetworkPage";',
+    );
+    expect(app).toContain(
+      'import { useNetworkReport } from "./useNetworkReport";',
+    );
     expect(app).toContain("} = useNetworkReport(range, demo);");
-    expect(app).toContain('<NetworkPage');
+    expect(app).toContain("<NetworkPage");
     const networkPageProps = app.slice(
       app.indexOf("<NetworkPage"),
       app.indexOf("/>", app.indexOf("<NetworkPage")),

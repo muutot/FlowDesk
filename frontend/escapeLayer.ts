@@ -64,14 +64,15 @@ export interface DetailKeyContext {
   popupOpen: boolean;
   meetingPickerOpen: boolean;
   typing: boolean;
-  dirty: boolean;
   busy: boolean;
 }
 
 /**
- * Decide whether an Arrow key steps to the previous/next todo. Inner layers
- * (native dialogs, open popups, text fields, the meeting picker), an in-flight
- * write and an unsaved draft all keep the current panel.
+ * Decide whether an Arrow key may request previous/next navigation. Inner
+ * layers (native dialogs, open popups, text fields, the meeting picker) and
+ * an in-flight write keep the current panel. An unsaved draft is handled by
+ * the shared leave guard (`resolveDetailLeave`) instead of being swallowed
+ * here, so keyboard and click navigation follow the same confirm rule.
  */
 export function resolveDetailKeyAction(
   context: DetailKeyContext,
@@ -82,11 +83,34 @@ export function resolveDetailKeyAction(
     context.popupOpen ||
     context.meetingPickerOpen ||
     context.typing ||
-    context.busy ||
-    context.dirty
+    context.busy
   )
     return "ignore";
   return context.key === "ArrowUp" ? "navigate-prev" : "navigate-next";
+}
+
+export interface DetailLeaveContext {
+  dirty: boolean;
+  busy: boolean;
+}
+
+/** Prompt shown before leaving a detail editor with an unsaved draft. */
+export const DETAIL_UNSAVED_CONFIRM =
+  "当前待办有未保存的修改，确定放弃修改并离开吗？";
+
+/**
+ * Decide whether a detail leave action (navigate, open parent/child, jump to
+ * a linked meeting, close, backdrop) may run. An in-flight write always
+ * blocks without prompting; a clean draft leaves immediately; an unsaved
+ * draft asks for confirmation before discarding.
+ */
+export function resolveDetailLeave(
+  context: DetailLeaveContext,
+  confirmDiscard: () => boolean,
+): boolean {
+  if (context.busy) return false;
+  if (!context.dirty) return true;
+  return confirmDiscard();
 }
 
 /**

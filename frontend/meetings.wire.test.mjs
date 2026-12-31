@@ -18,12 +18,14 @@ const todosTs = readModuleSources(new URL("./todos.ts", import.meta.url));
 const dateTimeFields = read("./DateTimeFields.tsx");
 const css = read("./styles.css");
 const mainRs = readRustTree(new URL("../src-tauri/src/", import.meta.url));
-const meetingRs = readRustModule(new URL("../todo/src/meeting.rs", import.meta.url));
+const meetingRs = readRustModule(
+  new URL("../todo/src/meeting.rs", import.meta.url),
+);
 
 describe("会议页签与日历视图接线", () => {
   it("在「清单」后增加第五个「会议」页签并加载会议数据", () => {
     expect(page).toMatch(
-      /type TodoTab =\s*\|\s*"workbench"\s*\|\s*"calendar"\s*\|\s*"quadrants"\s*\|\s*"list"\s*\|\s*"archive"\s*\|\s*"meetings";/,
+      /type TodoTab =\s*\|?\s*"workbench"\s*\|\s*"calendar"\s*\|\s*"quadrants"\s*\|\s*"list"\s*\|\s*"archive"\s*\|\s*"meetings";/,
     );
     expect(page).toContain('{ key: "archive", label: "归档", icon: Archive }');
     expect(page).toContain(
@@ -518,7 +520,9 @@ describe("待办与会议双向关联", () => {
     expect(meetingRs).toContain(
       "fn v2_file_migrates_series_content_to_next_or_last_occurrence",
     );
-    expect(meetingRs).toContain("fn v3_file_preserves_occurrences_and_defaults_reminder_lead");
+    expect(meetingRs).toContain(
+      "fn v3_file_preserves_occurrences_and_defaults_reminder_lead",
+    );
   });
 });
 
@@ -618,7 +622,7 @@ describe("待办刷新与会议数据解耦", () => {
     expect(detail).toContain(
       'onChanged: (scope?: "todos" | "meetings") => Promise<void>;',
     );
-    expect(detail).toContain('await onChanged(scope);');
+    expect(detail).toContain("await onChanged(scope);");
     const toggleStart = detail.indexOf(
       "const toggleMeetingLink = (target: LinkedMeeting, linked: boolean) => {",
     );
@@ -637,9 +641,7 @@ describe("待办刷新与会议数据解耦", () => {
         .slice(confirmStart, confirmEnd)
         .match(/await onChanged\("meetings"\)/g) ?? [],
     ).toHaveLength(2);
-    const linkableStart = detail.indexOf(
-      "const linkableMeetings = useMemo(",
-    );
+    const linkableStart = detail.indexOf("const linkableMeetings = useMemo(");
     const linkableEnd = detail.indexOf("const filteredMeetings", linkableStart);
     const linkableBlock = detail.slice(linkableStart, linkableEnd);
     expect(linkableBlock).toContain('tab === "meetings"');
@@ -660,7 +662,9 @@ describe("待办刷新与会议数据解耦", () => {
     const idsBlock = component.slice(start, keyStart);
     expect(idsBlock).toContain(".sort()");
     const effectBlock = component.slice(keyStart, end);
-    expect(effectBlock).toContain("const missingTodoKey = missingTodoIds.join(");
+    expect(effectBlock).toContain(
+      "const missingTodoKey = missingTodoIds.join(",
+    );
     expect(effectBlock).toContain(".getTodoSubtrees(missing)");
     expect(effectBlock).toContain("}, [missingTodoKey]);");
     expect(effectBlock).not.toContain("[linkedTodoIds, todos]");

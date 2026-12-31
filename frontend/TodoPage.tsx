@@ -3,17 +3,14 @@ import { createPortal } from "react-dom";
 import { ArrowUpToLine, LoaderCircle } from "lucide-react";
 import * as service from "./service";
 import type { TodoItem } from "./types";
-import TodoDetail from "./TodoDetail";
+import TodoDetail, { type TodoDetailHandle } from "./TodoDetail";
 import TodoWorkbench from "./TodoWorkbench";
 import TodoCalendar from "./TodoCalendar";
 import TodoQuadrants from "./TodoQuadrants";
 import TodoMeetings from "./TodoMeetings";
 import TodoArchive from "./TodoArchive";
 import { TodoDetailOverlay } from "./TodoModal";
-import {
-  reorderMyDaySelection,
-  toggleMyDayFocus,
-} from "./myDay";
+import { reorderMyDaySelection, toggleMyDayFocus } from "./myDay";
 import { todoParentCounts } from "./todos";
 import { useTodoData } from "./useTodoData";
 import { useTodoDetailController } from "./useTodoDetailController";
@@ -31,21 +28,12 @@ import { TodoListPanel } from "./TodoListPanel";
 import { TodoPageDialogs } from "./TodoPageDialogs";
 
 export type TodoSmartView =
-  | "all"
-  | "today"
-  | "important"
-  | "planned"
-  | "completed";
+  "all" | "today" | "important" | "planned" | "completed";
 export type TodoSortBy = "smart" | "date" | "priority" | "title";
 export type TodoDetailTab = "detail" | "subs" | "progress" | "meetings";
 
 export type TodoTab =
-  | "workbench"
-  | "calendar"
-  | "quadrants"
-  | "list"
-  | "archive"
-  | "meetings";
+  "workbench" | "calendar" | "quadrants" | "list" | "archive" | "meetings";
 
 // Global dialogs live at the TodoPage root instead of inside a tab branch so
 // opening them never depends on which tab is active. Using one discriminated
@@ -71,6 +59,7 @@ export default function TodoPage({
   const composeRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const filterNameRef = useRef<HTMLInputElement>(null);
+  const detailRef = useRef<TodoDetailHandle>(null);
   const [tab, setTab] = useState<TodoTab>("workbench");
   // Family rows fetched on demand for the open detail, bound to the detail id
   // they were resolved for so navigating to another detail never reads the
@@ -291,9 +280,7 @@ export default function TodoPage({
             storeMyDay(toggleMyDayFocus(myDayView.state, id))
           }
           onReorder={(id, targetIndex) =>
-            storeMyDay(
-              reorderMyDaySelection(myDayView.state, targetIndex, id),
-            )
+            storeMyDay(reorderMyDaySelection(myDayView.state, targetIndex, id))
           }
           onPromote={(id) => planTodo(id, true)}
           onDismiss={(id) => planTodo(id, false)}
@@ -398,10 +385,11 @@ export default function TodoPage({
         createPortal(
           <TodoDetailOverlay
             busy={detailBusy}
-            onClose={() => setDetailId(null)}
+            onClose={() => detailRef.current?.requestClose()}
           >
             <TodoDetail
               key={detail.id}
+              ref={detailRef}
               item={detail}
               items={detailItems}
               meetings={meetings}
@@ -413,9 +401,7 @@ export default function TodoPage({
               parent={
                 detail.parent_id ? (byId.get(detail.parent_id) ?? null) : null
               }
-              children={detailItems.filter(
-                (i) => i.parent_id === detail.id,
-              )}
+              children={detailItems.filter((i) => i.parent_id === detail.id)}
               onClose={() => {
                 setDetailBusy(false);
                 setDetailId(null);

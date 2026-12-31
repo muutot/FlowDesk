@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import fs from "node:fs";
 import { readModuleSources } from "./sourceFiles.mjs";
 import {
+  DETAIL_UNSAVED_CONFIRM,
   consumeEscape,
   resolveDetailEscape,
   resolveDetailKeyAction,
+  resolveDetailLeave,
 } from "./escapeLayer";
 import { todoPageSource } from "./todoPageSource.mjs";
 import { todoDetailSource } from "./todoDetailSource.mjs";
@@ -135,7 +137,6 @@ describe("TodoDetail 的方向键导航判定", () => {
     popupOpen: false,
     meetingPickerOpen: false,
     typing: false,
-    dirty: false,
     busy: false,
   };
 
@@ -149,13 +150,12 @@ describe("TodoDetail 的方向键导航判定", () => {
     );
   });
 
-  it("对话框、弹层、会议选择器、输入、脏草稿、写入中与忙碌都阻止导航", () => {
+  it("对话框、弹层、会议选择器、输入与写入中都阻止导航", () => {
     for (const override of [
       { targetInDialog: true },
       { popupOpen: true },
       { meetingPickerOpen: true },
       { typing: true },
-      { dirty: true },
       { busy: true },
     ]) {
       expect(resolveDetailKeyAction({ ...base, ...override })).toBe("ignore");
@@ -163,6 +163,46 @@ describe("TodoDetail 的方向键导航判定", () => {
         resolveDetailKeyAction({ ...base, ...override, key: "ArrowUp" }),
       ).toBe("ignore");
     }
+  });
+});
+
+describe("TodoDetail 的离开守卫", () => {
+  const base = { dirty: false, busy: false };
+
+  it("干净草稿直接放行且不弹确认", () => {
+    let confirmCalls = 0;
+    expect(
+      resolveDetailLeave(base, () => {
+        confirmCalls += 1;
+        return false;
+      }),
+    ).toBe(true);
+    expect(confirmCalls).toBe(0);
+  });
+
+  it("脏草稿在取消确认时阻止离开，确认后放行", () => {
+    expect(resolveDetailLeave({ dirty: true, busy: false }, () => false)).toBe(
+      false,
+    );
+    expect(resolveDetailLeave({ dirty: true, busy: false }, () => true)).toBe(
+      true,
+    );
+  });
+
+  it("写入中一律阻止离开且不弹确认", () => {
+    let confirmCalls = 0;
+    const confirm = () => {
+      confirmCalls += 1;
+      return true;
+    };
+    expect(resolveDetailLeave({ dirty: false, busy: true }, confirm)).toBe(
+      false,
+    );
+    expect(resolveDetailLeave({ dirty: true, busy: true }, confirm)).toBe(
+      false,
+    );
+    expect(confirmCalls).toBe(0);
+    expect(DETAIL_UNSAVED_CONFIRM).toContain("未保存的修改");
   });
 });
 
