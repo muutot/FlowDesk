@@ -102,7 +102,7 @@
 .floating-panel .floating-net-speeds span:first-child svg { color: var(--blue-text); }
 .floating-panel .floating-net-speeds span:last-child svg { color: var(--gold-text); }
 .floating-panel .floating-net-totals {
-  display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 7px 9px;
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 14px; padding: 7px 9px;
   border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
   border-radius: var(--radius-md);
   background: rgb(var(--glass-rgb) / var(--glass-fill-soft));

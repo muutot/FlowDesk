@@ -275,6 +275,15 @@ describe("网络流量界面接线", () => {
     expect(hasRule(".floating-net-section", "border-top:")).toBe(true);
   });
 
+  it("悬浮总览网络流量合计在整行左右分散对齐", () => {
+    const totals =
+      css.match(/\.floating-panel \.floating-net-totals\s*\{([^}]*)\}/)?.[1] ??
+      "";
+    expect(totals).toContain("display: flex");
+    expect(totals).toContain("flex-wrap: wrap");
+    expect(totals).toContain("justify-content: space-between");
+  });
+
   it("网卡选择控件与面板标题共行：放进面板头部 action 并去掉单独行的下边距", () => {
     const headingRule =
       css.match(/\.net-adapter-panel \.panel-heading\s*\{([^}]*)\}/)?.[1] ?? "";
