@@ -1,6 +1,6 @@
 use crate::desktop_actions::{dispatch, DesktopAction};
 use crate::placement::{
-    clamp_panel_rect, dock_panel_rect, monitor_rects, plan_main_restore,
+    clamp_panel_rect, monitor_rects, plan_main_restore, plan_panel_dock,
     record_main_placement, MainPlacement, PanelPlacementState, PhysicalRect,
     PANEL_HEIGHT, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, PANEL_WIDTH,
 };
@@ -177,15 +177,39 @@ pub(crate) fn show_overview_panel(app: &tauri::AppHandle) -> Result<(), String> 
     let scale = window.scale_factor().unwrap_or(1.0);
     let target = if let Some(saved) = saved {
         clamp_panel_rect(saved, &monitors, scale)
-    } else if let Some(main) = app.get_webview_window("main") {
-        let main_rect = match (main.outer_position(), main.outer_size()) {
-            (Ok(position), Ok(size)) => Some(PhysicalRect::from_position_size(position, size)),
-            _ => None,
-        };
-        let main_scale = main.scale_factor().unwrap_or(scale);
-        main_rect.and_then(|main_rect| dock_panel_rect(main_rect, &monitors, main_scale))
     } else {
-        None
+        let (live_main, main_minimized, dock_scale) = match app.get_webview_window("main") {
+            Some(main) => {
+                let live = match (main.outer_position(), main.outer_size()) {
+                    (Ok(position), Ok(size)) => {
+                        Some(PhysicalRect::from_position_size(position, size))
+                    }
+                    _ => None,
+                };
+                (
+                    live,
+                    main.is_minimized().unwrap_or(false),
+                    main.scale_factor().unwrap_or(scale),
+                )
+            }
+            None => (None, false, scale),
+        };
+        let saved_normal_main = app.state::<MainPlacement>().0.lock().unwrap().normal_rect();
+        let cursor = app.cursor_position().ok().map(|point| (point.x, point.y));
+        let primary_monitor = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map(|monitor| PhysicalRect::from_position_size(*monitor.position(), *monitor.size()));
+        plan_panel_dock(
+            live_main,
+            main_minimized,
+            saved_normal_main,
+            cursor,
+            primary_monitor,
+            &monitors,
+            dock_scale,
+        )
     };
     if let Some(rect) = target {
         window

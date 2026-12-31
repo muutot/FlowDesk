@@ -48,6 +48,13 @@ pub(crate) struct MainPlacementData {
     maximized: bool,
 }
 
+impl MainPlacementData {
+    /// Last known ordinary main-window rectangle, if one was recorded.
+    pub(crate) fn normal_rect(&self) -> Option<PhysicalRect> {
+        self.normal
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct MainPlacement(pub(crate) std::sync::Mutex<MainPlacementData>);
 
@@ -197,6 +204,79 @@ fn valid_scale(scale: f64) -> f64 {
     } else {
         1.0
     }
+}
+
+/// Windows reports minimized windows' restore position at (-32000,-32000);
+/// values at or below this threshold are never valid monitor coordinates.
+const OFFSCREEN_SENTINEL_LIMIT: i32 = -30_000;
+
+fn is_offscreen_sentinel(rect: PhysicalRect) -> bool {
+    rect.x <= OFFSCREEN_SENTINEL_LIMIT || rect.y <= OFFSCREEN_SENTINEL_LIMIT
+}
+
+/// Monitor containing the cursor point, or the nearest one when the cursor sits
+/// in a gap or has off-monitor coordinates.
+fn monitor_at_point(x: f64, y: f64, monitors: &[PhysicalRect]) -> Option<PhysicalRect> {
+    if !x.is_finite() || !y.is_finite() || monitors.is_empty() {
+        return None;
+    }
+    let px = x.floor() as i64;
+    let py = y.floor() as i64;
+    if let Some(monitor) = monitors.iter().copied().find(|monitor| {
+        px >= monitor.x as i64
+            && py >= monitor.y as i64
+            && px < monitor.x as i64 + monitor.width as i64
+            && py < monitor.y as i64 + monitor.height as i64
+    }) {
+        return Some(monitor);
+    }
+    nearest_monitor(
+        PhysicalRect {
+            x: px.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            y: py.clamp(i32::MIN as i64, i32::MAX as i64) as i32,
+            width: 1,
+            height: 1,
+        },
+        monitors,
+    )
+}
+
+/// Plan the first open of the overview panel when no remembered panel rect is
+/// used. A minimized main window reports (-32000,-32000), so its live rect is
+/// skipped in favour of the last known normal rect; with neither, dock beside
+/// the monitor under the cursor (falling back to the primary/only monitor)
+/// instead of leaving the panel at an off-screen sentinel's top-left.
+pub(crate) fn plan_panel_dock(
+    live_main: Option<PhysicalRect>,
+    main_minimized: bool,
+    saved_normal_main: Option<PhysicalRect>,
+    cursor: Option<(f64, f64)>,
+    primary_monitor: Option<PhysicalRect>,
+    monitors: &[PhysicalRect],
+    scale: f64,
+) -> Option<PhysicalRect> {
+    let usable_live = live_main.filter(|rect| {
+        !main_minimized
+            && rect.width > 0
+            && rect.height > 0
+            && !is_offscreen_sentinel(*rect)
+    });
+    let anchor = if let Some(live) = usable_live {
+        live
+    } else if let Some(normal) = saved_normal_main.filter(|rect| {
+        rect.width > 0 && rect.height > 0 && !is_offscreen_sentinel(*rect)
+    }) {
+        normal
+    } else if let Some(monitor) =
+        cursor.and_then(|(x, y)| monitor_at_point(x, y, monitors))
+    {
+        monitor
+    } else if let Some(primary) = primary_monitor.or_else(|| monitors.first().copied()) {
+        primary
+    } else {
+        return None;
+    };
+    dock_panel_rect(anchor, monitors, scale)
 }
 
 /// Clamp a remembered panel rectangle (physical pixels) onto its nearest
@@ -656,4 +736,88 @@ mod tests {
         assert!(!tmp.is_file(), "no temp file may remain after a failed write");
         let _ = std::fs::remove_dir_all(&root);
     }
+    #[test]
+    fn minimized_panel_dock_prefers_saved_normal_main_rect() {
+        let monitors = [rect(0, 0, 1920, 1080)];
+        let normal = rect(100, 100, 1200, 800);
+        let docked = plan_panel_dock(
+            Some(rect(-32000, -32000, 160, 28)),
+            true,
+            Some(normal),
+            Some((1800.0, 500.0)),
+            Some(monitors[0]),
+            &monitors,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(docked, dock_panel_rect(normal, &monitors, 1.0).unwrap());
+        assert_eq!(docked, rect(840, 172, 440, 620));
+    }
+
+    #[test]
+    fn minimized_panel_dock_without_normal_rect_uses_cursor_then_primary_monitor() {
+        let monitors = [rect(0, 0, 1920, 1080), rect(1920, 0, 1920, 1080)];
+        let offscreen = Some(rect(-32000, -32000, 160, 28));
+        let on_second = plan_panel_dock(
+            offscreen,
+            true,
+            None,
+            Some((2400.0, 400.0)),
+            Some(monitors[0]),
+            &monitors,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(on_second, rect(3380, 72, 440, 620));
+        assert!(on_second.x >= 1920);
+
+        let on_primary = plan_panel_dock(
+            offscreen,
+            true,
+            None,
+            None,
+            Some(monitors[0]),
+            &monitors,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(on_primary, rect(1460, 72, 440, 620));
+    }
+
+    #[test]
+    fn non_minimized_panel_dock_uses_live_main_rect() {
+        let monitors = [rect(0, 0, 1920, 1080)];
+        let live = rect(200, 150, 1000, 700);
+        let docked = plan_panel_dock(
+            Some(live),
+            false,
+            Some(rect(0, 0, 500, 500)),
+            Some((1800.0, 900.0)),
+            Some(monitors[0]),
+            &monitors,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(docked, dock_panel_rect(live, &monitors, 1.0).unwrap());
+        assert_eq!(docked, rect(740, 222, 440, 620));
+    }
+
+    #[test]
+    fn offscreen_main_anchor_never_docks_on_leftmost_monitor_top_left() {
+        let monitors = [rect(-1920, 0, 1920, 1080), rect(0, 0, 1920, 1080)];
+        let docked = plan_panel_dock(
+            Some(rect(-32000, -32000, 160, 28)),
+            false,
+            None,
+            None,
+            Some(monitors[1]),
+            &monitors,
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(docked, rect(1460, 72, 440, 620));
+        assert!(docked.x >= 0);
+        assert_ne!(docked, rect(-1920, 0, 440, 620));
+    }
+
 }
