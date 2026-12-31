@@ -28,6 +28,7 @@ import type {
   TodoSortBy,
 } from "./TodoPage";
 import { TodoListTree } from "./TodoListTree";
+import { listEmptyCopy } from "./todoListEmpty";
 
 export interface TodoListPanelProps {
   /** Derived rows, counts and empty-state copy from useTodoListModel. */
@@ -105,8 +106,15 @@ export function TodoListPanel({
   } = model;
   const { savedFilters, filterView, selectFilterView, openFilterEditor } =
     filters;
-  const { smartView, setSmartView, sortBy, setSortBy, query, setQuery, searchRef } =
-    view;
+  const {
+    smartView,
+    setSmartView,
+    sortBy,
+    setSortBy,
+    query,
+    setQuery,
+    searchRef,
+  } = view;
   const {
     childView: childViewMode,
     childViewOptions,
@@ -131,6 +139,13 @@ export function TodoListPanel({
     rowActions,
   } = rows;
   const { todoDragUi, reorderStatus, listRef, rowPointerDown } = drag;
+  const emptyCopy = listEmptyCopy({
+    completedView,
+    query,
+    hasFilter: Boolean(activeFilter),
+    smartView,
+    filterName: activeFilter?.name,
+  });
   return (
     <Panel
       className="todo-list-tab"
@@ -230,11 +245,7 @@ export function TodoListPanel({
 
       <div className="todo-list-toolbar">
         <div className="todo-smart-views-row">
-          <div
-            className="todo-smart-views"
-            role="group"
-            aria-label="智能视图"
-          >
+          <div className="todo-smart-views" role="group" aria-label="智能视图">
             {(
               ["all", "today", "important", "planned", "completed"] as const
             ).map((entry) => (
@@ -262,9 +273,7 @@ export function TodoListPanel({
             className="secondary-button todo-archive-completed"
             aria-label="归档已完成待办"
             data-tip={
-              completedCount > 0
-                ? "把已完成的待办移入归档"
-                : "没有已完成的待办"
+              completedCount > 0 ? "把已完成的待办移入归档" : "没有已完成的待办"
             }
             disabled={busy || completedCount === 0}
             onClick={() => void archiveCompleted()}
@@ -341,10 +350,7 @@ export function TodoListPanel({
           }
         />
       ) : visible.length === 0 ? (
-        <Empty
-          text={completedView ? "没有匹配的已完成待办" : "没有匹配的待办"}
-          detail={`没有内容包含「${query.trim()}」`}
-        />
+        <Empty text={emptyCopy.text} detail={emptyCopy.detail} />
       ) : (
         <TodoListTree
           tree={tree}
