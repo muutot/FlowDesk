@@ -280,6 +280,39 @@ fn subtrees_by_ids_includes_completed_and_archived_children_of_an_active_parent(
 }
 
 #[test]
+fn subtrees_by_ids_handles_a_deep_hand_edited_chain() {
+    let dir = TempDir::new("todo-subtrees-deep");
+    let depth = 1500usize;
+    let rows: Vec<TodoItem> = (0..depth)
+        .map(|index| {
+            let parent = (index > 0).then(|| format!("n{}", index - 1));
+            row(
+                &format!("n{index}"),
+                &format!("节点 {index}"),
+                parent.as_deref(),
+            )
+        })
+        .collect();
+    let payload = serde_json::to_string(&TodoFileOut {
+        version: TODO_SCHEMA_VERSION,
+        items: &rows,
+    })
+    .unwrap();
+    fs::write(dir.file(), payload).unwrap();
+    let s = store(&dir);
+    let started = std::time::Instant::now();
+    let got = s.subtrees_by_ids(&["n1499".to_string()]);
+    let elapsed = started.elapsed();
+    assert_eq!(got.len(), depth);
+    assert!(got.iter().any(|item| item.id == "n0"));
+    assert!(got.iter().any(|item| item.id == "n1499"));
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "1500 层链路子树查询过慢: {elapsed:?}"
+    );
+}
+
+#[test]
 fn clear_done_promotes_archived_orphans_and_allows_create() {
     let dir = TempDir::new("clear-done-promote");
     let s = store(&dir);

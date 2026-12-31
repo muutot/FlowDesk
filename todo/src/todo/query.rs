@@ -48,10 +48,34 @@ pub(super) fn list_archived(store: &TodoStore) -> Vec<TodoItem> {
 /// before filtering: a planned child whose parent is unplanned would otherwise
 /// lose its parent link and manual sibling order in `sort_items`.
 pub(super) fn list_planned(store: &TodoStore) -> Vec<TodoItem> {
-    let mut items = store.items.lock().clone();
-    sort_items(&mut items);
-    items.retain(|item| !item.archived && item.planned_date.is_some());
-    items
+    let items = store.items.lock();
+    let index = TodoIndex::new(&items);
+    let mut selected: HashSet<usize> = HashSet::new();
+    for (row, item) in items.iter().enumerate() {
+        if item.archived || item.planned_date.is_none() {
+            continue;
+        }
+        selected.insert(row);
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut current = item.parent_id.as_deref();
+        while let Some(parent_id) = current {
+            let Some(parent_row) = index.find(parent_id) else {
+                break;
+            };
+            if !seen.insert(parent_row) {
+                break;
+            }
+            selected.insert(parent_row);
+            current = items[parent_row].parent_id.as_deref();
+        }
+    }
+    let mut out: Vec<TodoItem> = selected
+        .into_iter()
+        .map(|row| items[row].clone())
+        .collect();
+    sort_items(&mut out);
+    out.retain(|item| !item.archived && item.planned_date.is_some());
+    out
 }
 
 pub(super) fn summary(store: &TodoStore) -> TodoSummary {
@@ -106,42 +130,48 @@ pub(super) fn summary(store: &TodoStore) -> TodoSummary {
 
 pub(super) fn subtrees_by_ids(store: &TodoStore, ids: &[String]) -> Vec<TodoItem> {
     let items = store.items.lock();
-    let mut wanted: HashSet<String> = HashSet::new();
+    let index = TodoIndex::new(&items);
+    let mut wanted: HashSet<usize> = HashSet::new();
+    let mut frontier: Vec<usize> = Vec::new();
     for id in ids {
-        let Some(item) = items.iter().find(|item| &item.id == id) else {
+        let Some(start) = index.find(id) else {
             continue;
         };
-        wanted.insert(item.id.clone());
-        let mut ancestor = item.parent_id.clone();
-        let mut seen: HashSet<String> = HashSet::new();
-        while let Some(parent_id) = ancestor {
-            if !seen.insert(parent_id.clone()) {
-                break;
-            }
-            let Some(parent) = items.iter().find(|item| item.id == parent_id) else {
+        if wanted.insert(start) {
+            frontier.push(start);
+        }
+        let mut seen: HashSet<usize> = HashSet::new();
+        let mut current = start;
+        while let Some(parent_id) = items[current].parent_id.as_deref() {
+            let Some(parent_row) = index.find(parent_id) else {
                 break;
             };
-            wanted.insert(parent.id.clone());
-            ancestor = parent.parent_id.clone();
+            if !seen.insert(parent_row) {
+                break;
+            }
+            if wanted.insert(parent_row) {
+                frontier.push(parent_row);
+            }
+            current = parent_row;
         }
     }
-    loop {
-        let before = wanted.len();
-        for item in items.iter() {
-            if let Some(parent_id) = item.parent_id.as_ref() {
-                if wanted.contains(parent_id) {
-                    wanted.insert(item.id.clone());
-                }
+    // Grow the wanted set through direct children instead of rescanning every
+    // row once per depth level.
+    let mut cursor = 0;
+    while cursor < frontier.len() {
+        let row = frontier[cursor];
+        cursor += 1;
+        for &child in index.children_of(&items[row].id) {
+            if wanted.insert(child) {
+                frontier.push(child);
             }
-        }
-        if wanted.len() == before {
-            break;
         }
     }
     let mut out: Vec<TodoItem> = items
         .iter()
-        .filter(|item| wanted.contains(&item.id))
-        .cloned()
+        .enumerate()
+        .filter(|(row, _)| wanted.contains(row))
+        .map(|(_, item)| item.clone())
         .collect();
     sort_items(&mut out);
     out

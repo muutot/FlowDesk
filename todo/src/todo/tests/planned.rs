@@ -206,6 +206,44 @@ fn list_planned_keeps_sibling_order_when_the_parent_is_unplanned() {
 }
 
 #[test]
+fn list_planned_keeps_order_with_archived_parent_and_sibling() {
+    let dir = TempDir::new("planned-archived-family");
+    let mut parent = row("p", "归档父", None);
+    parent.done = true;
+    parent.archived = true;
+    parent.done_at = Some("2026-12-15T10:00:00+08:00".into());
+    let mut archived_sibling = row("s", "归档兄弟", Some("p"));
+    archived_sibling.done = true;
+    archived_sibling.archived = true;
+    archived_sibling.done_at = Some("2026-12-15T10:01:00+08:00".into());
+    archived_sibling.planned_date = Some("2026-12-20".into());
+    let mut later = row("c1", "计划子项二", Some("p"));
+    later.planned_date = Some("2026-12-22".into());
+    later.sort_order = Some(2);
+    let mut earlier = row("c2", "计划子项一", Some("p"));
+    earlier.planned_date = Some("2026-12-21".into());
+    earlier.sort_order = Some(1);
+    let mut planned_root = row("r", "计划根", None);
+    planned_root.planned_date = Some("2026-12-22".into());
+    let rows = [parent, archived_sibling, later, earlier, planned_root];
+    let payload = serde_json::to_string(&TodoFileOut {
+        version: TODO_SCHEMA_VERSION,
+        items: &rows,
+    })
+    .unwrap();
+    fs::write(dir.file(), payload).unwrap();
+    let s = store(&dir);
+    let planned = s.list_planned();
+    let ids: Vec<&str> = planned.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["r", "c2", "c1"],
+        "归档父/兄弟不应出现在计划视图，但活跃计划子项保留兄弟顺序"
+    );
+    assert!(planned.iter().all(|item| !item.archived));
+}
+
+#[test]
 fn completing_a_repeating_task_clears_the_next_occurrence_plan() {
     let dir = TempDir::new("planned-recurrence");
     let s = store(&dir);
