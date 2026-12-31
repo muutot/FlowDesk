@@ -228,6 +228,141 @@ export function networkChartDays(
   );
 }
 
+export type NetworkChartPoint = {
+  date: string;
+  label: string;
+  down: number;
+  up: number;
+};
+
+/**
+ * Today's live row when it differs from the report snapshot. Returns null for
+ * missing live data, a midnight rollover (different date), or unchanged totals
+ * so callers can reuse their base rows by reference.
+ */
+function changedLiveToday(
+  reportToday: NetworkDaily | null | undefined,
+  live: NetworkLive | null | undefined,
+): NetworkDaily | null {
+  if (!reportToday || !live) return null;
+  if (live.today_date !== reportToday.date) return null;
+  if (
+    live.today_up_bytes === reportToday.up_bytes &&
+    live.today_down_bytes === reportToday.down_bytes
+  ) {
+    return null;
+  }
+  return {
+    date: live.today_date,
+    up_bytes: live.today_up_bytes,
+    down_bytes: live.today_down_bytes,
+  };
+}
+
+/** Scalar totals with today's live delta folded in without rebuilding days. */
+export function networkLiveTotals(
+  report: NetworkReport,
+  live: NetworkLive | null | undefined,
+): {
+  range_up_bytes: number;
+  range_down_bytes: number;
+  total_up_bytes: number;
+  total_down_bytes: number;
+} {
+  const today = changedLiveToday(report.today, live);
+  if (!today) {
+    return {
+      range_up_bytes: report.range_up_bytes,
+      range_down_bytes: report.range_down_bytes,
+      total_up_bytes: report.total.up_bytes,
+      total_down_bytes: report.total.down_bytes,
+    };
+  }
+  const deltaUp = today.up_bytes - report.today.up_bytes;
+  const deltaDown = today.down_bytes - report.today.down_bytes;
+  const inRange = today.date >= report.start && today.date <= report.end;
+  return {
+    range_up_bytes: Math.max(
+      0,
+      report.range_up_bytes + (inRange ? deltaUp : 0),
+    ),
+    range_down_bytes: Math.max(
+      0,
+      report.range_down_bytes + (inRange ? deltaDown : 0),
+    ),
+    total_up_bytes: Math.max(0, report.total.up_bytes + deltaUp),
+    total_down_bytes: Math.max(0, report.total.down_bytes + deltaDown),
+  };
+}
+
+/**
+ * Patch today's chart point from live totals, reusing the base array (and all
+ * other point objects) when nothing changed. Base points must already contain
+ * the report snapshot for today, as produced by `networkChartDays(report, null)`.
+ */
+export function overlayNetworkChartToday(
+  points: NetworkChartPoint[],
+  reportToday: NetworkDaily | null | undefined,
+  live: NetworkLive | null | undefined,
+): NetworkChartPoint[] {
+  const today = changedLiveToday(reportToday, live);
+  if (!today) return points;
+  const index = points.findIndex((point) => point.date === today.date);
+  if (index === -1) return points;
+  const point = points[index];
+  if (point.down === today.down_bytes && point.up === today.up_bytes) {
+    return points;
+  }
+  const next = points.slice();
+  next[index] = {
+    ...point,
+    down: today.down_bytes,
+    up: today.up_bytes,
+  };
+  return next;
+}
+
+/**
+ * Patch today's daily-detail row from live totals. Keeps the base array when
+ * unchanged, inserts/removes today's row as its visibility changes, and shares
+ * every untouched row object so only today's entry is replaced.
+ */
+export function overlayNetworkTableToday(
+  rows: NetworkDaily[],
+  report: NetworkReport | null,
+  live: NetworkLive | null | undefined,
+): NetworkDaily[] {
+  if (!report) return rows;
+  const today = changedLiveToday(report.today, live);
+  if (!today) return rows;
+  if (today.date < report.start || today.date > report.end) return rows;
+  const visible = today.up_bytes > 0 || today.down_bytes > 0;
+  const index = rows.findIndex((row) => row.date === today.date);
+  if (!visible) {
+    if (index === -1) return rows;
+    const next = rows.slice();
+    next.splice(index, 1);
+    return next;
+  }
+  if (index !== -1) {
+    const row = rows[index];
+    if (
+      row.up_bytes === today.up_bytes &&
+      row.down_bytes === today.down_bytes
+    ) {
+      return rows;
+    }
+    const next = rows.slice();
+    next[index] = today;
+    return next;
+  }
+  const next = rows.slice();
+  const at = next.findIndex((row) => row.date < today.date);
+  if (at === -1) next.push(today);
+  else next.splice(at, 0, today);
+  return next;
+}
+
 /** Which live sample the status text should describe. */
 export function networkStatusLabel(input: {
   enabled: boolean;

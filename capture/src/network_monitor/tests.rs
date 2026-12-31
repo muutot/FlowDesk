@@ -630,6 +630,37 @@ fn finish_is_idempotent_without_a_running_sampler() {
 }
 
 #[test]
+fn live_publish_skips_notification_when_only_timestamp_changes() {
+    let dir = TempDir::new("live-publish");
+    let paused: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+    let monitor = NetworkMonitor::new(
+        &dir.join("network.sqlite"),
+        &dir.join("network-settings.json"),
+        true,
+        paused,
+    )
+    .unwrap();
+    let mut rx = monitor.subscribe_live();
+    let _ = rx.borrow_and_update();
+    let mut live = monitor.live();
+
+    // An idle tick advances at_ms but nothing subscribers render.
+    live.at_ms += 5_000;
+    monitor.publish_live_for_test(live.clone());
+    assert!(!rx.has_changed().unwrap());
+    assert_eq!(rx.borrow().at_ms, live.at_ms);
+
+    // A meaningful field change still notifies with the latest timestamp.
+    live.down_bytes_per_sec = 4_096;
+    live.at_ms += 1_000;
+    monitor.publish_live_for_test(live.clone());
+    assert!(rx.has_changed().unwrap());
+    let seen = rx.borrow_and_update().clone();
+    assert_eq!(seen.down_bytes_per_sec, 4_096);
+    assert_eq!(seen.at_ms, live.at_ms);
+}
+
+#[test]
 fn traffic_monitor_history_parses_kib_rows_skips_invalid_and_sums_duplicates() {
     let text = "\u{feff}lines: 10\r\n\
         2026/01/02 10/20\r\n\

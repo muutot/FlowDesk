@@ -9,9 +9,12 @@ import {
   formatRate,
   networkAdapterOptions,
   networkChartDays,
+  networkLiveTotals,
   networkStatusLabel,
   networkTableDays,
   optionSelection,
+  overlayNetworkChartToday,
+  overlayNetworkTableToday,
   selectionLabel,
   selectionOption,
   SPECIFIC_PREFIX,
@@ -210,7 +213,10 @@ describe("网卡选择映射", () => {
       AUTO_OPTION,
     );
 
-    expect(optionSelection(AUTO_OPTION)).toEqual({ mode: "auto", adapter: null });
+    expect(optionSelection(AUTO_OPTION)).toEqual({
+      mode: "auto",
+      adapter: null,
+    });
     expect(optionSelection(ALL_OPTION)).toEqual({ mode: "all", adapter: null });
     expect(optionSelection(SPECIFIC_PREFIX + "{wlan}")).toEqual({
       mode: "specific",
@@ -393,6 +399,59 @@ describe("实时数据叠加", () => {
       down_bytes: 80,
     });
   });
+
+  it("实时标量合计与 withLiveToday 一致且无需重建日序列", () => {
+    const report = makeReport();
+    const live = makeLive({ today_up_bytes: 65, today_down_bytes: 90 });
+    const shown = withLiveToday(report, live);
+    expect(networkLiveTotals(report, live)).toEqual({
+      range_up_bytes: shown.range_up_bytes,
+      range_down_bytes: shown.range_down_bytes,
+      total_up_bytes: shown.total.up_bytes,
+      total_down_bytes: shown.total.down_bytes,
+    });
+    const unchanged = makeLive();
+    expect(networkLiveTotals(report, unchanged)).toEqual({
+      range_up_bytes: report.range_up_bytes,
+      range_down_bytes: report.range_down_bytes,
+      total_up_bytes: report.total.up_bytes,
+      total_down_bytes: report.total.down_bytes,
+    });
+  });
+
+  it("仅替换今日图表点，未变化时复用基准数组", () => {
+    const report = makeReport({
+      start: "2026-12-24",
+      end: "2026-12-27",
+      days: [
+        { date: "2026-12-26", up_bytes: 30, down_bytes: 40 },
+        { date: "2026-12-27", up_bytes: 50, down_bytes: 60 },
+      ],
+    });
+    const baseDays = networkChartDays(report, null);
+    const base = baseDays.map((row) => ({
+      date: row.date,
+      label: row.date.slice(5).replace("-", "/"),
+      down: row.down_bytes,
+      up: row.up_bytes,
+    }));
+    expect(overlayNetworkChartToday(base, report.today, makeLive())).toBe(base);
+
+    const changed = overlayNetworkChartToday(
+      base,
+      report.today,
+      makeLive({ today_up_bytes: 70, today_down_bytes: 80 }),
+    );
+    expect(changed).not.toBe(base);
+    expect(changed).toEqual([
+      base[0],
+      base[1],
+      base[2],
+      { ...base[3], down: 80, up: 70 },
+    ]);
+    expect(changed[0]).toBe(base[0]);
+    expect(changed[3]).not.toBe(base[3]);
+  });
 });
 
 describe("每日明细行", () => {
@@ -421,6 +480,64 @@ describe("每日明细行", () => {
       down_bytes: 80,
     });
     expect(rows.some((row) => row.date === "2026-12-20")).toBe(false);
+  });
+
+  it("实时叠加只替换今日明细行，按可见性插入或移除并复用其他行", () => {
+    const report = makeReport({
+      start: "2026-12-20",
+      end: "2026-12-27",
+      days: [
+        { date: "2026-12-22", up_bytes: 10, down_bytes: 20 },
+        { date: "2026-12-25", up_bytes: 30, down_bytes: 40 },
+      ],
+    });
+    const base = networkTableDays(report, null);
+    expect(overlayNetworkTableToday(base, report, makeLive())).toBe(base);
+
+    const changed = overlayNetworkTableToday(
+      base,
+      report,
+      makeLive({ today_up_bytes: 70, today_down_bytes: 80 }),
+    );
+    expect(changed).not.toBe(base);
+    expect(changed).toEqual([
+      { date: "2026-12-27", up_bytes: 70, down_bytes: 80 },
+      base[1],
+      base[2],
+    ]);
+    expect(changed[1]).toBe(base[1]);
+    expect(changed[2]).toBe(base[2]);
+
+    // Today disappears when live totals roll back to zero.
+    const removed = overlayNetworkTableToday(
+      base,
+      report,
+      makeLive({ today_up_bytes: 0, today_down_bytes: 0 }),
+    );
+    expect(removed).toEqual(base.slice(1));
+    expect(removed[0]).toBe(base[1]);
+
+    // Today is inserted when the report snapshot had no visible row yet.
+    const fresh = makeReport({
+      start: "2026-12-20",
+      end: "2026-12-27",
+      today: { date: "2026-12-27", up_bytes: 0, down_bytes: 0 },
+      days: [{ date: "2026-12-25", up_bytes: 30, down_bytes: 40 }],
+    });
+    const freshBase = networkTableDays(fresh, null);
+    expect(freshBase).toEqual([
+      { date: "2026-12-25", up_bytes: 30, down_bytes: 40 },
+    ]);
+    const inserted = overlayNetworkTableToday(
+      freshBase,
+      fresh,
+      makeLive({ today_up_bytes: 70, today_down_bytes: 80 }),
+    );
+    expect(inserted).toEqual([
+      { date: "2026-12-27", up_bytes: 70, down_bytes: 80 },
+      { date: "2026-12-25", up_bytes: 30, down_bytes: 40 },
+    ]);
+    expect(inserted[1]).toBe(freshBase[0]);
   });
 
   it("今日不在时段内时不追加今日行，超长空时段不发散", () => {

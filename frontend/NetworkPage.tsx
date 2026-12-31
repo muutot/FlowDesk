@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { CSSProperties } from "react";
 import {
   Area,
@@ -19,13 +19,17 @@ import {
   formatRate,
   networkAdapterOptions,
   networkChartDays,
+  networkLiveTotals,
   networkStatusLabel,
   networkTableDays,
   optionSelection,
+  overlayNetworkChartToday,
+  overlayNetworkTableToday,
   selectionLabel,
   selectionOption,
   withLiveToday,
 } from "./network";
+import type { NetworkChartPoint } from "./network";
 import type { NetworkDaily, NetworkReport } from "./types";
 import { isOverOneYear, presetLabel, type RangePreset } from "./lib";
 
@@ -84,6 +88,168 @@ function TrafficTotalCard({
   );
 }
 
+const TrafficTrendPanel = memo(function TrafficTrendPanel({
+  report,
+  loading,
+  error,
+  overYear,
+  chartData,
+  tableRows,
+}: {
+  report: NetworkReport | null;
+  loading: boolean;
+  error: string;
+  overYear: boolean;
+  chartData: NetworkChartPoint[];
+  tableRows: NetworkDaily[];
+}) {
+  const hasTraffic = tableRows.length > 0;
+  return (
+    <Panel
+      className="wide-panel"
+      title="每日流量趋势"
+      eyebrow="DAILY TRAFFIC"
+      hint="按本机日期汇总每日上传与下载字节数（1 KB = 1024 B）。历史只保存每天一行总量，不保存连接明细。"
+      action={
+        report ? (
+          <span className="panel-tag">
+            {report.start.replaceAll("-", ".")} —{" "}
+            {report.end.replaceAll("-", ".")}
+          </span>
+        ) : undefined
+      }
+    >
+      {!report && loading ? (
+        <div className="net-loading">
+          <RefreshCw size={18} className="spinning" />
+          <span>正在读取网络流量记录…</span>
+        </div>
+      ) : report && overYear ? (
+        <Empty
+          text="超过一年的自定义时段不显示每日流量趋势图"
+          detail="缩小日期范围到一年以内即可查看每日流量趋势。"
+        />
+      ) : report && hasTraffic ? (
+        <>
+          <div
+            className="chart net-chart"
+            role="img"
+            aria-label="每日下载与上传流量趋势"
+          >
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart
+                data={chartData}
+                margin={{ top: 12, right: 10, bottom: 2, left: -4 }}
+              >
+                <defs>
+                  <linearGradient id="netDownFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop
+                      offset="0%"
+                      stopColor="var(--blue)"
+                      stopOpacity={0.28}
+                    />
+                    <stop
+                      offset="100%"
+                      stopColor="var(--blue)"
+                      stopOpacity={0}
+                    />
+                  </linearGradient>
+                  <linearGradient id="netUpFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop
+                      offset="0%"
+                      stopColor="var(--gold)"
+                      stopOpacity={0.22}
+                    />
+                    <stop
+                      offset="100%"
+                      stopColor="var(--gold)"
+                      stopOpacity={0}
+                    />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid stroke="var(--grid)" vertical={false} />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fill: "var(--muted)", fontSize: 12 }}
+                  axisLine={false}
+                  tickLine={false}
+                  minTickGap={30}
+                />
+                <YAxis
+                  width={62}
+                  tick={{ fill: "var(--muted)", fontSize: 12 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(value) => formatBytes(Number(value))}
+                />
+                <Tooltip
+                  wrapperClassName="fg-tip-card"
+                  contentStyle={tooltipContentStyle}
+                  labelStyle={tooltipLabelStyle}
+                  itemStyle={tooltipItemStyle}
+                  labelFormatter={(_label, payload) =>
+                    payload?.[0]?.payload?.date ?? String(_label)
+                  }
+                  formatter={(value, name) => [
+                    formatBytes(Number(value)),
+                    name === "down" ? "下载" : "上传",
+                  ]}
+                />
+                <Area
+                  name="down"
+                  type="monotone"
+                  dataKey="down"
+                  stroke="var(--blue)"
+                  strokeWidth={2.2}
+                  fill="url(#netDownFill)"
+                  isAnimationActive={false}
+                />
+                <Area
+                  name="up"
+                  type="monotone"
+                  dataKey="up"
+                  stroke="var(--gold)"
+                  strokeWidth={2}
+                  fill="url(#netUpFill)"
+                  isAnimationActive={false}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+          <div className="chart-legend">
+            <span>
+              <i
+                className="chart-swatch"
+                style={{ background: "var(--blue)" }}
+                aria-hidden="true"
+              />
+              下载（接收）
+            </span>
+            <span>
+              <i
+                className="chart-swatch"
+                style={{ background: "var(--gold)" }}
+                aria-hidden="true"
+              />
+              上传（发送）
+            </span>
+            <small className="chart-legend-note">
+              按本机日期汇总 · 1 KB = 1024 B
+            </small>
+          </div>
+        </>
+      ) : report ? (
+        <Empty
+          text="这个时段还没有网络流量记录"
+          detail="桌面端每 5 秒读取一次网卡累计计数器，并累计到当天的上传/下载总量。"
+        />
+      ) : (
+        <Empty text={error ? "暂时无法读取网络流量" : "还没有网络流量记录"} />
+      )}
+    </Panel>
+  );
+});
+
 export default function NetworkPage({
   report,
   rangePreset,
@@ -98,20 +264,19 @@ export default function NetworkPage({
   const [saving, setSaving] = useState(false);
   const [selectionError, setSelectionError] = useState("");
   const live = demo ? report?.live : (liveFromHook ?? report?.live);
-  const shown = useMemo(
-    () => (report ? withLiveToday(report, live) : null),
-    [report, live],
+  const liveError = live?.error ?? null;
+  const overYear = report ? isOverOneYear(report.start, report.end) : false;
+  // Historical series depend only on the fetched report, which stays stable
+  // between live ticks; today's live totals are patched in by the overlay memos.
+  const baseChartDays = useMemo(
+    () => (report && !overYear ? networkChartDays(report, null) : []),
+    [report, overYear],
   );
-  const overYear = shown ? isOverOneYear(shown.start, shown.end) : false;
-  const chartDays = useMemo(
-    () => (shown && !overYear ? networkChartDays(shown, live) : []),
-    [shown, live, overYear],
-  );
-  const chartData = useMemo(() => {
-    const firstDate = chartDays[0]?.date ?? "";
-    const lastDate = chartDays[chartDays.length - 1]?.date ?? "";
+  const baseChartData = useMemo<NetworkChartPoint[]>(() => {
+    const firstDate = baseChartDays[0]?.date ?? "";
+    const lastDate = baseChartDays[baseChartDays.length - 1]?.date ?? "";
     const multiYear = firstDate.slice(0, 4) !== lastDate.slice(0, 4);
-    return chartDays.map((row) => ({
+    return baseChartDays.map((row) => ({
       date: row.date,
       label: multiYear
         ? row.date.slice(0, 7)
@@ -119,49 +284,53 @@ export default function NetworkPage({
       down: row.down_bytes,
       up: row.up_bytes,
     }));
-  }, [chartDays]);
-  const tableRows = useMemo(
-    () => (shown && !overYear ? networkTableDays(shown, live) : []),
-    [shown, live, overYear],
+  }, [baseChartDays]);
+  const chartData = useMemo(
+    () => overlayNetworkChartToday(baseChartData, report?.today, live),
+    [baseChartData, report?.today, live],
   );
-  // Use the report's range totals directly: for effective spans over one year
-  // the backend omits daily rows, so summing chartDays would show 0 B, and it
-  // also keeps the totals exact while live today bytes are folded in.
-  const rangeTotals = {
-    down_bytes: shown?.range_down_bytes ?? 0,
-    up_bytes: shown?.range_up_bytes ?? 0,
-  };
+  const baseTableRows = useMemo(
+    () => (report && !overYear ? networkTableDays(report, null) : []),
+    [report, overYear],
+  );
+  const tableRows = useMemo(
+    () => overlayNetworkTableToday(baseTableRows, report, live),
+    [baseTableRows, report, live],
+  );
+  const liveTotals = useMemo(
+    () => (report ? networkLiveTotals(report, live) : null),
+    [report, live],
+  );
   const options = useMemo(() => {
-    const base = networkAdapterOptions(shown?.interfaces ?? []);
-    if (shown) {
-      const value = selectionOption(shown.selection);
+    const base = networkAdapterOptions(report?.interfaces ?? []);
+    if (report) {
+      const value = selectionOption(report.selection);
       if (!base.some((option) => option.value === value)) {
         base.push({
           value,
-          label: selectionLabel(shown.selection, shown.interfaces),
+          label: selectionLabel(report.selection, report.interfaces),
         });
       }
     }
     return base;
-  }, [shown]);
-  const hasTraffic = tableRows.length > 0;
+  }, [report]);
   const stateText = demo
     ? "演示数据"
-    : shown
+    : report
       ? networkStatusLabel({
-          enabled: shown.enabled,
-          sampling: shown.sampling,
-          paused: shown.paused,
+          enabled: report.enabled,
+          sampling: report.sampling,
+          paused: report.paused,
           captureEnabled,
         })
       : loading
         ? "正在读取…"
         : "等待采样";
   const idle =
-    !demo && (!shown || shown.paused || !shown.sampling || !shown.enabled);
+    !demo && (!report || report.paused || !report.sampling || !report.enabled);
 
   async function changeSelection(value: string) {
-    if (!shown || saving) return;
+    if (!report || saving) return;
     const next = optionSelection(value);
     setSaving(true);
     setSelectionError("");
@@ -202,13 +371,13 @@ export default function NetworkPage({
             </button>
           </div>
         )}
-        {shown?.live.error && (
+        {liveError && (
           <div className="net-warning" role="alert">
             <Info size={15} />
-            <span>网卡计数器读取失败：{shown.live.error}</span>
+            <span>网卡计数器读取失败：{liveError}</span>
           </div>
         )}
-        {shown && !shown.enabled && (
+        {report && !report.enabled && (
           <div className="net-warning" role="status">
             <Info size={15} />
             <span>
@@ -217,9 +386,9 @@ export default function NetworkPage({
             </span>
           </div>
         )}
-        {shown &&
-          shown.enabled &&
-          !shown.sampling &&
+        {report &&
+          report.enabled &&
+          !report.sampling &&
           captureEnabled !== false &&
           !demo && (
             <div className="net-warning" role="status">
@@ -227,7 +396,7 @@ export default function NetworkPage({
               <span>网络采样器未运行：当前进程未启用采集。</span>
             </div>
           )}
-        {shown?.paused && (
+        {report?.paused && (
           <div className="net-warning" role="status">
             <Info size={15} />
             <span>
@@ -258,165 +427,25 @@ export default function NetworkPage({
           </div>
           <TrafficTotalCard
             label={presetLabel(rangePreset)}
-            down={rangeTotals.down_bytes}
-            up={rangeTotals.up_bytes}
+            down={liveTotals?.range_down_bytes ?? 0}
+            up={liveTotals?.range_up_bytes ?? 0}
           />
           <TrafficTotalCard
             label="累计"
-            down={shown?.total.down_bytes ?? 0}
-            up={shown?.total.up_bytes ?? 0}
+            down={liveTotals?.total_down_bytes ?? 0}
+            up={liveTotals?.total_up_bytes ?? 0}
           />
         </div>
       </Panel>
 
-      <Panel
-        className="wide-panel"
-        title="每日流量趋势"
-        eyebrow="DAILY TRAFFIC"
-        hint="按本机日期汇总每日上传与下载字节数（1 KB = 1024 B）。历史只保存每天一行总量，不保存连接明细。"
-        action={
-          shown ? (
-            <span className="panel-tag">
-              {shown.start.replaceAll("-", ".")} —{" "}
-              {shown.end.replaceAll("-", ".")}
-            </span>
-          ) : undefined
-        }
-      >
-        {!shown && loading ? (
-          <div className="net-loading">
-            <RefreshCw size={18} className="spinning" />
-            <span>正在读取网络流量记录…</span>
-          </div>
-        ) : shown && overYear ? (
-          <Empty
-            text="超过一年的自定义时段不显示每日流量趋势图"
-            detail="缩小日期范围到一年以内即可查看每日流量趋势。"
-          />
-        ) : shown && hasTraffic ? (
-          <>
-            <div
-              className="chart net-chart"
-              role="img"
-              aria-label="每日下载与上传流量趋势"
-            >
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart
-                  data={chartData}
-                  margin={{ top: 12, right: 10, bottom: 2, left: -4 }}
-                >
-                  <defs>
-                    <linearGradient
-                      id="netDownFill"
-                      x1="0"
-                      y1="0"
-                      x2="0"
-                      y2="1"
-                    >
-                      <stop
-                        offset="0%"
-                        stopColor="var(--blue)"
-                        stopOpacity={0.28}
-                      />
-                      <stop
-                        offset="100%"
-                        stopColor="var(--blue)"
-                        stopOpacity={0}
-                      />
-                    </linearGradient>
-                    <linearGradient id="netUpFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop
-                        offset="0%"
-                        stopColor="var(--gold)"
-                        stopOpacity={0.22}
-                      />
-                      <stop
-                        offset="100%"
-                        stopColor="var(--gold)"
-                        stopOpacity={0}
-                      />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid stroke="var(--grid)" vertical={false} />
-                  <XAxis
-                    dataKey="label"
-                    tick={{ fill: "var(--muted)", fontSize: 12 }}
-                    axisLine={false}
-                    tickLine={false}
-                    minTickGap={30}
-                  />
-                  <YAxis
-                    width={62}
-                    tick={{ fill: "var(--muted)", fontSize: 12 }}
-                    axisLine={false}
-                    tickLine={false}
-                    tickFormatter={(value) => formatBytes(Number(value))}
-                  />
-                  <Tooltip
-                    wrapperClassName="fg-tip-card"
-                    contentStyle={tooltipContentStyle}
-                    labelStyle={tooltipLabelStyle}
-                    itemStyle={tooltipItemStyle}
-                    labelFormatter={(_label, payload) =>
-                      payload?.[0]?.payload?.date ?? String(_label)
-                    }
-                    formatter={(value, name) => [
-                      formatBytes(Number(value)),
-                      name === "down" ? "下载" : "上传",
-                    ]}
-                  />
-                  <Area
-                    name="down"
-                    type="monotone"
-                    dataKey="down"
-                    stroke="var(--blue)"
-                    strokeWidth={2.2}
-                    fill="url(#netDownFill)"
-                    isAnimationActive={false}
-                  />
-                  <Area
-                    name="up"
-                    type="monotone"
-                    dataKey="up"
-                    stroke="var(--gold)"
-                    strokeWidth={2}
-                    fill="url(#netUpFill)"
-                    isAnimationActive={false}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            </div>
-            <div className="chart-legend">
-              <span>
-                <i
-                  className="chart-swatch"
-                  style={{ background: "var(--blue)" }}
-                  aria-hidden="true"
-                />
-                下载（接收）
-              </span>
-              <span>
-                <i
-                  className="chart-swatch"
-                  style={{ background: "var(--gold)" }}
-                  aria-hidden="true"
-                />
-                上传（发送）
-              </span>
-              <small className="chart-legend-note">
-                按本机日期汇总 · 1 KB = 1024 B
-              </small>
-            </div>
-          </>
-        ) : shown ? (
-          <Empty
-            text="这个时段还没有网络流量记录"
-            detail="桌面端每 5 秒读取一次网卡累计计数器，并累计到当天的上传/下载总量。"
-          />
-        ) : (
-          <Empty text={error ? "暂时无法读取网络流量" : "还没有网络流量记录"} />
-        )}
-      </Panel>
+      <TrafficTrendPanel
+        report={report}
+        loading={loading}
+        error={error}
+        overYear={overYear}
+        chartData={chartData}
+        tableRows={tableRows}
+      />
 
       <div className="net-detail-grid">
         <Panel
@@ -425,14 +454,14 @@ export default function NetworkPage({
           eyebrow="ADAPTERS"
           hint="自动：优先选择累计流量最大的物理网卡，连续 30 秒无流量且另一张网卡累计更多时切换。全部：汇总所有已连接网卡（VPN/隧道与物理网卡可能重复计数）。指定：只统计所选网卡。"
           action={
-            shown ? (
+            report ? (
               <div className="net-adapter-control">
                 <span className="net-adapter-current">
                   当前策略：
-                  <b>{selectionLabel(shown.selection, shown.interfaces)}</b>
+                  <b>{selectionLabel(report.selection, report.interfaces)}</b>
                 </span>
                 <DropdownSelect
-                  value={selectionOption(shown.selection)}
+                  value={selectionOption(report.selection)}
                   options={options}
                   onChange={(next) => void changeSelection(next)}
                   ariaLabel="网络网卡选择"
@@ -445,7 +474,7 @@ export default function NetworkPage({
             ) : undefined
           }
         >
-          {shown ? (
+          {report ? (
             <>
               {selectionError && (
                 <div className="net-warning" role="alert">
@@ -453,21 +482,21 @@ export default function NetworkPage({
                   <span>{selectionError}</span>
                 </div>
               )}
-              {shown.interfaces.length === 0 ? (
+              {report.interfaces.length === 0 ? (
                 <Empty
                   text="尚未读取到网卡列表"
                   detail={
-                    shown.sampling
+                    report.sampling
                       ? "第一次采样后这里会列出可用网卡。"
                       : "启动采集后第一次采样会读取网卡列表。"
                   }
                 />
               ) : (
                 <ul className="net-adapter-list" aria-label="网卡列表">
-                  {shown.interfaces.map((item) => {
+                  {report.interfaces.map((item) => {
                     const selected =
-                      shown.selection.mode === "specific" &&
-                      shown.selection.adapter === item.id;
+                      report.selection.mode === "specific" &&
+                      report.selection.adapter === item.id;
                     return (
                       <li
                         key={item.id}
@@ -545,7 +574,7 @@ export default function NetworkPage({
                   {tableRows.map((row: NetworkDaily) => (
                     <tr
                       key={row.date}
-                      className={row.date === shown?.today.date ? "today" : ""}
+                      className={row.date === report?.today.date ? "today" : ""}
                     >
                       <th scope="row">{row.date}</th>
                       <td>{formatBytes(row.down_bytes)}</td>

@@ -207,6 +207,8 @@ describe("网络流量桌面接线", () => {
     expect(monitor).toContain("pub const MAX_RATE_GAP_MS: u64 = 60_000;");
     expect(monitor).toContain("pub const AUTO_RESELECT_MS: u64 = 30_000;");
     expect(monitor).toContain("live_tx.receiver_count() > 0");
+    expect(monitor).toContain("fn same_live_state(");
+    expect(monitor).toContain("send_if_modified(");
     expect(monitor).toContain("FreeMibTable(");
     expect(monitor).toContain("GetIfTable2(&mut table)");
     expect(monitor).toContain("NIIF_FILTER_INTERFACE");
@@ -282,8 +284,22 @@ describe("网络流量界面接线", () => {
     expect(floating).toContain("formatRate(");
     expect(floating).toContain("formatBytes(");
     expect(page).toContain("useNetworkLive(!demo)");
-    expect(page).toContain("withLiveToday(report, live)");
-    expect(page).toContain("networkChartDays(shown, live)");
+    expect(page).toContain(
+      "withLiveToday(report, liveFromHook ?? report.live)",
+    );
+    expect(page).toContain("networkChartDays(report, null)");
+    expect(page).toContain("networkTableDays(report, null)");
+    expect(page).toContain("overlayNetworkChartToday(");
+    expect(page).toContain("overlayNetworkTableToday(");
+    expect(page).toContain("networkLiveTotals(");
+    expect(page).toContain("const TrafficTrendPanel = memo(");
+    // 历史日序列与明细只随报告/范围变化，不依赖每秒变化的 live。
+    expect(page).toMatch(
+      /networkChartDays\(report, null\)[\s\S]{0,120}\[report, overYear\]/,
+    );
+    expect(page).toMatch(
+      /networkTableDays\(report, null\)[\s\S]{0,120}\[report, overYear\]/,
+    );
     expect(page).toContain("networkStatusLabel(");
     expect(page).toContain("service.setNetworkSelection(");
     expect(page).toContain("presetLabel(rangePreset)");

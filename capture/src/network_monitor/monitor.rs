@@ -28,6 +28,18 @@ pub struct NetworkMonitor {
     pub(super) finish_lock: Mutex<()>,
 }
 
+fn same_live_state(current: &NetworkLive, next: &NetworkLive) -> bool {
+    current.up_bytes_per_sec == next.up_bytes_per_sec
+        && current.down_bytes_per_sec == next.down_bytes_per_sec
+        && current.today_date == next.today_date
+        && current.today_up_bytes == next.today_up_bytes
+        && current.today_down_bytes == next.today_down_bytes
+        && current.paused == next.paused
+        && current.enabled == next.enabled
+        && current.sampling == next.sampling
+        && current.error == next.error
+}
+
 impl NetworkMonitor {
     pub fn new(
         store_path: &Path,
@@ -134,7 +146,7 @@ pub(super)     fn mono_ms(&self) -> u64 {
         inner.live.today_date = inner.engine.today.date.clone();
         inner.live.today_up_bytes = inner.engine.today.up_bytes;
         inner.live.today_down_bytes = inner.engine.today.down_bytes;
-        self.live_tx.send_replace(inner.live.clone());
+        self.publish_live(inner.live.clone());
     }
 
     pub fn selection(&self) -> NetworkSelection {
@@ -143,6 +155,22 @@ pub(super)     fn mono_ms(&self) -> u64 {
 
     pub fn subscribe_live(&self) -> watch::Receiver<NetworkLive> {
         self.live_tx.subscribe()
+    }
+
+    /// Refresh the watch value without waking subscribers when only `at_ms`
+    /// changed; idle ticks keep identical rates, totals and status flags.
+    pub(super) fn publish_live(&self, live: NetworkLive) {
+        self.live_tx.send_if_modified(|current| {
+            let changed = !same_live_state(current, &live);
+            *current = live;
+            changed
+        });
+    }
+
+    /// Test hook: publish a live snapshot exactly like a sampler tick does.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn publish_live_for_test(&self, live: NetworkLive) {
+        self.publish_live(live);
     }
 
     pub fn live(&self) -> NetworkLive {
@@ -200,7 +228,7 @@ pub(super)     fn current_interval_ms(&self) -> u64 {
             inner.live.sampling = true;
             inner.live.enabled = inner.enabled;
             inner.live.paused = (self.paused)();
-            self.live_tx.send_replace(inner.live.clone());
+            self.publish_live(inner.live.clone());
         }
         let me = self.clone();
         std::thread::spawn(move || me.run_loop());
@@ -267,7 +295,7 @@ pub(super)     fn run_loop(self: Arc<Self>) {
         live.sampling = inner.sampling;
         live.error = Some(err);
         inner.live = live.clone();
-        self.live_tx.send_replace(live);
+        self.publish_live(live);
     }
 
     fn sample_tick(&self, going_to_pause: bool) {
@@ -337,13 +365,13 @@ pub(super)     fn run_loop(self: Arc<Self>) {
                 live.sampling = inner.sampling;
                 live.error = None;
                 inner.live = live.clone();
-                self.live_tx.send_replace(live);
+                self.publish_live(live);
                 if going_to_pause
                     || now_mono.saturating_sub(inner.last_flush_mono_ms) >= FLUSH_INTERVAL_MS
                 {
                     if let Err(err) = Self::flush_locked(&self.store, &mut inner, now_mono) {
                         inner.live.error = Some(err);
-                        self.live_tx.send_replace(inner.live.clone());
+                        self.publish_live(inner.live.clone());
                     }
                 }
             }
@@ -408,7 +436,7 @@ pub(super)     fn flush_locked(store: &NetworkStore, inner: &mut Inner, now_mono
         inner.live.today_date = inner.engine.today().date.clone();
         inner.live.today_up_bytes = inner.engine.today().up_bytes;
         inner.live.today_down_bytes = inner.engine.today().down_bytes;
-        self.live_tx.send_replace(inner.live.clone());
+        self.publish_live(inner.live.clone());
         let mono = self.mono_ms();
         Self::flush_locked(&self.store, &mut inner, mono)
     }
@@ -428,7 +456,7 @@ pub(super)     fn flush_locked(store: &NetworkStore, inner: &mut Inner, now_mono
                 }
                 inner.live.up_bytes_per_sec = 0;
                 inner.live.down_bytes_per_sec = 0;
-                self.live_tx.send_replace(inner.live.clone());
+                self.publish_live(inner.live.clone());
             }
         }
         self.wake();
@@ -490,7 +518,7 @@ pub(super)     fn merged_days_locked(&self, inner: &Inner) -> Result<BTreeMap<St
         inner.live.today_down_bytes = inner.engine.today().down_bytes;
         inner.live.up_bytes_per_sec = 0;
         inner.live.down_bytes_per_sec = 0;
-        self.live_tx.send_replace(inner.live.clone());
+        self.publish_live(inner.live.clone());
         Ok(())
     }
 
