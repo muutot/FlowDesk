@@ -131,32 +131,36 @@ pub(super) fn clean_reminder_lead(value: Option<u32>) -> Result<Option<u32>, Str
 /// Shared import/restore validation. Parse, check the version, repair legacy
 /// fields, then validate every repaired value and the resulting structure and
 /// capacity before a single byte of the live list is touched.
-pub(super) fn validate_import_items(items: &[TodoItem]) -> Result<(), String> {
+pub(super) fn validate_import_items(items: &mut [TodoItem]) -> Result<(), String> {
     check_limits(items)?;
     let ids: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     if ids.len() != items.len() {
         return Err("待办文件包含重复 ID".to_string());
     }
-    for item in items {
-        clean_title(&item.title)?;
-        clean_notes(&item.notes)?;
+    for item in items.iter_mut() {
+        // Write every cleaned value back so imported rows match create/update:
+        // padded repeat rules would otherwise silently disable recurrence, and
+        // duplicate tags would bypass the tag cap because only the discarded
+        // cleaned vec was checked.
+        item.title = clean_title(&item.title)?;
+        item.notes = clean_notes(&item.notes)?;
         check_priority(item.priority)?;
-        clean_tags(item.tags.clone())?;
-        clean_repeat_rule(item.repeat_rule.as_deref())?;
-        clean_duration(item.duration_minutes)?;
+        item.tags = clean_tags(std::mem::take(&mut item.tags))?;
+        item.repeat_rule = clean_repeat_rule(item.repeat_rule.as_deref())?;
+        item.duration_minutes = clean_duration(item.duration_minutes)?;
         if let Some(seconds) = item.reminder_lead_seconds {
             if seconds > MAX_REMINDER_LEAD_SECONDS {
                 return Err("提前提醒不能超过 1 天".to_string());
             }
         }
-        clean_due_date(item.due_date.as_deref())?;
-        clean_planned_date(item.planned_date.as_deref())?;
+        item.due_date = clean_due_date(item.due_date.as_deref())?;
+        item.planned_date = clean_planned_date(item.planned_date.as_deref())?;
         validate_repeat_eligibility(
             item.repeat_rule.as_deref(),
             item.due_date.as_deref(),
             item.parent_id.is_some(),
         )?;
-        clean_due_time(item.due_time.as_deref(), item.due_date.as_deref())?;
+        item.due_time = clean_due_time(item.due_time.as_deref(), item.due_date.as_deref())?;
         if let Some(day) = item.recurrence_anchor_day {
             if !(1..=31).contains(&day) {
                 return Err("重复锚点日期无效".to_string());
@@ -168,8 +172,8 @@ pub(super) fn validate_import_items(items: &[TodoItem]) -> Result<(), String> {
         if item.progress.len() > MAX_PROGRESS_ENTRIES {
             return Err(ERR_TOO_MANY_PROGRESS.to_string());
         }
-        for entry in &item.progress {
-            clean_progress_text(&entry.text)?;
+        for entry in &mut item.progress {
+            entry.text = clean_progress_text(&entry.text)?;
         }
     }
     Ok(())
@@ -187,7 +191,7 @@ pub(super) fn validated_items_with_version(text: &str) -> Result<(u32, Vec<TodoI
         return Err("待办文件版本不支持".to_string());
     }
     repair_loaded_items(&mut parsed.items);
-    validate_import_items(&parsed.items)?;
+    validate_import_items(&mut parsed.items)?;
     Ok((parsed.version, parsed.items))
 }
 
@@ -286,6 +290,11 @@ pub(super) fn repair_loaded_items(items: &mut [TodoItem]) {
         // reject instead of being silently dropped.
         item.due_date = canonicalize_loaded_day(item.due_date.as_deref());
         item.planned_date = canonicalize_loaded_day(item.planned_date.as_deref());
+        item.repeat_rule = item
+            .repeat_rule
+            .take()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         // v7 adds the monthly anchor: older files derive it from the current
         // due date, while newly written files keep their existing anchor.
         if item.recurrence_anchor_day.is_none()

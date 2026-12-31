@@ -344,3 +344,83 @@ fn import_accepts_the_version_stamp_3_4_0_exported() {
         .is_err());
     assert!(s.import_json(r#"{"version":0,"items":[]}"#).is_err());
 }
+
+#[test]
+fn import_normalizes_cleaned_fields_and_keeps_recurrence_working() {
+    let dir = TempDir::new("import-normalized");
+    let s = store(&dir);
+    let repeated_tags: Vec<&str> = vec![" tag "; 9];
+    let payload = serde_json::json!({
+        "version": TODO_SCHEMA_VERSION,
+        "items": [
+            {
+                "id": "daily",
+                "title": "  每天任务  ",
+                "notes": "  备注  ",
+                "done": false,
+                "created_at": "2026-12-15T09:00:00+08:00",
+                "due_date": " 2026-12-09 ",
+                "due_time": "09:30",
+                "repeat_rule": " daily ",
+                "duration_minutes": 0,
+                "tags": repeated_tags,
+                "progress": [{ "at": "2026-12-15T09:00:00+08:00", "text": "  进展  " }]
+            },
+            {
+                "id": "monthly",
+                "title": "每月任务",
+                "done": false,
+                "created_at": "2026-12-15T09:00:00+08:00",
+                "due_date": "2026-01-31",
+                "repeat_rule": " monthly "
+            }
+        ]
+    })
+    .to_string();
+    assert_eq!(s.import_json(&payload).unwrap(), 2);
+    let items = s.list();
+    let daily = items.iter().find(|i| i.id == "daily").unwrap();
+    assert_eq!(daily.title, "每天任务");
+    assert_eq!(daily.notes, "备注");
+    assert_eq!(daily.due_date.as_deref(), Some("2026-12-09"));
+    assert_eq!(daily.due_time.as_deref(), Some("09:30:00"));
+    assert_eq!(daily.repeat_rule.as_deref(), Some("daily"));
+    assert_eq!(daily.duration_minutes, None);
+    assert_eq!(daily.tags, vec!["tag".to_string()], "duplicates drop before the cap check");
+    assert_eq!(daily.progress[0].text, "进展");
+    let monthly = items.iter().find(|i| i.id == "monthly").unwrap();
+    assert_eq!(monthly.repeat_rule.as_deref(), Some("monthly"));
+    assert_eq!(monthly.recurrence_anchor_day, Some(31));
+
+    // Normalized rules must drive the real recurrence path.
+    s.set_done("daily", true).unwrap();
+    let after_daily = s.list();
+    assert!(after_daily
+        .iter()
+        .any(|i| i.id != "daily" && i.due_date.as_deref() == Some("2026-12-10")));
+    s.set_done("monthly", true).unwrap();
+    let after_monthly = s.list();
+    assert!(after_monthly
+        .iter()
+        .any(|i| i.id != "monthly" && i.due_date.as_deref() == Some("2026-02-28")));
+}
+
+#[test]
+fn loaded_padded_repeat_rule_is_normalized_before_recurrence() {
+    let dir = TempDir::new("loaded-repeat-normalized");
+    fs::write(
+        dir.file(),
+        r#"{"version":10,"items":[
+            {"id":"pad","title":"旧重复","done":false,"created_at":"2026-12-01T09:00:00+08:00","due_date":"2026-12-09","repeat_rule":" daily "}
+        ]}"#,
+    )
+    .unwrap();
+    let s = store(&dir);
+    let items = s.list();
+    assert_eq!(items[0].repeat_rule.as_deref(), Some("daily"));
+    s.set_done("pad", true).unwrap();
+    assert!(s
+        .list()
+        .iter()
+        .any(|i| i.due_date.as_deref() == Some("2026-12-10")));
+}
