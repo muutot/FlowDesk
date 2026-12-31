@@ -36,6 +36,7 @@ import {
 import { useReportAnalytics } from "./useReportAnalytics";
 import { useAppsView } from "./useAppsView";
 import { useDesktopSettings } from "./useDesktopSettings";
+import { useConfigSettings } from "./useConfigSettings";
 import { useDesktopErrorEvents } from "./useDesktopErrorEvents";
 import { runDesktopSmokeTest } from "./smokeTest";
 import {
@@ -176,6 +177,7 @@ export default function App() {
     setPanelHasSaved,
     panelReady,
   } = useDesktopSettings(act);
+  const configSettings = useConfigSettings(!panelMode);
   useDesktopErrorEvents(setToast);
   useEffect(() => {
     if (!toast) return;
@@ -400,6 +402,7 @@ export default function App() {
                 onExportNetworkTraffic: exportNetworkTraffic,
               }}
               privacy={{ onQuitRequest: () => setModal("quit") }}
+              config={configSettings}
               foreground={foreground}
               appIcons={appIcons}
               refreshData={refreshData}

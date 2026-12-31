@@ -48,6 +48,7 @@ export {
   commitTodosImport,
   restoreTodosSnapshot,
 } from "./service/todosTransfer";
+export type { AppConfig, ConfigSnapshot } from "./config";
 export type {
   ReminderSettings,
   PanelPlacement,
@@ -63,6 +64,8 @@ export {
   getPanelPlacement,
   setPanelRemember,
   resetPanelPlacement,
+  getConfig,
+  saveConfig,
 } from "./service/settings";
 export { demoMyDayState, demoSavedFilters } from "./service/demo/todoFixtures";
 export {

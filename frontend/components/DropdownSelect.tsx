@@ -56,6 +56,8 @@ export function DropdownSelect<T extends string | number>({
   searchable = false,
   searchPlaceholder,
   menuMinWidth = 180,
+  ariaInvalid = false,
+  ariaDescribedBy,
 }: {
   value: T;
   options: { value: T; label: string }[];
@@ -67,6 +69,8 @@ export function DropdownSelect<T extends string | number>({
   searchPlaceholder?: string;
   /** Minimum menu width in px for long option labels (clamped to the viewport). */
   menuMinWidth?: number;
+  ariaInvalid?: boolean;
+  ariaDescribedBy?: string;
 }) {
   const listboxId = useId();
   const [open, setOpen] = useState(false);
@@ -361,6 +365,8 @@ export function DropdownSelect<T extends string | number>({
         aria-controls={listboxId}
         aria-activedescendant={activeOptionId}
         aria-label={ariaLabel}
+        aria-invalid={ariaInvalid ? true : undefined}
+        aria-describedby={ariaDescribedBy}
         onClick={() => (open ? closeMenu() : openMenu())}
         onKeyDown={onTriggerKeyDown}
       >

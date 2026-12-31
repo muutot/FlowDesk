@@ -75,6 +75,11 @@ pub struct Runtime {
     network_stop: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     pub config: Config,
     pub data_dir: PathBuf,
+    /// How this runtime resolves its data root; the config editor uses it to
+    /// keep isolated verification runs from hardening temp paths.
+    mode: RuntimeMode,
+    /// Serializes preferences-editor saves of `config.json`.
+    config_save: Mutex<()>,
     /// Pending import checkpoint, mirrored to `data_dir/import_journal.json`
     /// when `data_dir` is available so a retry after restart is also safe.
     import_journal: Mutex<Option<ImportJournal>>,

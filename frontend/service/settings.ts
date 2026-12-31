@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { AppConfig, ConfigSnapshot } from "../config";
 import { desktop } from "./runtime";
 
 export type TraySettings = {
@@ -62,4 +63,13 @@ export async function setPanelRemember(enabled: boolean): Promise<void> {
 export async function resetPanelPlacement(): Promise<void> {
   if (!desktop) return;
   return invoke("reset_panel_placement");
+}
+/** Raw `config.json` for the Preferences editor; `null` in browser preview. */
+export async function getConfig(): Promise<ConfigSnapshot | null> {
+  if (!desktop) return null;
+  return invoke<ConfigSnapshot>("get_config");
+}
+export async function saveConfig(config: AppConfig): Promise<AppConfig> {
+  if (!desktop) throw new Error("请在 FlowDesk 桌面端保存 config.json");
+  return invoke<AppConfig>("save_config", { config });
 }

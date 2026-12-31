@@ -28,6 +28,8 @@ pub(crate) fn runtime_with_db(db: Database) -> Runtime {
         network_stop: Mutex::new(None),
         config: Config::default(),
         data_dir: PathBuf::new(),
+        mode: RuntimeMode::TestIsolated,
+        config_save: Mutex::new(()),
         import_journal: Mutex::new(None),
         last_save_error: Mutex::new(None),
         last_saved: Mutex::new(None),

@@ -12,6 +12,7 @@ import StorageSettings, {
 } from "./StorageSettings";
 import BackupSettings, { type BackupSettingsProps } from "./BackupSettings";
 import PrivacySettings, { type PrivacySettingsProps } from "./PrivacySettings";
+import ConfigSettings, { type ConfigSettingsProps } from "./ConfigSettings";
 import type { ForegroundReport } from "./types";
 
 export const settingsTabs = [
@@ -21,6 +22,7 @@ export const settingsTabs = [
   { key: "backup", label: "数据备份" },
   { key: "categories", label: "应用分类" },
   { key: "privacy", label: "隐私" },
+  { key: "advanced", label: "高级配置" },
 ] as const;
 export type SettingsTab = (typeof settingsTabs)[number]["key"];
 
@@ -34,6 +36,7 @@ export interface SettingsPageProps {
   storage: StorageSettingsProps;
   backup: BackupSettingsProps;
   privacy: PrivacySettingsProps;
+  config: ConfigSettingsProps;
   foreground: ForegroundReport | null;
   appIcons: Record<string, string>;
   refreshData: () => void;
@@ -47,6 +50,7 @@ export default function SettingsPage({
   storage,
   backup,
   privacy,
+  config,
   foreground,
   appIcons,
   refreshData,
@@ -86,6 +90,9 @@ export default function SettingsPage({
         )}
         {settingsTab === "privacy" && (
           <PrivacySettings {...privacy} />
+        )}
+        {settingsTab === "advanced" && (
+          <ConfigSettings {...config} />
         )}
         {settingsTab === "categories" && (
           <Panel

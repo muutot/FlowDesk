@@ -44,6 +44,7 @@ pub use model::ImportMode;
 pub use model::DayBase;
 pub use export::ExportProgress;
 pub use backend::DatabaseBackend;
+pub use sqlite::validate_table_name;
 
 pub(crate) use export::{update_export_progress, write_json_str};
 pub(crate) use validate::{

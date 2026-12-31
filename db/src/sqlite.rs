@@ -45,9 +45,30 @@ pub struct SqliteBackend {
     cache: RefCell<ColumnCache>,
 }
 
+/// Validate a configured SQLite table name with the same rules
+/// [`SqliteBackend::new`] enforces before it panics during startup, so the
+/// config editor can reject a bad name before writing it. Besides the
+/// identifier rules, the name must be usable unquoted in `CREATE TABLE`:
+/// SQLite rejects many reserved keywords there and reserves the `sqlite_`
+/// prefix, so an in-memory statement check mirrors the schema creation that
+/// would otherwise fail on the next launch.
+pub fn validate_table_name(name: &str) -> Result<(), String> {
+    validate_identifier(name, "table name")?;
+    if name.len() >= 7 && name[..7].eq_ignore_ascii_case("sqlite_") {
+        return Err("SQLite table name cannot start with the reserved 'sqlite_' prefix".into());
+    }
+    let conn = Connection::open_in_memory()
+        .map_err(|e| format!("SQLite table name validation failed: {e}"))?;
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {name} (date TEXT PRIMARY KEY)"
+    ))
+    .map_err(|e| format!("SQLite table name '{name}' is not usable in CREATE TABLE: {e}"))?;
+    Ok(())
+}
+
 impl SqliteBackend {
     pub fn new(cfg: &SqliteConfig) -> Self {
-        validate_identifier(&cfg.table, "table name").unwrap_or_else(|e| panic!("{}", e));
+        validate_table_name(&cfg.table).unwrap_or_else(|e| panic!("{}", e));
         let conn = Connection::open(&cfg.path)
             .unwrap_or_else(|e| panic!("数据库 {} 打开失败：{e}", cfg.path));
         crate::storage::verify_writable(&conn, &cfg.path).unwrap_or_else(|e| panic!("{e}"));

@@ -6166,3 +6166,107 @@ main:has(> .calendar-fill) {
   transition: color .16s ease, background .16s ease;
 }
 .panel-hint:hover, .panel-hint:focus-visible { color: var(--text); background: rgb(var(--glass-rgb) / var(--glass-fill-icon)); }
+
+/* 偏好设置 → 高级配置：直接编辑 config.json 的全部字段。字段沿用设置页的
+   表单密度，键名以小号等宽字标注，保存栏吸附在视口底部。 */
+.config-intro {
+  position: relative; z-index: 2;
+  margin: 0 0 12px;
+  color: var(--muted); font-size: var(--font-caption); line-height: 1.6;
+}
+.config-grid {
+  position: relative; z-index: 2;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 14px;
+}
+.config-field { position: relative; z-index: 2; }
+.config-wide { grid-column: 1 / -1; }
+.config-field-label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
+  min-width: 0;
+}
+.config-key {
+  padding: 0 5px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+  color: var(--muted);
+  font-family: var(--font-mono); font-size: var(--font-caption); line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.config-field-error {
+  display: block;
+  color: var(--accent-rose-text);
+  font-size: var(--font-caption); line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.config-field textarea:disabled { opacity: .45; cursor: not-allowed; }
+.config-secret-row { display: flex; align-items: stretch; gap: 6px; min-width: 0; }
+.todo-field > span.config-secret-row { color: inherit; font-size: inherit; }
+.config-secret-row input { flex: 1 1 auto; min-width: 0; }
+.config-reveal {
+  display: inline-grid; place-items: center; flex: 0 0 auto;
+  width: 36px; min-height: 36px; padding: 0;
+  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+  color: var(--muted);
+}
+.config-reveal:hover:not(:disabled) {
+  color: var(--text);
+  background: rgb(var(--glass-rgb) / var(--glass-fill));
+}
+.config-switch-row { position: relative; z-index: 2; }
+.config-switch-row b { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.config-switch-row p {
+  margin-top: 3px;
+  color: var(--faint); font-size: var(--font-caption); line-height: 1.45;
+}
+.config-section {
+  position: relative; z-index: 2;
+  margin-top: 2px; padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+.config-section-title { margin: 0; color: var(--text); font-size: var(--font-small); font-weight: 600; }
+.config-section-copy {
+  margin: 4px 0 8px;
+  color: var(--faint); font-size: var(--font-caption); line-height: 1.5;
+}
+.config-section .setting-row:last-child { border-bottom: 0; }
+.config-preview-note {
+  position: relative; z-index: 2;
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+  color: var(--muted); font-size: var(--font-caption); line-height: 1.5;
+}
+.config-preview-note svg { flex: 0 0 auto; margin-top: 2px; color: var(--gold-text); }
+.config-loading { position: relative; z-index: 2; color: var(--muted); font-size: var(--font-caption); }
+.config-save-bar {
+  position: sticky; bottom: 12px; z-index: 5;
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 12px 16px;
+  border: 1px solid var(--border); border-radius: var(--radius-lg);
+  background: var(--tooltip);
+  box-shadow: 0 10px 28px rgba(3, 11, 14, .28);
+}
+.config-save-info { display: flex; flex-direction: column; gap: 3px; flex: 1 1 280px; min-width: 0; }
+.config-save-info > b { font-size: var(--font-caption); font-weight: 600; }
+.config-save-note { color: var(--muted); font-size: var(--font-caption); line-height: 1.45; }
+.config-save-path {
+  color: var(--faint);
+  font-family: var(--font-mono); font-size: var(--font-caption);
+  overflow-wrap: anywhere;
+}
+.config-save-status {
+  color: var(--muted);
+  font-size: var(--font-caption); line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.config-save-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.config-save-actions .secondary-button, .config-save-actions .primary-button { min-height: 36px; }
+@media (max-width: 560px) {
+  .config-grid { grid-template-columns: 1fr; }
+  .config-wide { grid-column: auto; }
+}

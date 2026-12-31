@@ -59,6 +59,9 @@ impl Runtime {
                         harden_private_path(&device_id_path);
                     }
                 }
+                if mode != RuntimeMode::TestIsolated {
+                    reconcile_pending_target_change(&dir, &config);
+                }
                 let db = Database::connect(&config.database, Some(&dir))
                     .map_err(|e| format!("数据库配置无效: {}", e))?;
                 let data = MonitorData::new(&db).map_err(|e| {
@@ -130,6 +133,8 @@ impl Runtime {
             network_stop: Mutex::new(network_stop),
             config,
             data_dir,
+            mode,
+            config_save: Mutex::new(()),
             import_journal: Mutex::new(None),
             last_save_error: Mutex::new(None),
             last_saved: Mutex::new(None),

@@ -860,3 +860,27 @@ fn upsert_day_snapshot_lowers_peak() {
         Some((100, 80))
     );
 }
+
+#[test]
+fn validate_table_name_rejects_reserved_keywords_and_sqlite_prefix() {
+    assert!(validate_table_name("daily_stats").is_ok());
+    for name in [
+        "order",
+        "ORDER",
+        "select",
+        "group",
+        "table",
+        "returning",
+        "sqlite_stats",
+        "SQLITE_stats",
+    ] {
+        assert!(
+            validate_table_name(name).is_err(),
+            "{name} must be rejected before SQLite schema creation"
+        );
+    }
+    // Names that only look reserved still work in unquoted CREATE TABLE.
+    assert!(validate_table_name("key").is_ok());
+    assert!(validate_table_name("temp").is_ok());
+    assert!(validate_table_name("bad-name").is_err());
+}

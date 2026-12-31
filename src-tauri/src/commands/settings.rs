@@ -1,7 +1,9 @@
 use crate::placement::PanelPlacementState;
 use crate::reminders::ReminderState;
 use crate::startup;
+use crate::state::DesktopState;
 use crate::tray::{TraySettings, TraySettingsState};
+use flowdesk::config::Config;
 use flowdesk::todo_reminder;
 use serde_json::Value;
 
@@ -96,4 +98,32 @@ pub(crate) fn reset_panel_placement(state: tauri::State<'_, PanelPlacementState>
         value.width = None;
         value.height = None;
     })
+}
+/// Raw `config.json` for the preferences editor. Relative database and log
+/// paths are returned as persisted (not the resolved runtime snapshot) so
+/// saving them back keeps a portable directory movable.
+#[tauri::command]
+pub(crate) async fn get_config(state: tauri::State<'_, DesktopState>) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = rt.persisted_config()?;
+        Ok(serde_json::json!({
+            "path": rt.config_file().to_string_lossy(),
+            "config": config,
+        }))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+/// Validate and atomically save `config.json`. The running runtime keeps its
+/// startup snapshot, so the new values take effect after a restart.
+#[tauri::command]
+pub(crate) async fn save_config(
+    state: tauri::State<'_, DesktopState>,
+    config: Config,
+) -> Result<Config, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.save_persisted_config(&config))
+        .await
+        .map_err(|e| e.to_string())?
 }

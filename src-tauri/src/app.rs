@@ -155,6 +155,8 @@ pub(crate) fn run() {
             commands::settings::get_panel_placement,
             commands::settings::set_panel_remember,
             commands::settings::reset_panel_placement,
+            commands::settings::get_config,
+            commands::settings::save_config,
             commands::windows::open_overview_panel,
             commands::windows::hide_overview_panel,
             commands::windows::show_main_window,
