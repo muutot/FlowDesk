@@ -1,4 +1,5 @@
 use super::*;
+use crate::DayRow;
 
 impl DatabaseBackend for SqliteBackend {
     fn backend_type(&self) -> BackendType {
@@ -91,6 +92,34 @@ impl DatabaseBackend for SqliteBackend {
             out.insert(date, map);
         }
         Ok(out)
+    }
+
+    fn read_day_rows(&self, dates: &[String]) -> Result<Vec<DayRow>, String> {
+        if dates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut sorted = dates.to_vec();
+        sorted.sort();
+        let start = sorted.first().expect("non-empty dates").clone();
+        let end = sorted.last().expect("non-empty dates").clone();
+        // Four local range queries total instead of three per date, so the
+        // startup backup-sync read stays fast even with years of history.
+        let counts_by_day = self.get_stats_by_day(&start, &end)?;
+        let peaks_by_day: HashMap<String, (u64, u64)> = self
+            .get_daily_summary_range(&start, &end)?
+            .into_iter()
+            .map(|(date, kps, cps)| (date, (kps, cps)))
+            .collect();
+        let apps_by_day = self.get_daily_app_stats_by_day(&start, &end)?;
+        Ok(sorted
+            .into_iter()
+            .map(|date| DayRow {
+                counts: counts_by_day.get(&date).cloned().unwrap_or_default(),
+                peaks: peaks_by_day.get(&date).copied().unwrap_or((0, 0)),
+                apps: apps_by_day.get(&date).cloned().unwrap_or_default(),
+                date,
+            })
+            .collect())
     }
 
     fn get_daily_app_stats_by_day(

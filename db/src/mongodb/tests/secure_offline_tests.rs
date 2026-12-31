@@ -544,6 +544,47 @@ fn summary_replace_update_uses_set_not_max() {
 }
 
 #[test]
+fn secure_snapshot_write_waves_are_concurrent_but_bounded() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let active = std::sync::Arc::new(AtomicUsize::new(0));
+    let max_active = std::sync::Arc::new(AtomicUsize::new(0));
+    let completed = std::sync::Arc::new(AtomicUsize::new(0));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let total = SNAPSHOT_WRITE_CONCURRENCY * 3;
+    rt.block_on(run_bounded_writes(
+        (0..total).collect::<Vec<_>>(),
+        SNAPSHOT_WRITE_CONCURRENCY,
+        |_| {
+            let active = active.clone();
+            let max_active = max_active.clone();
+            let completed = completed.clone();
+            async move {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                max_active.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(2)).await;
+                active.fetch_sub(1, Ordering::SeqCst);
+                completed.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+        },
+    ))
+    .unwrap();
+    assert_eq!(completed.load(Ordering::SeqCst), total);
+    assert_eq!(active.load(Ordering::SeqCst), 0);
+    assert!(
+        max_active.load(Ordering::SeqCst) > 1,
+        "snapshot writes must overlap instead of running serially"
+    );
+    assert!(
+        max_active.load(Ordering::SeqCst) <= SNAPSHOT_WRITE_CONCURRENCY,
+        "snapshot write fan-out must stay bounded"
+    );
+}
+
+#[test]
 fn applied_app_entries_roundtrip() {
     let apps = HashMap::from([
         ("code.exe".to_string(), (10u64, 2u64)),

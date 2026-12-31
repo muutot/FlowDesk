@@ -1,9 +1,182 @@
 use super::*;
+use std::collections::BTreeMap;
+
+/// Persisted record of full-day rows that already reached the configured
+/// SQLite-primary backup. Keyed by date and bound to the primary+backup
+/// identity so a new backup instance never skips its initial full copy.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct BackupSyncWatermark {
+    identity: String,
+    #[serde(default)]
+    fingerprints: BTreeMap<String, String>,
+}
+
+/// Stable content fingerprint for one day's full snapshot (counts, peaks and
+/// app attribution). The fingerprint never stores raw labels or app names.
+fn snapshot_fingerprint(row: &DayRow) -> String {
+    fn feed(hash: &mut u64, bytes: &[u8]) {
+        *hash ^= bytes.len() as u64;
+        *hash = hash.wrapping_mul(0x100000001b3);
+        for byte in bytes {
+            *hash ^= *byte as u64;
+            *hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut counts: Vec<(&String, &u64)> = row.counts.iter().collect();
+    counts.sort_by(|a, b| a.0.cmp(b.0));
+    feed(&mut hash, b"counts");
+    feed(&mut hash, &(counts.len() as u64).to_le_bytes());
+    for (label, value) in counts {
+        feed(&mut hash, label.as_bytes());
+        feed(&mut hash, &value.to_le_bytes());
+    }
+    let mut apps: Vec<(&String, &(u64, u64))> = row.apps.iter().collect();
+    apps.sort_by(|a, b| a.0.cmp(b.0));
+    feed(&mut hash, b"apps");
+    feed(&mut hash, &(apps.len() as u64).to_le_bytes());
+    for (app, (keys, clicks)) in apps {
+        feed(&mut hash, app.as_bytes());
+        feed(&mut hash, &keys.to_le_bytes());
+        feed(&mut hash, &clicks.to_le_bytes());
+    }
+    feed(&mut hash, b"peaks");
+    feed(&mut hash, &row.peaks.0.to_le_bytes());
+    feed(&mut hash, &row.peaks.1.to_le_bytes());
+    format!("{hash:016x}")
+}
 
 impl Database {
+    fn backup_watermark_path(&self) -> Option<PathBuf> {
+        self.journal_path
+            .as_deref()
+            .map(|path| path.with_file_name("backup_sync_watermark.json"))
+    }
+
+    fn load_backup_watermark(&self) -> BackupSyncWatermark {
+        let Some(path) = self.backup_watermark_path() else {
+            return BackupSyncWatermark::default();
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return BackupSyncWatermark::default();
+            }
+            Err(e) => {
+                twarn!(
+                    "database",
+                    "Failed to read backup sync watermark {}: {}",
+                    path.display(),
+                    e
+                );
+                return BackupSyncWatermark::default();
+            }
+        };
+        match serde_json::from_str::<BackupSyncWatermark>(&text) {
+            Ok(watermark) if watermark.identity == self.journal_identity() => watermark,
+            Ok(_) => {
+                tinfo!(
+                    "database",
+                    "Ignoring backup sync watermark for a different target"
+                );
+                BackupSyncWatermark::default()
+            }
+            Err(e) => {
+                twarn!(
+                    "database",
+                    "Ignoring corrupt backup sync watermark {}: {}",
+                    path.display(),
+                    e
+                );
+                BackupSyncWatermark::default()
+            }
+        }
+    }
+
+    fn persist_backup_watermark(&self, fingerprints: BTreeMap<String, String>) {
+        let Some(path) = self.backup_watermark_path() else {
+            return;
+        };
+        let watermark = BackupSyncWatermark {
+            identity: self.journal_identity(),
+            fingerprints,
+        };
+        let text = match serde_json::to_string(&watermark) {
+            Ok(text) => text,
+            Err(e) => {
+                twarn!(
+                    "database",
+                    "Failed to serialize backup sync watermark: {}",
+                    e
+                );
+                return;
+            }
+        };
+        let tmp = path.with_extension("json.tmp");
+        let write_result = (|| -> std::io::Result<()> {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(text.as_bytes())?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(e) = write_result {
+            twarn!(
+                "database",
+                "Failed to write backup sync watermark {}: {}",
+                tmp.display(),
+                e
+            );
+            return;
+        }
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            twarn!(
+                "database",
+                "Failed to commit backup sync watermark {}: {}",
+                path.display(),
+                e
+            );
+        }
+    }
+
+    /// Write a batch of full-day rows to a remote backup. Callers hand over
+    /// all rows at once so the backend can issue bounded concurrent writes
+    /// instead of 3-4 serial round trips per date.
+    fn write_remote_backup_rows(
+        backup: &dyn DatabaseBackend,
+        rows: &[DayRow],
+    ) -> Result<(usize, usize), String> {
+        if rows.is_empty() {
+            return Ok((0, 0));
+        }
+        let keys: usize = rows.iter().map(|row| row.counts.len()).sum();
+        let count = rows.len();
+        backup.ensure_ready()?;
+        backup.upsert_day_snapshots(rows)?;
+        Ok((keys, count))
+    }
+
+    /// Record the complete current primary day set as pending and mark the
+    /// database degraded, matching the old first-failure fail-fast contract.
+    fn fail_initial_sync(&mut self, dates: &[String], backup_remote: bool, error: &str) {
+        twarn!("database", "Initial sync failed: {}", error);
+        if backup_remote {
+            self.mark_remote_failure();
+        }
+        self.disconnected = true;
+        for date in dates {
+            self.dirty_dates.insert(date.clone());
+        }
+        let _ = self.persist_sync_state();
+        twarn!(
+            "database",
+            "Initial sync stopped after failure; {} date(s) queued",
+            dates.len()
+        );
+    }
+
     /// Full sync all primary data to backup on startup if `sync_on_start` is enabled.
     /// Used when switching to a new backup instance that already has data.
-    pub(super) fn maybe_initial_sync(&mut self, db_cfg: &DatabaseConfig) {
+    pub(crate) fn maybe_initial_sync(&mut self, db_cfg: &DatabaseConfig) {
         // `sqlite.backup` describes the SQLite-primary -> MongoDB backup
         // topology only. A MongoDB primary uses `mongodb.fallback` instead.
         if self.inner.backend_type() != BackendType::Sqlite {
@@ -24,7 +197,7 @@ impl Database {
         }
         tinfo!(
             "database",
-            "Initial sync: pushing all data to backup ({})...",
+            "Initial sync: checking backup ({})...",
             backup.target
         );
         let dates = match self.inner.get_dates() {
@@ -35,20 +208,16 @@ impl Database {
             }
         };
         let backup_remote = self.backup_is_remote();
+        if backup_remote {
+            self.initial_sync_remote_backup(&dates);
+            return;
+        }
         let ready = match self.fallback.as_ref() {
             Some(fb) => fb.ensure_ready(),
             None => return,
         };
         if let Err(e) = ready {
-            twarn!("database", "Initial sync: backup unavailable: {}", e);
-            if backup_remote {
-                self.mark_remote_failure();
-            }
-            self.disconnected = true;
-            for date in &dates {
-                self.dirty_dates.insert(date.clone());
-            }
-            let _ = self.persist_sync_state();
+            self.fail_initial_sync(&dates, backup_remote, &e);
             return;
         }
         let mut total = 0usize;
@@ -94,6 +263,63 @@ impl Database {
         );
     }
 
+    /// Remote-backup initial sync: read the local primary rows once, skip
+    /// rows whose fingerprint already matches the persisted watermark, and
+    /// push the remainder through the backend's batched/concurrent writer.
+    fn initial_sync_remote_backup(&mut self, dates: &[String]) {
+        let rows = match self.inner.read_day_rows(dates) {
+            Ok(rows) => rows,
+            Err(e) => {
+                // Local primary read failure: queue every date for retry, but
+                // do not blame the remote circuit breaker.
+                self.fail_initial_sync(dates, false, &e);
+                return;
+            }
+        };
+        let watermark = self.load_backup_watermark();
+        let mut fingerprints = BTreeMap::new();
+        let mut pending = Vec::new();
+        for row in rows {
+            let fingerprint = snapshot_fingerprint(&row);
+            if watermark.fingerprints.get(&row.date) != Some(&fingerprint) {
+                pending.push(row.clone());
+            }
+            fingerprints.insert(row.date, fingerprint);
+        }
+        if pending.is_empty() {
+            if fingerprints != watermark.fingerprints {
+                self.persist_backup_watermark(fingerprints);
+            }
+            tinfo!(
+                "database",
+                "Initial sync skipped: backup already up to date ({} dates)",
+                dates.len()
+            );
+            return;
+        }
+        let result = match self.fallback.as_ref() {
+            Some(fb) => Self::write_remote_backup_rows(fb.as_ref(), &pending),
+            None => return,
+        };
+        match result {
+            Ok((total, count)) => {
+                self.persist_backup_watermark(fingerprints);
+                tinfo!(
+                    "database",
+                    "Initial sync complete: synced {} keys across {} changed dates ({} total)",
+                    total,
+                    count,
+                    dates.len()
+                );
+            }
+            Err(e) => {
+                // The batch may have partially landed. Queue every current
+                // date so the normal reconnect pass repairs the backup with
+                // idempotent full-day snapshots.
+                self.fail_initial_sync(dates, true, &e);
+            }
+        }
+    }
 }
 
 impl Database {
@@ -227,19 +453,13 @@ impl Database {
                     // hand the whole set to the remote backend as one batch so
                     // reconnect cost does not scale as 6 remote round trips
                     // per dirty date.
-                    let batch_result: Result<(usize, usize), String> = self
-                        .inner
-                        .read_day_rows(&dirty)
-                        .and_then(|rows| {
-                            let keys: usize = rows.iter().map(|r| r.counts.len()).sum();
-                            let count = rows.len();
+                    let batch_result: Result<(usize, usize), String> =
+                        self.inner.read_day_rows(&dirty).and_then(|rows| {
                             let fb = self
                                 .fallback
                                 .as_ref()
                                 .expect("checked fallback is_some");
-                            fb.ensure_ready()
-                                .and_then(|()| fb.upsert_day_snapshots(&rows))
-                                .map(|()| (keys, count))
+                            Self::write_remote_backup_rows(fb.as_ref(), &rows)
                         });
                     match batch_result {
                         Ok((total, count)) => {

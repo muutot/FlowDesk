@@ -449,6 +449,112 @@ pub(super) fn sync_on_start_stops_on_first_failure_and_queues_dates() {
 }
 
 #[test]
+pub(super) fn initial_sync_batches_remote_rows_and_uses_watermark() {
+    use flowdesk_common::config::BackupConfig;
+    let dir = temp_data_dir("sync-start-watermark");
+    let cfg = DatabaseConfig {
+        backend: "sqlite".into(),
+        sqlite: SqliteConfig {
+            path: "primary.sqlite".into(),
+            table: "daily_stats".into(),
+            backup: Some(BackupConfig {
+                enable: true,
+                target: "mongodb".into(),
+                sync_on_start: true,
+                sync_mode: Default::default(),
+            }),
+        },
+        mongodb: MongoConfig::default(),
+    };
+    let seed = |primary: &FakeBackend| {
+        for day in 1..=6u64 {
+            primary.seed_day(
+                &format!("2024-09-0{day}"),
+                HashMap::from([("a".into(), day)]),
+                Some((day, day + 1)),
+                HashMap::new(),
+            );
+        }
+    };
+
+    let primary = FakeBackend::new(BackendType::Sqlite);
+    let backup = FakeBackend::new(BackendType::MongoDb);
+    seed(&primary);
+    {
+        let mut db = Database::connect_with_backends_for_test(
+            Box::new(primary.clone()),
+            Some(Box::new(backup.clone())),
+            Some(&dir),
+        )
+        .unwrap();
+        db.maybe_initial_sync(&cfg);
+    }
+    assert_eq!(
+        primary.batch_read_calls(),
+        1,
+        "initial sync must read all local rows in one batch call"
+    );
+    assert_eq!(
+        backup.batch_write_calls(),
+        1,
+        "initial sync must write all remote rows in one batch call"
+    );
+    assert_eq!(backup.write_calls(), 6);
+    assert_eq!(backup.day("2024-09-06").get("a"), Some(&6));
+    assert_eq!(
+        backup.state.lock().unwrap().summaries.get("2024-09-06"),
+        Some(&(6, 7))
+    );
+    assert!(dir.join("backup_sync_watermark.json").exists());
+
+    // Same primary content and backup target on a second connect: the
+    // watermark skips the remote write phase entirely.
+    let primary_again = FakeBackend::new(BackendType::Sqlite);
+    let backup_again = FakeBackend::new(BackendType::MongoDb);
+    seed(&primary_again);
+    {
+        let mut db = Database::connect_with_backends_for_test(
+            Box::new(primary_again.clone()),
+            Some(Box::new(backup_again.clone())),
+            Some(&dir),
+        )
+        .unwrap();
+        db.maybe_initial_sync(&cfg);
+    }
+    assert_eq!(
+        backup_again.batch_write_calls(),
+        0,
+        "unchanged rows must not be re-pushed on the next startup"
+    );
+    assert_eq!(backup_again.write_calls(), 0);
+
+    // A changed day is the only row re-pushed while the watermark stays
+    // valid for the rest of the primary history.
+    let primary_changed = FakeBackend::new(BackendType::Sqlite);
+    let backup_changed = FakeBackend::new(BackendType::MongoDb);
+    seed(&primary_changed);
+    primary_changed.seed_day(
+        "2024-09-06",
+        HashMap::from([("a".into(), 60)]),
+        Some((60, 61)),
+        HashMap::new(),
+    );
+    {
+        let mut db = Database::connect_with_backends_for_test(
+            Box::new(primary_changed.clone()),
+            Some(Box::new(backup_changed.clone())),
+            Some(&dir),
+        )
+        .unwrap();
+        db.maybe_initial_sync(&cfg);
+    }
+    assert_eq!(backup_changed.batch_write_calls(), 1);
+    assert_eq!(backup_changed.write_calls(), 1);
+    assert_eq!(backup_changed.day("2024-09-06").get("a"), Some(&60));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 pub(super) fn sync_date_to_replaces_lowered_peak() {
     let src = FakeBackend::new(BackendType::Sqlite);
     src.seed_day(

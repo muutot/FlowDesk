@@ -1,5 +1,31 @@
 use super::*;
 
+/// Maximum number of snapshot write operations kept in flight per backup
+/// write wave. Keeps remote fan-out bounded while amortizing RTTs across days.
+pub(super) const SNAPSHOT_WRITE_CONCURRENCY: usize = 32;
+
+/// Run async write operations with bounded concurrency, starting the next
+/// operation as soon as a slot frees instead of waiting for a fixed chunk's
+/// slowest member.
+pub(super) async fn run_bounded_writes<T, F, Fut>(
+    items: Vec<T>,
+    limit: usize,
+    make: F,
+) -> Result<(), String>
+where
+    T: Send + 'static,
+    F: Fn(T) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    use futures::{StreamExt, TryStreamExt};
+    futures::stream::iter(items)
+        .map(make)
+        .buffer_unordered(limit.max(1))
+        .try_collect::<Vec<()>>()
+        .await
+        .map(|_| ())
+}
+
 impl DatabaseBackend for MongoBackend {
     fn backend_type(&self) -> BackendType {
         BackendType::MongoDb
@@ -72,15 +98,68 @@ impl DatabaseBackend for MongoBackend {
         if rows.is_empty() {
             return Ok(());
         }
-        if self.secure_ops().is_some() {
+        if let Some(ops) = self.secure_ops() {
             // Full-day snapshot sync uses replace semantics for the summary so
             // a lowered peak (e.g. after an Overwrite import) is not kept.
+            // Encrypt every row up front (CPU-bound), then issue the three
+            // write waves with bounded concurrency so secure backups scale
+            // like the plaintext batch instead of 3 serial RTTs per date.
+            let device_id = ops.sync.device_id.clone();
+            let stats_col = ops.secure_collection_raw();
+            let apps_col = ops.secure_app_collection_raw();
+            let summary_col = ops.summary_collection();
+            let mut prepared = Vec::with_capacity(rows.len());
             for row in rows {
-                self.upsert_day_stats(&row.date, &row.counts)?;
-                self.upsert_daily_app_stats(&row.date, &row.apps)?;
-                self.replace_daily_summary(&row.date, row.peaks.0, row.peaks.1)?;
+                let stats_blob = ops.encrypt_map_for(&device_id, &row.date, &row.counts)?;
+                let apps_blob = ops.encrypt_app_map_for(&device_id, &row.date, &row.apps)?;
+                prepared.push((row.date.clone(), stats_blob, apps_blob, row.peaks));
             }
-            return Ok(());
+            return self.rt.block_on(async {
+                let stats_items: Vec<(String, String)> = prepared
+                    .iter()
+                    .map(|(date, blob, _, _)| (date.clone(), blob.clone()))
+                    .collect();
+                run_bounded_writes(stats_items, SNAPSHOT_WRITE_CONCURRENCY, |(date, blob)| {
+                    let col = stats_col.clone();
+                    let device_id = device_id.clone();
+                    async move { upsert_secure_doc(&col, &device_id, &date, &blob, None).await }
+                })
+                .await?;
+                let summary_items: Vec<(String, (u64, u64))> = prepared
+                    .iter()
+                    .map(|(date, _, _, peaks)| (date.clone(), *peaks))
+                    .collect();
+                run_bounded_writes(
+                    summary_items,
+                    SNAPSHOT_WRITE_CONCURRENCY,
+                    |(date, (peak_kps, peak_cps))| {
+                        let summary = summary_col.clone();
+                        async move {
+                            summary
+                                .update_one(
+                                    doc! { "date": &date },
+                                    summary_replace_update((peak_kps, peak_cps)),
+                                )
+                                .upsert(true)
+                                .await
+                                .map(|_| ())
+                                .map_err(|e| format!("upsert daily summary {date}: {e}"))
+                        }
+                    },
+                )
+                .await?;
+                let apps_items: Vec<(String, String)> = prepared
+                    .iter()
+                    .map(|(date, _, blob, _)| (date.clone(), blob.clone()))
+                    .collect();
+                run_bounded_writes(apps_items, SNAPSHOT_WRITE_CONCURRENCY, |(date, blob)| {
+                    let col = apps_col.clone();
+                    let device_id = device_id.clone();
+                    async move { upsert_secure_doc(&col, &device_id, &date, &blob, None).await }
+                })
+                .await?;
+                Ok::<(), String>(())
+            });
         }
         let raw = self.raw_collection();
         let summary = self.summary_collection();
@@ -88,7 +167,7 @@ impl DatabaseBackend for MongoBackend {
         self.rt.block_on(async {
             // Bounded concurrent waves: 3 waves total (counts, summaries,
             // apps) instead of 3 sequential round trips per dirty date.
-            for chunk in rows.chunks(16) {
+            for chunk in rows.chunks(SNAPSHOT_WRITE_CONCURRENCY) {
                 let mut futures = Vec::with_capacity(chunk.len());
                 for row in chunk {
                     let raw = raw.clone();
@@ -122,7 +201,7 @@ impl DatabaseBackend for MongoBackend {
                 }
                 futures::future::try_join_all(futures).await?;
             }
-            for chunk in rows.chunks(16) {
+            for chunk in rows.chunks(SNAPSHOT_WRITE_CONCURRENCY) {
                 let mut futures = Vec::with_capacity(chunk.len());
                 for row in chunk {
                     let summary = summary.clone();
@@ -142,7 +221,7 @@ impl DatabaseBackend for MongoBackend {
                 }
                 futures::future::try_join_all(futures).await?;
             }
-            for chunk in rows.chunks(16) {
+            for chunk in rows.chunks(SNAPSHOT_WRITE_CONCURRENCY) {
                 let mut futures = Vec::with_capacity(chunk.len());
                 for row in chunk {
                     let col = apps_col.clone();
