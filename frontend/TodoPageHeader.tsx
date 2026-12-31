@@ -12,6 +12,7 @@ import {
   type StoreHealthWarning,
 } from "./storeHealth";
 import type { TodoTab } from "./TodoPage";
+import { Tabs, type TabEntry } from "./components/Tabs";
 
 const TABS: { key: TodoTab; label: string; icon: typeof LayoutDashboard }[] = [
   { key: "workbench", label: "工作台", icon: LayoutDashboard },
@@ -27,6 +28,7 @@ const TABS: { key: TodoTab; label: string; icon: typeof LayoutDashboard }[] = [
  * and the persistent store-health / dismissible error banners.
  */
 export function TodoPageHeader({
+  tabBaseId,
   tab,
   onSelectTab,
   openArchive,
@@ -34,6 +36,8 @@ export function TodoPageHeader({
   error,
   onDismissError,
 }: {
+  /** Base id shared with the page's tabpanel so tabs and panel link up. */
+  tabBaseId: string;
   tab: TodoTab;
   onSelectTab: (tab: TodoTab) => void;
   openArchive: () => void;
@@ -41,30 +45,28 @@ export function TodoPageHeader({
   error: string;
   onDismissError: () => void;
 }) {
+  const tabs: TabEntry<TodoTab>[] = TABS.map((entry) => ({
+    key: entry.key,
+    label: (
+      <>
+        <entry.icon size={14} />
+        {entry.label}
+      </>
+    ),
+  }));
   return (
     <>
-      <div
+      <Tabs
+        idBase={tabBaseId}
         className="settings-tabs todo-tabs"
-        role="tablist"
-        aria-label="待办分组"
-      >
-        {TABS.map((entry) => (
-          <button
-            key={entry.key}
-            type="button"
-            role="tab"
-            aria-selected={tab === entry.key}
-            className={tab === entry.key ? "selected" : ""}
-            onClick={() => {
-              if (entry.key === "archive") openArchive();
-              else onSelectTab(entry.key);
-            }}
-          >
-            <entry.icon size={14} />
-            {entry.label}
-          </button>
-        ))}
-      </div>
+        ariaLabel="待办分组"
+        items={tabs}
+        value={tab}
+        onChange={(key) => {
+          if (key === "archive") openArchive();
+          else onSelectTab(key);
+        }}
+      />
 
       {!service.desktop && (
         <div className="demo-banner">

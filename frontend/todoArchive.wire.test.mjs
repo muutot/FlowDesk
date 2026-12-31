@@ -98,7 +98,7 @@ describe("已完成与归档独立管理接线", () => {
     );
     expect(page).toContain("const loadArchive = useCallback(async () => {");
     expect(page).toContain("const openArchive = useCallback(() => {");
-    expect(page).toContain('if (entry.key === "archive") openArchive();');
+    expect(page).toContain('if (key === "archive") openArchive();');
     expect(page).toContain("openArchive();");
     // No effect fetches the archive on mount or when another tab is active.
     expect(page).not.toContain('if (tab === "archive") void loadArchive();');

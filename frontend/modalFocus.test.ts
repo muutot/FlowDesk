@@ -143,8 +143,8 @@ describe("待办弹窗、详情与会议选择器共用模态焦点契约", () =
 
   it("周回顾弹窗把初始焦点指向标题而不是关闭按钮", () => {
     expect(todoPage).toContain("initialFocusRef={reviewTitleRef}");
-    expect(todoPage).toContain(
-      "<h2 ref={reviewTitleRef} tabIndex={-1}>周回顾</h2>",
+    expect(todoPage).toMatch(
+      /<h2 ref=\{reviewTitleRef\} tabIndex=\{-1\}>\s*周回顾\s*<\/h2>/,
     );
   });
 

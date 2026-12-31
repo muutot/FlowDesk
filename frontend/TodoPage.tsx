@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpToLine, LoaderCircle } from "lucide-react";
 import * as service from "./service";
@@ -26,6 +26,7 @@ import { useTodoShortcuts } from "./useTodoShortcuts";
 import { TodoPageHeader } from "./TodoPageHeader";
 import { TodoListPanel } from "./TodoListPanel";
 import { TodoPageDialogs } from "./TodoPageDialogs";
+import { tabId, tabPanelId } from "./components/Tabs";
 
 export type TodoSmartView =
   "all" | "today" | "important" | "planned" | "completed";
@@ -61,6 +62,7 @@ export default function TodoPage({
   const filterNameRef = useRef<HTMLInputElement>(null);
   const detailRef = useRef<TodoDetailHandle>(null);
   const [tab, setTab] = useState<TodoTab>("workbench");
+  const pageTabBaseId = useId();
   // Family rows fetched on demand for the open detail, bound to the detail id
   // they were resolved for so navigating to another detail never reads the
   // previous detail's snapshot.
@@ -247,6 +249,7 @@ export default function TodoPage({
   return (
     <>
       <TodoPageHeader
+        tabBaseId={pageTabBaseId}
         tab={tab}
         onSelectTab={setTab}
         openArchive={openArchive}
@@ -255,118 +258,124 @@ export default function TodoPage({
         onDismissError={() => setError("")}
       />
 
-      {loading ? (
-        <div className="loading-state">
-          <LoaderCircle size={20} className="spinning" />
-          <p>正在读取待办与会议…</p>
-        </div>
-      ) : tab === "workbench" ? (
-        <TodoWorkbench
-          items={items}
-          doneToday={summary?.done_today}
-          childStats={summary?.children}
-          // Completed planned rows are not in the active list, so hand the row
-          // over as the detail seed instead of flashing an empty panel while
-          // the family loads.
-          onOpen={(item) => openDetail(item.id, "detail", item)}
-          busy={busy}
-          selectedIds={myDayItems.selected.map((item) => item.id)}
-          onToggleJoin={(id) => planTodo(id, !myDaySelectedIds.has(id))}
-          onComplete={(id) => {
-            const item = byId.get(id);
-            if (item) toggle(item);
-          }}
-          selectedItems={myDayItems.selected}
-          leftoverItems={myDayItems.leftovers}
-          focusIds={myDayView.state.focusIds}
-          leftoverFrom={myDayItems.leftoverFrom}
-          clockBack={myDayView.clockBack}
-          onToggleSelect={(id) => planTodo(id, false)}
-          onToggleFocus={(id) =>
-            storeMyDay(toggleMyDayFocus(myDayView.state, id))
-          }
-          onReorder={handleReorder}
-          onPromote={(id) => planTodo(id, true)}
-          onDismiss={(id) => planTodo(id, false)}
-        />
-      ) : tab === "calendar" ? (
-        <TodoCalendar
-          items={items}
-          plannedItems={plannedItems}
-          plannedOrder={myDayView.state.order}
-          focusIds={myDayView.state.focusIds}
-          onOpen={(item) => openDetail(item.id, "detail", item)}
-          onMove={(item, day) =>
-            run(() => service.updateTodo(item.id, { due_date: day }))
-          }
-          onRemoveFromMyDay={(id) => planTodo(id, false)}
-        />
-      ) : tab === "quadrants" ? (
-        <TodoQuadrants items={items} onOpen={(item) => openDetail(item.id)} />
-      ) : tab === "archive" ? (
-        <TodoArchive
-          items={archivedItems ?? []}
-          loading={archiveLoading && archivedItems === null}
-          error={archiveError}
-          onRetry={() => void loadArchive()}
-          busy={busy}
-          activeItems={items}
-          totalCount={archivedCount}
-          onOpen={(item) => openDetail(item.id)}
-          onRestore={(item) =>
-            void run(() => service.setTodoDone(item.id, false))
-          }
-          onUnarchive={(item) =>
-            void run(() => service.setTodoArchived(item.id, false))
-          }
-          onDelete={deleteItem}
-          onClear={() => setDialog({ kind: "clear-archived" })}
-        />
-      ) : tab === "meetings" ? (
-        <TodoMeetings
-          meetings={meetings}
-          todos={items}
-          onChanged={refreshCurrent}
-          onOpenTodo={(todo) => openDetail(todo.id, "detail", todo)}
-          openMeetingTarget={openMeetingTarget}
-          onOpenMeetingHandled={clearOpenMeeting}
-        />
-      ) : (
-        <TodoListPanel
-          model={listModel}
-          filters={{
-            savedFilters: filters.savedFilters,
-            filterView: filters.filterView,
-            selectFilterView: filters.selectFilterView,
-            openFilterEditor: filters.openFilterEditor,
-          }}
-          view={{
-            smartView,
-            setSmartView,
-            sortBy,
-            setSortBy,
-            query,
-            setQuery,
-            searchRef,
-          }}
-          childView={childView}
-          completed={{
-            error: completedError,
-            loading: completedLoading,
-            reload: loadCompleted,
-            archiveCompleted,
-          }}
-          rows={rows}
-          drag={drag}
-          busy={busy}
-          now={now}
-          summary={summary}
-          myDaySelectedIds={myDaySelectedIds}
-          openCreate={createDialog.openCreate}
-          openDetail={openDetail}
-          setDialog={setDialog}
-        />
-      )}
+      <div
+        id={tabPanelId(pageTabBaseId, tab)}
+        role="tabpanel"
+        aria-labelledby={tabId(pageTabBaseId, tab)}
+      >
+        {loading ? (
+          <div className="loading-state">
+            <LoaderCircle size={20} className="spinning" />
+            <p>正在读取待办与会议…</p>
+          </div>
+        ) : tab === "workbench" ? (
+          <TodoWorkbench
+            items={items}
+            doneToday={summary?.done_today}
+            childStats={summary?.children}
+            // Completed planned rows are not in the active list, so hand the row
+            // over as the detail seed instead of flashing an empty panel while
+            // the family loads.
+            onOpen={(item) => openDetail(item.id, "detail", item)}
+            busy={busy}
+            selectedIds={myDayItems.selected.map((item) => item.id)}
+            onToggleJoin={(id) => planTodo(id, !myDaySelectedIds.has(id))}
+            onComplete={(id) => {
+              const item = byId.get(id);
+              if (item) toggle(item);
+            }}
+            selectedItems={myDayItems.selected}
+            leftoverItems={myDayItems.leftovers}
+            focusIds={myDayView.state.focusIds}
+            leftoverFrom={myDayItems.leftoverFrom}
+            clockBack={myDayView.clockBack}
+            onToggleSelect={(id) => planTodo(id, false)}
+            onToggleFocus={(id) =>
+              storeMyDay(toggleMyDayFocus(myDayView.state, id))
+            }
+            onReorder={handleReorder}
+            onPromote={(id) => planTodo(id, true)}
+            onDismiss={(id) => planTodo(id, false)}
+          />
+        ) : tab === "calendar" ? (
+          <TodoCalendar
+            items={items}
+            plannedItems={plannedItems}
+            plannedOrder={myDayView.state.order}
+            focusIds={myDayView.state.focusIds}
+            onOpen={(item) => openDetail(item.id, "detail", item)}
+            onMove={(item, day) =>
+              run(() => service.updateTodo(item.id, { due_date: day }))
+            }
+            onRemoveFromMyDay={(id) => planTodo(id, false)}
+          />
+        ) : tab === "quadrants" ? (
+          <TodoQuadrants items={items} onOpen={(item) => openDetail(item.id)} />
+        ) : tab === "archive" ? (
+          <TodoArchive
+            items={archivedItems ?? []}
+            loading={archiveLoading && archivedItems === null}
+            error={archiveError}
+            onRetry={() => void loadArchive()}
+            busy={busy}
+            activeItems={items}
+            totalCount={archivedCount}
+            onOpen={(item) => openDetail(item.id)}
+            onRestore={(item) =>
+              void run(() => service.setTodoDone(item.id, false))
+            }
+            onUnarchive={(item) =>
+              void run(() => service.setTodoArchived(item.id, false))
+            }
+            onDelete={deleteItem}
+            onClear={() => setDialog({ kind: "clear-archived" })}
+          />
+        ) : tab === "meetings" ? (
+          <TodoMeetings
+            meetings={meetings}
+            todos={items}
+            onChanged={refreshCurrent}
+            onOpenTodo={(todo) => openDetail(todo.id, "detail", todo)}
+            openMeetingTarget={openMeetingTarget}
+            onOpenMeetingHandled={clearOpenMeeting}
+          />
+        ) : (
+          <TodoListPanel
+            model={listModel}
+            filters={{
+              savedFilters: filters.savedFilters,
+              filterView: filters.filterView,
+              selectFilterView: filters.selectFilterView,
+              openFilterEditor: filters.openFilterEditor,
+            }}
+            view={{
+              smartView,
+              setSmartView,
+              sortBy,
+              setSortBy,
+              query,
+              setQuery,
+              searchRef,
+            }}
+            childView={childView}
+            completed={{
+              error: completedError,
+              loading: completedLoading,
+              reload: loadCompleted,
+              archiveCompleted,
+            }}
+            rows={rows}
+            drag={drag}
+            busy={busy}
+            now={now}
+            summary={summary}
+            myDaySelectedIds={myDaySelectedIds}
+            openCreate={createDialog.openCreate}
+            openDetail={openDetail}
+            setDialog={setDialog}
+          />
+        )}
+      </div>
 
       <TodoPageDialogs
         dialog={dialog}

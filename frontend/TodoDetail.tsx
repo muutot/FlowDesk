@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useImperativeHandle,
   useMemo,
   useState,
@@ -43,6 +44,7 @@ import { useTodoDetailSubs } from "./useTodoDetailSubs";
 import { useTodoChildReorder } from "./useTodoChildReorder";
 import { useTodoProgressEditor } from "./useTodoProgressEditor";
 import { useTodoMeetingLinks } from "./useTodoMeetingLinks";
+import { Tabs, tabId, tabPanelId, type TabEntry } from "./components/Tabs";
 
 export {
   resolveProgressEditIndex,
@@ -366,6 +368,37 @@ export default function TodoDetail({
     onChanged,
   });
 
+  const tabBaseId = useId();
+  const tabs: TabEntry<"detail" | "subs" | "progress" | "meetings">[] = [
+    { key: "detail", label: "详情" },
+    {
+      key: "subs",
+      label: (
+        <>
+          子项<span className="todo-tab-count">{stats.total}</span>
+        </>
+      ),
+    },
+    {
+      key: "progress",
+      label: (
+        <>
+          进展
+          <span className="todo-tab-count">{item.progress.length}</span>
+        </>
+      ),
+    },
+    {
+      key: "meetings",
+      label: (
+        <>
+          关联会议
+          <span className="todo-tab-count">{linkedMeetings.length}</span>
+        </>
+      ),
+    },
+  ];
+
   const parentEditable = !item.done && !item.archived;
   const parentTree = useMemo(
     () =>
@@ -609,139 +642,108 @@ export default function TodoDetail({
         </div>
       )}
 
-      <div
+      <Tabs
+        idBase={tabBaseId}
         className="settings-tabs todo-detail-tabs"
-        role="tablist"
-        aria-label="详情分组"
+        ariaLabel="详情分组"
+        items={tabs}
+        value={tab}
+        onChange={setTab}
+      />
+
+      <div
+        id={tabPanelId(tabBaseId, tab)}
+        role="tabpanel"
+        aria-labelledby={tabId(tabBaseId, tab)}
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "detail"}
-          className={tab === "detail" ? "selected" : ""}
-          onClick={() => setTab("detail")}
-        >
-          详情
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "subs"}
-          className={tab === "subs" ? "selected" : ""}
-          onClick={() => setTab("subs")}
-        >
-          子项
-          <span className="todo-tab-count">{stats.total}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "progress"}
-          className={tab === "progress" ? "selected" : ""}
-          onClick={() => setTab("progress")}
-        >
-          进展
-          <span className="todo-tab-count">{item.progress.length}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "meetings"}
-          className={tab === "meetings" ? "selected" : ""}
-          onClick={() => setTab("meetings")}
-        >
-          关联会议
-          <span className="todo-tab-count">{linkedMeetings.length}</span>
-        </button>
+        {tab === "detail" && (
+          <TodoDetailFieldsTab
+            item={item}
+            draft={draft}
+            setDraft={setDraft}
+            busy={busy}
+            parentEditable={parentEditable}
+            parentTree={parentTree}
+            selectedParentTitle={selectedParentTitle}
+            topDisabledReason={topDisabledReason}
+            parentLabel={parentLabel}
+            canSetManualComplete={canSetManualComplete}
+            onSave={save}
+            onToggleDone={toggleDone}
+            onDelete={onDelete}
+          />
+        )}
+
+        {tab === "subs" ? (
+          <TodoDetailSubsTab
+            item={item}
+            itemDepth={itemDepth}
+            stats={stats}
+            rootChildren={rootChildren}
+            orderedNodes={orderedNodes}
+            listRef={listRef}
+            hiddenChildCount={hiddenChildCount}
+            childrenLoading={childrenLoading}
+            busy={busy}
+            childrenComplete={childrenComplete}
+            subDraft={subDraft}
+            setSubDraft={setSubDraft}
+            subTargetId={subTargetId}
+            subTargetNode={subTargetNode}
+            subTargetTitle={subTargetTitle}
+            subParentFinished={subParentFinished}
+            subParentCanAdd={subParentCanAdd}
+            subTargetFull={subTargetFull}
+            subTargetAcceptsChildren={subTargetAcceptsChildren}
+            subInputRef={subInputRef}
+            onAddSub={addSub}
+            onCancelSubTarget={setSubTargetId}
+            editingChildId={editingChildId}
+            childEditDraft={childEditDraft}
+            setChildEditDraft={setChildEditDraft}
+            onStartChildEdit={startChildEdit}
+            onSaveChildEdit={saveChildEdit}
+            onCancelChildEdit={setEditingChildId}
+            onOpenChild={requestOpenChild}
+            onDelete={onDelete}
+            dropTargetId={dropTargetId}
+            onDragHandlePointerDown={onDragHandlePointerDown}
+            dragDisabledFor={dragDisabledFor}
+            onSelectSubTarget={startSubTarget}
+            onToggleChild={toggleChildDone}
+          />
+        ) : tab === "progress" ? (
+          <TodoDetailProgressTab
+            item={item}
+            progressDraft={progressDraft}
+            setProgressDraft={setProgressDraft}
+            editingProgress={editingProgress}
+            editingProgressIndex={editingProgressIndex}
+            progressEditDraft={progressEditDraft}
+            setProgressEditDraft={setProgressEditDraft}
+            busy={busy}
+            onAdd={addProgress}
+            onStartEdit={startProgressEdit}
+            onSaveEdit={saveProgressEdit}
+            onDelete={deleteProgress}
+            onCancelEdit={setEditingProgress}
+          />
+        ) : null}
+
+        {tab === "meetings" && (
+          <TodoDetailMeetingsTab
+            item={item}
+            meetings={meetings}
+            busy={busy}
+            linkedMeetings={linkedMeetings}
+            linkResolutionPending={linkResolutionPending}
+            todoLinkState={todoLinkState}
+            onOpenMeeting={requestOpenMeeting}
+            onToggleMeetingLink={toggleMeetingLink}
+            onOpenPicker={openMeetingPicker}
+          />
+        )}
       </div>
-
-      {tab === "detail" && (
-        <TodoDetailFieldsTab
-          item={item}
-          draft={draft}
-          setDraft={setDraft}
-          busy={busy}
-          parentEditable={parentEditable}
-          parentTree={parentTree}
-          selectedParentTitle={selectedParentTitle}
-          topDisabledReason={topDisabledReason}
-          parentLabel={parentLabel}
-          canSetManualComplete={canSetManualComplete}
-          onSave={save}
-          onToggleDone={toggleDone}
-          onDelete={onDelete}
-        />
-      )}
-
-      {tab === "subs" ? (
-        <TodoDetailSubsTab
-          item={item}
-          itemDepth={itemDepth}
-          stats={stats}
-          rootChildren={rootChildren}
-          orderedNodes={orderedNodes}
-          listRef={listRef}
-          hiddenChildCount={hiddenChildCount}
-          childrenLoading={childrenLoading}
-          busy={busy}
-          childrenComplete={childrenComplete}
-          subDraft={subDraft}
-          setSubDraft={setSubDraft}
-          subTargetId={subTargetId}
-          subTargetNode={subTargetNode}
-          subTargetTitle={subTargetTitle}
-          subParentFinished={subParentFinished}
-          subParentCanAdd={subParentCanAdd}
-          subTargetFull={subTargetFull}
-          subTargetAcceptsChildren={subTargetAcceptsChildren}
-          subInputRef={subInputRef}
-          onAddSub={addSub}
-          onCancelSubTarget={setSubTargetId}
-          editingChildId={editingChildId}
-          childEditDraft={childEditDraft}
-          setChildEditDraft={setChildEditDraft}
-          onStartChildEdit={startChildEdit}
-          onSaveChildEdit={saveChildEdit}
-          onCancelChildEdit={setEditingChildId}
-          onOpenChild={requestOpenChild}
-          onDelete={onDelete}
-          dropTargetId={dropTargetId}
-          onDragHandlePointerDown={onDragHandlePointerDown}
-          dragDisabledFor={dragDisabledFor}
-          onSelectSubTarget={startSubTarget}
-          onToggleChild={toggleChildDone}
-        />
-      ) : tab === "progress" ? (
-        <TodoDetailProgressTab
-          item={item}
-          progressDraft={progressDraft}
-          setProgressDraft={setProgressDraft}
-          editingProgress={editingProgress}
-          editingProgressIndex={editingProgressIndex}
-          progressEditDraft={progressEditDraft}
-          setProgressEditDraft={setProgressEditDraft}
-          busy={busy}
-          onAdd={addProgress}
-          onStartEdit={startProgressEdit}
-          onSaveEdit={saveProgressEdit}
-          onDelete={deleteProgress}
-          onCancelEdit={setEditingProgress}
-        />
-      ) : null}
-
-      {tab === "meetings" && (
-        <TodoDetailMeetingsTab
-          item={item}
-          meetings={meetings}
-          busy={busy}
-          linkedMeetings={linkedMeetings}
-          linkResolutionPending={linkResolutionPending}
-          todoLinkState={todoLinkState}
-          onOpenMeeting={requestOpenMeeting}
-          onToggleMeetingLink={toggleMeetingLink}
-          onOpenPicker={openMeetingPicker}
-        />
-      )}
 
       {meetingPickerOpen && (
         <MeetingPickerFocus
