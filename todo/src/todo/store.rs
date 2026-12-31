@@ -6,6 +6,10 @@ pub(super) fn load(file: PathBuf) -> TodoStore {
             Ok(text) => match serde_json::from_str::<TodoFileIn>(&text) {
                 Ok(mut parsed) if version_supported(parsed.version) => {
                     repair_loaded_items(&mut parsed.items);
+                    // Dangling parents make every later write fail limit
+                    // validation; promote them to top-level rows on load so a
+                    // hand-edited or legacy file stays writable.
+                    promote_orphans(&mut parsed.items);
                     (parsed.items, false, None, None)
                 }
                 Ok(parsed) => {

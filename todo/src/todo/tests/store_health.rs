@@ -409,3 +409,31 @@ fn snapshot_restore_write_failure_rolls_back_backup_and_keeps_lock() {
     assert!(s.list().is_empty());
     assert_eq!(fs::read_to_string(&snapshot_file).unwrap(), snapshot_json);
 }
+
+#[test]
+fn loaded_orphan_rows_are_promoted_and_stay_writable() {
+    let dir = TempDir::new("load-orphan-promoted");
+    fs::write(
+        dir.file(),
+        r#"{"version":10,"items":[
+            {"id":"orphan","title":"悬空子项","done":false,"created_at":"2026-12-01T09:00:00+08:00","parent_id":"gone","sort_order":3},
+            {"id":"root","title":"根","done":false,"created_at":"2026-12-01T09:00:00+08:00"}
+        ]}"#,
+    )
+    .unwrap();
+    let s = store(&dir);
+    let health = s.health();
+    assert!(!health.read_only, "{:?}", health.load_error);
+    let items = s.list();
+    let orphan = items.iter().find(|i| i.id == "orphan").unwrap();
+    assert_eq!(orphan.parent_id, None);
+    assert_eq!(orphan.sort_order, None);
+    s.create(input("新的顶层")).unwrap();
+    let persisted = fs::read_to_string(dir.file()).unwrap();
+    assert!(!persisted.contains("\"gone\""), "{persisted}");
+    let reloaded = store(&dir);
+    assert!(reloaded
+        .list()
+        .iter()
+        .all(|item| item.parent_id.as_deref() != Some("gone")));
+}
