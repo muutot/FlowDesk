@@ -337,3 +337,123 @@ async fn failed_second_stop_flush_restores_save_loop_and_foreground_sampler() {
     assert!(rt.fg_stop.lock().is_none());
     assert!(!fg_flag.load(Ordering::Relaxed));
 }
+
+#[tokio::test]
+async fn failed_foreground_finish_keeps_runtime_recoverable_and_seals_once() {
+    use std::sync::atomic::AtomicBool;
+    let rt = Arc::new(runtime());
+    seed(&rt);
+    let today = rt.data.read().today.clone();
+    let fg_start = crate::foreground_time::now_secs() - 10;
+    rt.foreground
+        .on_focus_change(Arc::from("code.exe"), 0, fg_start)
+        .unwrap();
+    rt.foreground.block_writes_for_test();
+    let stop_rx = rt.shutdown.subscribe();
+    let timer = tokio::spawn(save_loop(
+        rt.clone(),
+        std::time::Duration::from_millis(20),
+        stop_rx,
+    ));
+    *rt.timer.lock() = Some(timer);
+    let fg_flag = Arc::new(AtomicBool::new(true));
+    *rt.fg_stop.lock() = Some(fg_flag.clone());
+
+    let err = rt.stop().await.expect_err("foreground seal must surface");
+    assert!(err.contains("readonly"), "{err}");
+    assert!(!rt.data.read().paused, "previous paused state restored");
+    assert!(rt.timer.lock().is_some(), "save loop must stay alive");
+    assert!(rt.fg_stop.lock().is_some(), "foreground flag must stay alive");
+    assert!(fg_flag.load(Ordering::Relaxed));
+    assert!(
+        rt.foreground
+            .report("0001-01-01", "9999-12-31")
+            .unwrap()
+            .is_empty(),
+        "failed seal must restore the open session"
+    );
+    assert_eq!(
+        rt.db.lock().get_stats_for_day(&today).get("a"),
+        Some(&7),
+        "the first flush already committed pending counts"
+    );
+
+    rt.foreground.unblock_writes_for_test();
+    rt.stop().await.expect("retry after unblock must succeed");
+    assert!(rt.timer.lock().is_none());
+    assert!(rt.fg_stop.lock().is_none());
+    assert!(!fg_flag.load(Ordering::Relaxed));
+    let rows = rt.foreground.report("0001-01-01", "9999-12-31").unwrap();
+    let first: u64 = rows
+        .iter()
+        .filter(|r| r.app == "code.exe")
+        .map(|r| r.seconds)
+        .sum();
+    assert!(first >= 10, "foreground tail must be sealed: {first}");
+
+    rt.stop().await.expect("repeated stop must stay idempotent");
+    let rows = rt.foreground.report("0001-01-01", "9999-12-31").unwrap();
+    let second: u64 = rows
+        .iter()
+        .filter(|r| r.app == "code.exe")
+        .map(|r| r.seconds)
+        .sum();
+    assert_eq!(second, first, "retried stop must not double-count");
+}
+
+#[tokio::test]
+async fn failed_network_finish_restores_sampler_and_retries_pending_traffic() {
+    use std::sync::atomic::AtomicBool;
+    let rt = Arc::new(runtime());
+    seed(&rt);
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let stop_rx = rt.shutdown.subscribe();
+    let timer = tokio::spawn(save_loop(
+        rt.clone(),
+        std::time::Duration::from_secs(60),
+        stop_rx,
+    ));
+    *rt.timer.lock() = Some(timer);
+    let fg_flag = Arc::new(AtomicBool::new(true));
+    *rt.fg_stop.lock() = Some(fg_flag.clone());
+    let net_flag = Arc::new(AtomicBool::new(true));
+    *rt.network_stop.lock() = Some(net_flag.clone());
+
+    let hook_rt = rt.clone();
+    let target = Arc::as_ptr(&rt) as usize;
+    *super::AFTER_FINAL_FLUSH_HOOK.lock().unwrap() = Some((
+        target,
+        Box::new(move || {
+            hook_rt.network.block_writes_for_test();
+            hook_rt.network.add_pending_for_test(1_234, 5_678);
+        }),
+    ));
+
+    let err = rt.stop().await.expect_err("network finish must surface");
+    assert!(err.contains("网络流量结算失败"), "{err}");
+    assert!(!rt.data.read().paused, "previous paused state restored");
+    assert!(rt.timer.lock().is_some(), "save loop must be restarted");
+    assert!(rt.fg_stop.lock().is_some(), "foreground flag must be restored");
+    assert!(fg_flag.load(Ordering::Relaxed));
+    assert!(
+        rt.network_stop.lock().is_some(),
+        "network sampler must be restarted"
+    );
+    assert!(
+        rt.network.has_pending(),
+        "unflushed network rows must survive the failed finish"
+    );
+
+    rt.network.unblock_writes_for_test();
+    rt.stop().await.expect("retry stop must flush pending traffic");
+    assert!(rt.timer.lock().is_none());
+    assert!(rt.fg_stop.lock().is_none());
+    assert!(rt.network_stop.lock().is_none());
+    let snapshot = rt.network.snapshot().unwrap();
+    let row = snapshot
+        .iter()
+        .find(|row| row.date == today)
+        .unwrap_or_else(|| panic!("missing today's traffic row in {snapshot:?}"));
+    assert!(row.up_bytes >= 1_234, "{row:?}");
+    assert!(row.down_bytes >= 5_678, "{row:?}");
+}

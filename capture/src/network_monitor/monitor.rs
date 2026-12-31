@@ -91,6 +91,46 @@ pub(super)     fn mono_ms(&self) -> u64 {
         self.inner.lock().engine.is_dirty()
     }
 
+    /// Test hook: make the SQLite store reject writes like a read-only file.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn block_writes_for_test(&self) {
+        self.store
+            .conn
+            .lock()
+            .execute_batch("PRAGMA query_only=ON")
+            .unwrap();
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unblock_writes_for_test(&self) {
+        self.store
+            .conn
+            .lock()
+            .execute_batch("PRAGMA query_only=OFF")
+            .unwrap();
+    }
+
+    /// Test hook: add unflushed traffic to today's engine row without
+    /// touching the OS interface counters.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn add_pending_for_test(&self, up_bytes: u64, down_bytes: u64) {
+        let mut inner = self.inner.lock();
+        if inner.engine.today.date.is_empty() {
+            inner.engine.today.date = local_today();
+        }
+        inner.engine.today.up_bytes = inner.engine.today.up_bytes.saturating_add(up_bytes);
+        inner.engine.today.down_bytes = inner
+            .engine
+            .today
+            .down_bytes
+            .saturating_add(down_bytes);
+        inner.engine.dirty = true;
+        inner.live.today_date = inner.engine.today.date.clone();
+        inner.live.today_up_bytes = inner.engine.today.up_bytes;
+        inner.live.today_down_bytes = inner.engine.today.down_bytes;
+        self.live_tx.send_replace(inner.live.clone());
+    }
+
     pub fn selection(&self) -> NetworkSelection {
         self.inner.lock().selection.to_selection()
     }
