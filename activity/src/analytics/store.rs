@@ -6,15 +6,70 @@ pub struct ActivityStore {
     /// with a header/payload-size fingerprint; store mutations invalidate the
     /// affected days explicitly.
     pub(super) archive_cache: std::sync::Mutex<HashMap<i64, CachedArchiveDay>>,
+    /// Closed per-local-date rollups of raw minute rows. Keyed by local date
+    /// and invalidated only when that date is flushed/rehydrated, so a save
+    /// only rescans the day that actually changed instead of the whole range.
+    pub(super) raw_day_cache: std::sync::Mutex<HashMap<String, Arc<CachedRawDay>>>,
     #[cfg(any(test, feature = "test-support"))]
     pub(super) archive_decode_count: std::sync::atomic::AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
     pub(super) persisted_base_calls: std::sync::atomic::AtomicU64,
+    #[cfg(any(test, feature = "test-support"))]
+    pub(super) persisted_base_hook: std::sync::Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
 
 pub(super) struct CachedArchiveDay {
     pub(super) fingerprint: u64,
     pub(super) fragments: Vec<(String, Arc<ActivitySummary>)>,
+}
+
+/// A local day of raw minute rows. All minutes except the newest are closed
+/// in `closed`; the newest minute's per-app rows stay separate so a range
+/// rebuild can leave that minute open for the in-memory live overlay, just
+/// like streaming the raw SQL cursor directly did.
+pub(super) struct CachedRawDay {
+    pub(super) closed: ActivitySummary,
+    pub(super) last_rows: Vec<Bucket>,
+    pub(super) first_minute: Option<i64>,
+    pub(super) last_minute: Option<i64>,
+}
+
+impl CachedRawDay {
+    fn from_rows(rows: Vec<Bucket>) -> Self {
+        let last_minute = rows.last().map(|row| row.minute);
+        let mut closed = ActivitySummary::new();
+        let mut last_rows = Vec::new();
+        for row in rows {
+            if Some(row.minute) == last_minute {
+                last_rows.push(row);
+            } else {
+                closed.push(row);
+            }
+        }
+        closed.close_minute();
+        let first_minute = closed
+            .first_minute
+            .or_else(|| last_rows.first().map(|row| row.minute));
+        let last_minute = last_rows
+            .last()
+            .map(|row| row.minute)
+            .or(closed.last_minute);
+        Self {
+            closed,
+            last_rows,
+            first_minute,
+            last_minute,
+        }
+    }
+
+    fn full_closed(&self) -> ActivitySummary {
+        let mut summary = self.closed.clone();
+        for row in &self.last_rows {
+            summary.push_ref(row);
+        }
+        summary.finish_minute();
+        summary
+    }
 }
 
 pub struct ActivitySnapshot<'a> {
@@ -84,6 +139,17 @@ pub(super) fn add_bucket_in_tx(
     Ok(())
 }
 
+enum PersistedFragmentKind {
+    Archive(Arc<ActivitySummary>),
+    Raw(Arc<CachedRawDay>),
+}
+
+struct PersistedDayFragment {
+    first: i64,
+    last: i64,
+    kind: PersistedFragmentKind,
+}
+
 impl ActivityStore {
     pub fn open(path: &std::path::Path) -> Result<Self, String> {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
@@ -102,10 +168,13 @@ impl ActivityStore {
         Ok(Self {
             conn,
             archive_cache: std::sync::Mutex::new(HashMap::new()),
+            raw_day_cache: std::sync::Mutex::new(HashMap::new()),
             #[cfg(any(test, feature = "test-support"))]
             archive_decode_count: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
             persisted_base_calls: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(any(test, feature = "test-support"))]
+            persisted_base_hook: std::sync::Mutex::new(None),
         })
     }
     /// Commit the entire pending delta atomically. Caller only clears it on success.
@@ -114,6 +183,31 @@ impl ActivityStore {
             .values()
             .map(|row| crate::activity_archive::utc_day(row.minute))
             .collect();
+        let local_dates: BTreeSet<String> = rows
+            .values()
+            .map(|row| row.date.clone())
+            .collect();
+        let rehydrates_archive = if days.is_empty()
+            || !crate::activity_archive::table_exists(&self.conn)?
+        {
+            false
+        } else {
+            let mut stmt = self
+                .conn
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM activity_archive WHERE utc_day=?1)")
+                .map_err(|e| e.to_string())?;
+            let mut found = false;
+            for day in &days {
+                let exists: bool = stmt
+                    .query_row(params![day], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                if exists {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
         let tx = self.conn.transaction().map_err(|e| e.to_string())?;
         crate::activity_archive::rehydrate_days(&tx, days.iter().copied())?;
         for b in rows.values() {
@@ -121,6 +215,16 @@ impl ActivityStore {
         }
         tx.commit().map_err(|e| e.to_string())?;
         self.invalidate_archive_days(days);
+        if rehydrates_archive {
+            // Rehydrated rows can belong to a neighboring local date (UTC
+            // day split by timezone); rebuild that date on demand too.
+            self.raw_day_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clear();
+        } else {
+            self.invalidate_raw_days(local_dates);
+        }
         Ok(())
     }
     pub fn archive_one_day(
@@ -130,6 +234,12 @@ impl ActivityStore {
         let outcome = crate::activity_archive::archive_one_day(&mut self.conn, cutoff_utc_day)?;
         if let Some(outcome) = &outcome {
             self.invalidate_archive_days([outcome.utc_day]);
+            // Rows moved out of minute_activity into the archive; local dates
+            // covered by that UTC day are cheaper to rebuild than to map here.
+            self.raw_day_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clear();
         }
         Ok(outcome)
     }
@@ -141,10 +251,15 @@ impl ActivityStore {
         })?;
         Ok(rows)
     }
-    /// Drop decoded archive-day summaries retained for report caching. Called
-    /// when all UI windows close so idle tray memory stays bounded.
+    /// Drop decoded archive-day and raw-day summaries retained for report
+    /// caching. Called when all UI windows close so idle tray memory stays
+    /// bounded.
     pub fn clear_archive_cache(&self) {
         self.archive_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+        self.raw_day_cache
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clear();
@@ -157,6 +272,45 @@ pub(super)     fn invalidate_archive_days(&self, days: impl IntoIterator<Item = 
         for day in days {
             cache.remove(&day);
         }
+    }
+pub(super)     fn invalidate_raw_days(&self, dates: impl IntoIterator<Item = String>) {
+        let mut cache = self
+            .raw_day_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        for date in dates {
+            cache.remove(&date);
+        }
+    }
+pub(super)     fn raw_day(&self, date: &str) -> Result<Arc<CachedRawDay>, String> {
+        {
+            let cache = self
+                .raw_day_cache
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if let Some(day) = cache.get(date) {
+                return Ok(Arc::clone(day));
+            }
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT minute,date,app,keys,clicks,scrolls,active_mask
+                 FROM minute_activity WHERE date=?1 ORDER BY minute,app",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows: Vec<Bucket> = stmt
+            .query_map(params![date], crate::activity_archive::read_bucket)
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let day = Arc::new(CachedRawDay::from_rows(rows));
+        let mut cache = self
+            .raw_day_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        cache.insert(date.to_string(), Arc::clone(&day));
+        Ok(day)
     }
 pub(super)     fn archive_fragments(
         &self,
@@ -240,8 +394,18 @@ pub(super)     fn archive_fragments(
         end: &str,
     ) -> Result<ActivityBase, String> {
         #[cfg(any(test, feature = "test-support"))]
-        self.persisted_base_calls
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        {
+            self.persisted_base_calls
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let hook = self
+                .persisted_base_hook
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
         let has_archive = crate::activity_archive::table_exists(&self.conn)?;
         let (archived_earliest, headers) = if has_archive {
             crate::activity_archive::validate_archive_headers(&self.conn)?
@@ -269,8 +433,7 @@ pub(super)     fn archive_fragments(
                 }
             }
         }
-        fragments.sort_by_key(|summary| summary.first_minute);
-        let summary = match self.summarize_persisted(start, end, &fragments)? {
+        let summary = match self.summarize_persisted(start, end, fragments)? {
             Some(summary) => summary,
             None => {
                 // Raw and archived rows interleaved by minute (possible after
@@ -286,54 +449,79 @@ pub(super)     fn archive_fragments(
         };
         Ok(ActivityBase { summary, coverage })
     }
-pub(super)     fn summarize_persisted(
+    /// Rebuild the range from cached per-day fragments instead of rescanning
+    /// every raw row. Returns None when raw and archived fragments overlap by
+    /// minute, so the caller can fall back to the strict streaming merge.
+    pub(super) fn summarize_persisted(
         &self,
         start: &str,
         end: &str,
-        fragments: &[Arc<ActivitySummary>],
+        archive_fragments: Vec<Arc<ActivitySummary>>,
     ) -> Result<Option<ActivitySummary>, String> {
+        let mut fragments: Vec<PersistedDayFragment> = Vec::new();
+        for summary in archive_fragments {
+            let Some(first) = summary.first_minute else {
+                continue;
+            };
+            let last = summary.last_minute.unwrap_or(first);
+            fragments.push(PersistedDayFragment {
+                first,
+                last,
+                kind: PersistedFragmentKind::Archive(summary),
+            });
+        }
         let mut raw_query = self
             .conn
             .prepare(
-                "SELECT minute,date,app,keys,clicks,scrolls,active_mask
-                 FROM minute_activity WHERE date BETWEEN ?1 AND ?2 ORDER BY minute,app",
+                "SELECT DISTINCT date FROM minute_activity
+                 WHERE date BETWEEN ?1 AND ?2 ORDER BY date",
             )
             .map_err(|e| e.to_string())?;
-        let mut raw = raw_query
-            .query_map(params![start, end], crate::activity_archive::read_bucket)
+        let raw_dates: Vec<String> = raw_query
+            .query_map(params![start, end], |row| row.get(0))
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string())?;
-        let mut next_raw = raw.next().transpose().map_err(|e| e.to_string())?;
-        let mut summary = ActivitySummary::new();
-        let mut index = 0usize;
-        loop {
-            while let Some(fragment) = fragments.get(index) {
-                let first = fragment
-                    .first_minute
-                    .expect("closed archive fragment has a first minute");
-                let last = fragment
-                    .last_minute
-                    .expect("closed archive fragment has a last minute");
-                if let Some(row) = &next_raw {
-                    if row.minute < first {
-                        break;
-                    }
-                    if row.minute <= last {
-                        return Ok(None);
-                    }
-                }
-                if summary
-                    .last_seen_minute()
-                    .is_some_and(|seen| first <= seen)
-                {
-                    return Ok(None);
-                }
-                summary.close_minute();
-                summary.merge_closed_from(fragment);
-                index += 1;
+        for date in raw_dates {
+            let day = self.raw_day(&date)?;
+            let Some(first) = day.first_minute else {
+                continue;
+            };
+            let last = day.last_minute.unwrap_or(first);
+            fragments.push(PersistedDayFragment {
+                first,
+                last,
+                kind: PersistedFragmentKind::Raw(day),
+            });
+        }
+        fragments.sort_by_key(|fragment| (fragment.first, fragment.last));
+        for pair in fragments.windows(2) {
+            if pair[0].last >= pair[1].first {
+                return Ok(None);
             }
-            let Some(row) = next_raw.take() else { break };
-            summary.push(row);
-            next_raw = raw.next().transpose().map_err(|e| e.to_string())?;
+        }
+        let mut summary = ActivitySummary::new();
+        let total = fragments.len();
+        for (index, fragment) in fragments.into_iter().enumerate() {
+            let is_last = index + 1 == total;
+            match fragment.kind {
+                PersistedFragmentKind::Archive(fragment) => {
+                    summary.close_minute();
+                    summary.merge_closed_from(&fragment);
+                }
+                PersistedFragmentKind::Raw(day) => {
+                    summary.close_minute();
+                    if is_last {
+                        summary.merge_closed_from(&day.closed);
+                        for row in &day.last_rows {
+                            summary.push_ref(row);
+                        }
+                    } else {
+                        let full = day.full_closed();
+                        summary.merge_closed_from(&full);
+                    }
+                }
+            }
         }
         Ok(Some(summary))
     }
@@ -496,6 +684,16 @@ pub(super)     fn visit_range(
         self.persisted_base_calls
             .load(std::sync::atomic::Ordering::Relaxed)
     }
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_persisted_base_hook_for_test(
+        &self,
+        hook: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) {
+        *self
+            .persisted_base_hook
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = hook;
+    }
     /// Overwrite import: replace every minute row belonging to the affected
     /// local dates with the backup rows. Existing rows on those dates are
     /// deleted first (rehydrating any intersecting archived UTC days) so a
@@ -553,6 +751,10 @@ pub(super)     fn visit_range(
         }
         tx.commit().map_err(|e| e.to_string())?;
         self.invalidate_archive_days(days);
+        self.raw_day_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         Ok(())
     }
 
@@ -584,6 +786,10 @@ pub(super)     fn visit_range(
         }
         tx.commit().map_err(|e| e.to_string())?;
         self.invalidate_archive_days(days);
+        self.raw_day_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
         Ok(())
     }
     pub fn coverage_start(&self) -> Option<String> {

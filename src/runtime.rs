@@ -105,6 +105,12 @@ pub struct Runtime {
     /// revision. Live input events only add the tiny in-memory overlay, so
     /// typing never rescans summary tables, archives or raw minute rows.
     history_cache: Mutex<Vec<HistoryCacheEntry>>,
+    /// Per-day persisted stats/apps/peaks used to patch a cached history
+    /// range when a save writes only a few days.
+    persisted_day_cache: Mutex<HashMap<String, PersistedDayStats>>,
+    /// Local date -> persist revision of the last write. History and previous
+    /// caches consult this instead of invalidating every range on any flush.
+    persisted_day_changes: Mutex<HashMap<String, u64>>,
     /// Persisted effective-start inputs per report range and persisted state.
     /// Live-only revisions reuse the persisted dates/activity coverage and
     /// rescan only the small in-memory delta instead of repeating DB distinct

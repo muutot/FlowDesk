@@ -226,7 +226,10 @@ pub(super)     fn ensure_day_bases_for_db_status(
                 batch.persist(&mut db)?;
                 drop(db);
                 self.activity.lock().flush(&batch.activity)?;
+                let changed_dates = batch.changed_dates();
                 self.data.write().acknowledge_flush(&batch);
+                let persist_revision = self.data.read().persist_revision();
+                self.mark_persisted_days_changed(changed_dates, persist_revision);
             }
             self.network.flush()?;
             Ok(())

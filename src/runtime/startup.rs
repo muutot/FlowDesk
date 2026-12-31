@@ -144,6 +144,8 @@ impl Runtime {
             report_cache: Mutex::new(None),
             previous_cache: Mutex::new(None),
             history_cache: Mutex::new(Vec::new()),
+            persisted_day_cache: Mutex::new(HashMap::new()),
+            persisted_day_changes: Mutex::new(HashMap::new()),
             effective_start_cache: Mutex::new(Vec::new()),
             #[cfg(test)]
             day_base_load_hook: Mutex::new(None),

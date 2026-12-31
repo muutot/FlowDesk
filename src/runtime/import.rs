@@ -202,6 +202,7 @@ impl Runtime {
                     loaded.revision.fetch_add(1, Ordering::Relaxed);
                     loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
                     *self.data.write() = loaded;
+                    self.clear_report_caches();
                     self.change_tx.send_modify(|_| ());
                     self.network.wake();
                     self.sync_foreground_pause();
@@ -216,6 +217,7 @@ impl Runtime {
                     );
                     // Keep the collector paused: the old snapshot must not be
                     // flushed over the partially imported database.
+                    self.clear_report_caches();
                     self.change_tx.send_modify(|_| ());
                     self.network.wake();
                     return Err(format!(
@@ -232,6 +234,7 @@ impl Runtime {
                 // of swapping in an empty base whose next flush would replace
                 // the freshly imported day.
                 terror!("runtime", "Import committed but reload failed: {}", err);
+                self.clear_report_caches();
                 self.change_tx.send_modify(|_| ());
                 self.network.wake();
                 return Err(format!("导入已写入数据库，但重新加载今日统计失败：{err}"));
@@ -248,6 +251,7 @@ impl Runtime {
         loaded.revision.fetch_add(1, Ordering::Relaxed);
         loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
         *self.data.write() = loaded;
+        self.clear_report_caches();
         let clear_result = self.clear_import_journal();
         // Pick up the restored pause state promptly (and re-baseline counters
         // after the import fence in `NetworkMonitor::import_backup`).

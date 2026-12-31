@@ -238,9 +238,10 @@ fn live_events_reuse_persisted_report_and_archived_day_summaries() {
     assert_eq!(third["current"]["totals"]["total"], 3);
     assert_eq!(
         rt.activity.lock().persisted_base_calls_for_test(),
-        base_calls + 2
+        base_calls + 1
     );
-    // The save rescans raw rows but reuses cached archive day summaries
+    // The save refreshes only the changed day for the current range; the
+    // cached previous range is untouched and archive day summaries are reused
     // instead of decompressing historical payloads again.
     assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 1);
 
@@ -253,7 +254,7 @@ fn live_events_reuse_persisted_report_and_archived_day_summaries() {
     assert_eq!(fourth["current"]["totals"]["total"], 4);
     assert_eq!(
         rt.activity.lock().persisted_base_calls_for_test(),
-        base_calls + 2
+        base_calls + 1
     );
     assert_eq!(rt.activity.lock().archive_decode_count_for_test(), 1);
 }
@@ -663,4 +664,145 @@ fn report_accepts_calendar_edge_ranges_without_comparison() {
     let edge = rt.report("1013-12-31", "2026-12-29").unwrap();
     assert_eq!(edge["compare"], false);
     assert!(edge["previous"].is_null());
+}
+
+#[test]
+fn single_day_flush_refreshes_only_changed_day_and_matches_cold_report() {
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let mid = (Local::now() - Duration::days(2))
+        .format("%Y-%m-%d")
+        .to_string();
+    let prev = (Local::now() - Duration::days(5))
+        .format("%Y-%m-%d")
+        .to_string();
+    let apps_for = |app: &str, date: &str| {
+        HashMap::from([(
+            date.to_string(),
+            HashMap::from([(app.to_string(), (1u64, 1u64))]),
+        )])
+    };
+    let primary =
+        crate::database::tests::FakeBackend::new(crate::database::BackendType::MongoDb);
+    primary.seed_day(
+        &prev,
+        HashMap::from([("a".into(), 7u64)]),
+        Some((2, 3)),
+        apps_for("prev.exe", &prev),
+    );
+    primary.seed_day(
+        &mid,
+        HashMap::from([("a".into(), 4u64)]),
+        Some((1, 1)),
+        apps_for("mid.exe", &mid),
+    );
+    primary.seed_day(
+        &today,
+        HashMap::from([("a".into(), 5u64)]),
+        Some((1, 2)),
+        apps_for("today.exe", &today),
+    );
+    let fallback =
+        crate::database::tests::FakeBackend::new(crate::database::BackendType::Sqlite);
+    let db = crate::database::tests::database_with_fake_backends(primary.clone(), fallback);
+    let rt = runtime_with_db(db);
+
+    let first = rt.report(&mid, &today).unwrap();
+    assert_eq!(first["current"]["totals"]["total"], 9);
+    assert_eq!(first["previous"]["totals"]["total"], 7);
+    let bases_before = rt.activity.lock().persisted_base_calls_for_test();
+    let reads_before = primary.read_calls();
+
+    {
+        let mut data = rt.data.write();
+        for _ in 0..3 {
+            data.record_event(
+                "a",
+                crate::data::EventKind::Keyboard,
+                &Arc::from("live.exe"),
+            );
+        }
+    }
+    rt.flush().unwrap();
+    let after = rt.report(&mid, &today).unwrap();
+    assert_eq!(after["current"]["totals"]["total"], 12);
+    assert_eq!(after["current"]["counts"]["a"], 12);
+    assert_eq!(after["previous"]["totals"]["total"], 7);
+    // Only today changed: the current range calls persisted_base once, the
+    // cached previous range is not rebuilt at all.
+    assert_eq!(
+        rt.activity.lock().persisted_base_calls_for_test(),
+        bases_before + 1
+    );
+    // One dates read (effective-start invalidation) plus three single-day
+    // wide-table reads for today: the previous range is not re-read.
+    assert_eq!(
+        primary.read_calls() - reads_before,
+        4,
+        "flush must query only the changed day and persisted dates"
+    );
+
+    // A cold rebuild from the same database/store must match, including
+    // activity and the day-level subtraction that avoids double counting.
+    rt.release_ui_memory();
+    let cold = rt.report(&mid, &today).unwrap();
+    assert_eq!(after["current"]["totals"], cold["current"]["totals"]);
+    assert_eq!(after["current"]["counts"], cold["current"]["counts"]);
+    assert_eq!(after["current"]["daily"], cold["current"]["daily"]);
+    assert_eq!(after["current"]["apps"], cold["current"]["apps"]);
+    assert_eq!(after["current"]["activity"], cold["current"]["activity"]);
+    assert_eq!(after["previous"]["totals"], cold["previous"]["totals"]);
+    assert_eq!(after["previous"]["counts"], cold["previous"]["counts"]);
+    assert_eq!(after["previous"]["daily"], cold["previous"]["daily"]);
+    assert_eq!(after["previous"]["apps"], cold["previous"]["apps"]);
+    assert_eq!(after["previous"]["peak_kps"], cold["previous"]["peak_kps"]);
+    assert_eq!(after["previous"]["peak_cps"], cold["previous"]["peak_cps"]);
+}
+
+#[test]
+fn persisted_period_releases_db_lock_while_activity_scans() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Barrier, Mutex};
+    use std::time::Duration as StdDuration;
+
+    let rt = Arc::new(runtime());
+    seed(&rt);
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let entered = Arc::new(Barrier::new(2));
+    let release = Arc::new(Barrier::new(2));
+    let first = Arc::new(AtomicBool::new(true));
+    {
+        let entered = Arc::clone(&entered);
+        let release = Arc::clone(&release);
+        let first = Arc::clone(&first);
+        rt.activity
+            .lock()
+            .set_persisted_base_hook_for_test(Some(Arc::new(move || {
+                if first.swap(false, Ordering::SeqCst) {
+                    let _ = entered.wait();
+                    let _ = release.wait();
+                }
+            })));
+    }
+    let report_rt = Arc::clone(&rt);
+    let report_day = today.clone();
+    let handle = std::thread::spawn(move || report_rt.report(&report_day, &report_day));
+    let entered_ok = {
+        // The hook is entered from the report thread; wait outside the activity lock.
+        let _ = entered.wait();
+        true
+    };
+    assert!(entered_ok);
+    let db_available = rt.db.try_lock().is_some();
+    let _ = release.wait();
+    let result = handle.join().unwrap();
+    rt.activity
+        .lock()
+        .set_persisted_base_hook_for_test(None);
+    assert!(
+        db_available,
+        "report must release the database lock before scanning activity"
+    );
+    assert!(result.is_ok(), "{result:?}");
+    // Keep the test's unused imports warning-free across feature sets.
+    let _ = (Mutex::new(()), StdDuration::from_millis(0));
 }

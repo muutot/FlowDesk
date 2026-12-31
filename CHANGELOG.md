@@ -44,6 +44,7 @@
 - (ci) 新增 Tauri 前端包与 Rust crate 主次版本一致性校验脚本：`scripts/check-tauri-versions.mjs` 对比 `package-lock.json` 中 `@tauri-apps/api`、CLI、dialog/fs 插件与 `Cargo.lock` 中对应 `tauri*` 的 major.minor，避免 Dependabot 单独升级 npm 侧导致 Tauri 构建报版本不匹配；已接入 `npm run check` 与 CI，并补充当前仓库通过、次版本漂移、缺失包等单测。
 - (frontend) 修复 `frontend/styles.css` 中无效 CSS 值（`.insight-main`/`.connection-icon` 多余的 `)`、浅色 `box-shadow` 尾逗号、多组背景光球缺少 `radial-gradient()` 前缀），清理 17 个已无任何引用的浮动窗口死选择器；新增基于 css-tree 的 `scripts/check-css.mjs` 校验 CSS 语法、括号配平和声明尾逗号并接入 `npm run check`，补充预修复失败/修复后通过、仓库样式通过及 CLI 失败用例。
 - (frontend) 优化待办工作台与列表渲染热路径：`TodoWorkbench` 的统计、树、根统计与到期分桶按 items 与分钟桶记忆化，拖动开始时一次缓存行矩形并在 pointermove 中用 `requestAnimationFrame` 合并（释放前刷新最后一次移动），`useTodoListModel` 记忆化 stats/detailNav，`TodoPage` 用 `useCallback` 稳定 `onReorder`；补充行矩形缓存等价性测试与记忆化/rAF/回调稳定性源码断言。
+- (runtime) 修复报告持久化缓存按全局持久化版本整体失效、每次保存都重扫当前与上一周期全部历史且扫描活动期间仍持有数据库锁的问题：`persisted_period` 先释放数据库锁再调用 `persisted_base`，新增按本地日期记录的持久化变更与单日统计缓存，保存只刷新实际写入日期的统计/应用/峰值并从每日原始活动缓存重建范围汇总，上一周期与未变日期缓存保持有效；`ActivityStore` 新增按本地日期缓存的原始分钟汇总并在 flush/归档/导入及跨时区重水化时精确失效；补充单日保存仅重读变更日、冷重建等价与阻塞活动扫描时数据库锁可获取的回归测试。
 
 ## [4.0.2]
 

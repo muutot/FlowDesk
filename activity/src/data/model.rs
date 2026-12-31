@@ -28,6 +28,17 @@ pub struct FlushBatch {
 }
 
 impl FlushBatch {
+    /// Local dates whose persisted stats/apps/activity rows this batch wrote.
+    pub fn changed_dates(&self) -> Vec<String> {
+        let mut dates = std::collections::BTreeSet::new();
+        for day in self.days.iter().chain(std::iter::once(&self.current)) {
+            dates.insert(day.date.clone());
+        }
+        for bucket in self.activity.values() {
+            dates.insert(bucket.date.clone());
+        }
+        dates.into_iter().collect()
+    }
     pub fn persist(&self, db: &mut Database) -> Result<(), String> {
         // Full-day replace is intentionally idempotent: a retry after a
         // partial failure replays the same snapshot without double-counting.

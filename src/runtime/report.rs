@@ -33,8 +33,16 @@ pub(super) struct PersistedPeriod {
     pub(super) daily: BTreeMap<String, u64>,
     pub(super) apps: HashMap<String, (u64, u64)>,
     pub(super) peaks: (u64, u64),
+    pub(super) peaks_by_day: HashMap<String, (u64, u64)>,
     pub(super) activity: crate::analytics::ActivityBase,
     pub(super) degraded: bool,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PersistedDayStats {
+    pub(super) stats: HashMap<String, u64>,
+    pub(super) apps: HashMap<String, (u64, u64)>,
+    pub(super) peaks: (u64, u64),
 }
 
 pub(super) struct HistoryCacheEntry {
@@ -61,6 +69,7 @@ impl Runtime {
         self.previous_cache.lock().take();
         self.history_cache.lock().clear();
         self.effective_start_cache.lock().clear();
+        self.clear_persisted_day_cache();
         self.activity.lock().clear_archive_cache();
     }
     /// Clear every report cache after category or usage mutations.
@@ -69,6 +78,46 @@ impl Runtime {
         *self.previous_cache.lock() = None;
         self.history_cache.lock().clear();
         self.effective_start_cache.lock().clear();
+        self.clear_persisted_day_cache();
+    }
+    fn clear_persisted_day_cache(&self) {
+        let mut changes = self.persisted_day_changes.lock();
+        let mut days = self.persisted_day_cache.lock();
+        changes.clear();
+        days.clear();
+    }
+    /// Record which local days were written by a flush/import so persisted
+    /// report caches can refresh only those days instead of the whole range.
+    pub(super) fn mark_persisted_days_changed(
+        &self,
+        dates: impl IntoIterator<Item = String>,
+        persist_revision: u64,
+    ) {
+        let mut changes = self.persisted_day_changes.lock();
+        let mut days = self.persisted_day_cache.lock();
+        for date in dates {
+            changes.insert(date.clone(), persist_revision);
+            days.remove(&date);
+        }
+    }
+    pub(super) fn persisted_days_changed_since(
+        &self,
+        start: &str,
+        end: &str,
+        persist_revision: u64,
+    ) -> Vec<String> {
+        let changes = self.persisted_day_changes.lock();
+        let mut dates: Vec<String> = changes
+            .iter()
+            .filter(|(date, changed)| {
+                **changed > persist_revision
+                    && date.as_str() >= start
+                    && date.as_str() <= end
+            })
+            .map(|(date, _)| date.clone())
+            .collect();
+        dates.sort();
+        dates
     }
     /// Memory-only catch-up on show/subscribe or a lagged bounded stream.
     pub fn live_key_counts(&self) -> Vec<listener::CountUpdate> {
@@ -275,8 +324,12 @@ impl Runtime {
                 let previous_end = previous_end.to_string();
                 let (previous, entry) = {
                     let cached = self.previous_cache.lock();
-                    let hit = cached.as_ref().map_or(false, |((s, e, r), _)| {
-                        *r == prev_rev && s == &previous_start && e == &previous_end
+                    let hit = cached.as_ref().is_some_and(|((s, e, r), _)| {
+                        s == &previous_start
+                            && e == &previous_end
+                            && self
+                                .persisted_days_changed_since(s, e, *r)
+                                .is_empty()
                     });
                     if hit {
                         (cached.as_ref().unwrap().1.clone(), None)
@@ -336,37 +389,69 @@ impl Runtime {
         }
         Ok(value)
     }
-pub(super)     fn persisted_period(
+    fn load_persisted_day_stats(
+        &self,
+        db: &Database,
+        date: &str,
+    ) -> Result<(PersistedDayStats, bool), String> {
+        if let Some(cached) = self.persisted_day_cache.lock().get(date).cloned() {
+            return Ok((cached, false));
+        }
+        let read = db.load_day_base_checked_status(date)?;
+        let day = PersistedDayStats {
+            stats: read.value.counts,
+            apps: read.value.apps,
+            peaks: read.value.peaks.unwrap_or((0, 0)),
+        };
+        if !read.degraded {
+            self.persisted_day_cache
+                .lock()
+                .insert(date.to_string(), day.clone());
+        }
+        Ok((day, read.degraded))
+    }
+    fn build_persisted_period(
         &self,
         start: &str,
         end: &str,
-        persist_revision: u64,
     ) -> Result<Arc<PersistedPeriod>, String> {
-        {
-            let cache = self.history_cache.lock();
-            if let Some(entry) = cache.iter().find(|entry| {
-                entry.persist_revision == persist_revision
-                    && entry.start == start
-                    && entry.end == end
-            }) {
-                if !entry.period.degraded {
-                    return Ok(entry.period.clone());
-                }
-            }
-        }
-        let db = self.db.lock();
         // One wide-table scan each for stats and apps feeds both the per-day
-        // maps and the pre-aggregated range totals.
-        let stats_by_day = db.stats_by_day_checked(start, end)?;
-        let apps_by_day = db.apps_by_day_checked(start, end)?;
-        let mut peaks = (0, 0);
-        for (_, k, c) in db.peaks_checked(start, end)? {
-            peaks.0 = peaks.0.max(k);
-            peaks.1 = peaks.1.max(c);
-        }
-        let degraded = db.read_degraded();
+        // maps and the pre-aggregated range totals. The database lock is
+        // released before the activity store is scanned so input/report
+        // paths never wait on both stores at once.
+        let (stats_by_day, apps_by_day, peaks_by_day, degraded) = {
+            let db = self.db.lock();
+            let stats_by_day = db.stats_by_day_checked(start, end)?;
+            let apps_by_day = db.apps_by_day_checked(start, end)?;
+            let mut peaks_by_day: HashMap<String, (u64, u64)> = HashMap::new();
+            for (date, k, c) in db.peaks_checked(start, end)? {
+                let entry = peaks_by_day.entry(date).or_insert((0, 0));
+                entry.0 = entry.0.max(k);
+                entry.1 = entry.1.max(c);
+            }
+            (
+                stats_by_day,
+                apps_by_day,
+                peaks_by_day,
+                db.read_degraded(),
+            )
+        };
         let activity = self.activity.lock().persisted_base(start, end)?;
-        drop(db);
+        Ok(Arc::new(Self::assemble_persisted_period(
+            stats_by_day,
+            apps_by_day,
+            peaks_by_day,
+            activity,
+            degraded,
+        )))
+    }
+    fn assemble_persisted_period(
+        stats_by_day: HashMap<String, HashMap<String, u64>>,
+        apps_by_day: HashMap<String, HashMap<String, (u64, u64)>>,
+        peaks_by_day: HashMap<String, (u64, u64)>,
+        activity: crate::analytics::ActivityBase,
+        degraded: bool,
+    ) -> PersistedPeriod {
         let mut counts: HashMap<String, u64> = HashMap::new();
         let mut daily: BTreeMap<String, u64> = BTreeMap::new();
         for (date, per_day) in &stats_by_day {
@@ -383,19 +468,148 @@ pub(super)     fn persisted_period(
                 entry.1 += c;
             }
         }
-        let period = Arc::new(PersistedPeriod {
+        let mut peaks = (0, 0);
+        for &(k, c) in peaks_by_day.values() {
+            peaks.0 = peaks.0.max(k);
+            peaks.1 = peaks.1.max(c);
+        }
+        PersistedPeriod {
             stats_by_day,
             apps_by_day,
             counts,
             daily,
             apps,
             peaks,
+            peaks_by_day,
             activity,
             degraded,
-        });
-        let mut cache = self.history_cache.lock();
-        cache.retain(|entry| entry.persist_revision == persist_revision);
-        if !degraded {
+        }
+    }
+    fn apply_persisted_day_updates(
+        old: &PersistedPeriod,
+        updates: &[(String, PersistedDayStats)],
+        activity: crate::analytics::ActivityBase,
+    ) -> PersistedPeriod {
+        let mut stats_by_day = old.stats_by_day.clone();
+        let mut apps_by_day = old.apps_by_day.clone();
+        let mut counts = old.counts.clone();
+        let mut daily = old.daily.clone();
+        let mut apps = old.apps.clone();
+        let mut peaks_by_day = old.peaks_by_day.clone();
+        for (date, day) in updates {
+            if let Some(previous) = old.stats_by_day.get(date) {
+                for (key, value) in previous {
+                    if let Some(total) = counts.get_mut(key) {
+                        *total = total.saturating_sub(*value);
+                    }
+                }
+                daily.remove(date);
+                stats_by_day.remove(date);
+            }
+            counts.retain(|_, value| *value > 0);
+            if let Some(previous) = old.apps_by_day.get(date) {
+                for (app, (keys, clicks)) in previous {
+                    if let Some(total) = apps.get_mut(app) {
+                        total.0 = total.0.saturating_sub(*keys);
+                        total.1 = total.1.saturating_sub(*clicks);
+                    }
+                }
+                apps_by_day.remove(date);
+            }
+            apps.retain(|_, (keys, clicks)| *keys > 0 || *clicks > 0);
+            peaks_by_day.remove(date);
+            if !day.stats.is_empty() {
+                daily.insert(date.clone(), day.stats.values().sum());
+                for (key, value) in &day.stats {
+                    *counts.entry(key.clone()).or_insert(0) += *value;
+                }
+                stats_by_day.insert(date.clone(), day.stats.clone());
+            }
+            if !day.apps.is_empty() {
+                for (app, &(keys, clicks)) in &day.apps {
+                    let entry = apps.entry(app.clone()).or_insert((0, 0));
+                    entry.0 += keys;
+                    entry.1 += clicks;
+                }
+                apps_by_day.insert(date.clone(), day.apps.clone());
+            }
+            if day.peaks.0 > 0 || day.peaks.1 > 0 {
+                peaks_by_day.insert(date.clone(), day.peaks);
+            }
+        }
+        let mut peaks = (0, 0);
+        for &(k, c) in peaks_by_day.values() {
+            peaks.0 = peaks.0.max(k);
+            peaks.1 = peaks.1.max(c);
+        }
+        PersistedPeriod {
+            stats_by_day,
+            apps_by_day,
+            counts,
+            daily,
+            apps,
+            peaks,
+            peaks_by_day,
+            activity,
+            degraded: old.degraded,
+        }
+    }
+    pub(super)     fn persisted_period(
+        &self,
+        start: &str,
+        end: &str,
+        persist_revision: u64,
+    ) -> Result<Arc<PersistedPeriod>, String> {
+        let (cached, changed_dates) = {
+            let cache = self.history_cache.lock();
+            if let Some(entry) = cache
+                .iter()
+                .find(|entry| entry.start == start && entry.end == end)
+            {
+                if !entry.period.degraded {
+                    let changed = self.persisted_days_changed_since(
+                        start,
+                        end,
+                        entry.persist_revision,
+                    );
+                    if changed.is_empty() {
+                        return Ok(entry.period.clone());
+                    }
+                    (Some((entry.persist_revision, entry.period.clone())), changed)
+                } else {
+                    (None, Vec::new())
+                }
+            } else {
+                (None, Vec::new())
+            }
+        };
+        let period = match cached {
+            Some((_, old)) if !changed_dates.is_empty() && changed_dates.len() <= 8 => {
+                // A save usually writes one day. Refresh only that day's wide
+                // tables and rebuild the activity rollup from cached day
+                // fragments instead of rescanning the full report range.
+                let (updates, degraded) = {
+                    let db = self.db.lock();
+                    let mut updates = Vec::with_capacity(changed_dates.len());
+                    let mut degraded = db.read_degraded();
+                    for date in &changed_dates {
+                        let (day, day_degraded) =
+                            self.load_persisted_day_stats(&db, date)?;
+                        degraded |= day_degraded;
+                        updates.push((date.clone(), day));
+                    }
+                    (updates, degraded)
+                };
+                let activity = self.activity.lock().persisted_base(start, end)?;
+                let mut period =
+                    Self::apply_persisted_day_updates(&old, &updates, activity);
+                period.degraded = degraded;
+                Arc::new(period)
+            }
+            _ => self.build_persisted_period(start, end)?,
+        };
+        if !period.degraded {
+            let mut cache = self.history_cache.lock();
             cache.retain(|entry| entry.start.as_str() != start || entry.end.as_str() != end);
             if cache.len() >= 4 {
                 cache.remove(0);
