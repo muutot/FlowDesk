@@ -44,6 +44,9 @@ jobs:
         if: github.event_name == 'pull_request'
         run: node scripts/hooks/commit-msg.mjs --range "${{ github.event.pull_request.base.sha }}..HEAD"
 
+      - name: Check Tauri versions
+        run: node scripts/check-tauri-versions.mjs
+
       - name: Check frontend
         run: npm run check
 
