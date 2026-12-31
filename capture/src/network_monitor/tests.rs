@@ -391,6 +391,55 @@ fn store_roundtrip_merge_and_scoped_replace() {
 }
 
 #[test]
+fn selection_save_is_atomic_and_load_falls_back_to_auto() {
+    let dir = TempDir::new("settings-atomic");
+    let path = dir.join("network-settings.json");
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp = PathBuf::from(tmp_os);
+
+    assert_eq!(load_selection(&path), SelectionMode::Auto);
+
+    let selected = NetworkSelection {
+        mode: "specific".into(),
+        adapter: Some("{ABC-123}".into()),
+    };
+    save_selection(&path, &selected).unwrap();
+    assert_eq!(
+        load_selection(&path),
+        SelectionMode::Specific("{ABC-123}".into())
+    );
+    assert!(!tmp.exists(), "successful save must not leave a temp file");
+
+    let before = std::fs::read_to_string(&path).unwrap();
+    std::fs::create_dir(&tmp).unwrap();
+    let err = save_selection(
+        &path,
+        &NetworkSelection {
+            mode: "all".into(),
+            adapter: None,
+        },
+    )
+    .expect_err("an unwritable temp path must fail the save");
+    assert!(err.contains("无法保存网络流量设置"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        before,
+        "failed save must preserve the existing valid settings"
+    );
+    assert_eq!(
+        load_selection(&path),
+        SelectionMode::Specific("{ABC-123}".into())
+    );
+    std::fs::remove_dir(&tmp).unwrap();
+
+    std::fs::write(&path, "{not json").unwrap();
+    assert_eq!(load_selection(&path), SelectionMode::Auto);
+    std::fs::write(&path, r#"{"selection":{"mode":"bogus"}}"#).unwrap();
+    assert_eq!(load_selection(&path), SelectionMode::Auto);
+}
+
+#[test]
 fn settings_roundtrip_and_monitor_selection_validation() {
     let dir = TempDir::new("settings");
     let store_path = dir.join("network.sqlite");

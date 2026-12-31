@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 
 /// SQLite store for daily aggregate rows (`network.sqlite`, WAL mode).
 pub struct NetworkStore {
@@ -238,5 +239,22 @@ pub(super) fn save_selection(path: &Path, selection: &NetworkSelection) -> Resul
         selection: selection.clone(),
     })
     .map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("无法保存网络流量设置：{e}"))
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp = PathBuf::from(tmp_os);
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("无法保存网络流量设置：{e}"));
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("无法保存网络流量设置：{e}"));
+    }
+    Ok(())
 }
