@@ -171,6 +171,10 @@ describe("网络流量 IPC 与事件接线", () => {
     expect(useReport).toContain("ordinary.schedule()");
     expect(useReport).toContain("ordinary.cancel()");
     expect(useReport).not.toContain("setInterval");
+    expect(useReport).toContain("networkReportLoadStarted");
+    expect(useReport).toContain("networkReportResolved");
+    expect(useReport).toContain("networkReportRejected");
+    expect(useReport).toContain("networkReportSnapshotFor");
   });
 });
 
@@ -287,6 +291,7 @@ describe("网络流量界面接线", () => {
     expect(page).toContain(
       "withLiveToday(report, liveFromHook ?? report.live)",
     );
+    expect(page).toContain("const report = error ? null : fetchedReport;");
     expect(page).toContain("networkChartDays(report, null)");
     expect(page).toContain("networkTableDays(report, null)");
     expect(page).toContain("overlayNetworkChartToday(");

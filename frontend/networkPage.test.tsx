@@ -383,6 +383,20 @@ describe("网络流量页面", () => {
     expect(html).toContain("连接失败");
     expect(html).toContain("重试");
   });
+
+  it("存在旧报告但读取失败时隐藏实时状态、网卡控件与旧历史", () => {
+    const html = renderPage(demoReport(), { demo: false, error: "读取失败" });
+    expect(html).toContain("读取失败");
+    expect(html).toContain("重试");
+    expect(html).toContain("暂时无法读取网络流量");
+    expect(html).not.toContain("正在采集");
+    expect(html).not.toContain("切换网卡");
+    expect(html).not.toContain("当前策略");
+    expect(html).not.toContain("net-adapter-list");
+    expect(html).not.toContain("Demo TUN");
+    expect(html).not.toContain(">2026-12-26</th>");
+    expect(html).not.toContain("1.41 MB/s");
+  });
 });
 
 describe("总览网络流量卡片", () => {
@@ -421,6 +435,20 @@ describe("总览网络流量卡片", () => {
       />,
     );
     expect(errorHtml).toContain("读取失败");
+  });
+
+  it("存在旧报告但读取失败时显示错误而不是旧数据", () => {
+    const html = renderToStaticMarkup(
+      <NetworkOverviewCard
+        report={demoReport()}
+        loading={false}
+        error="读取失败"
+        onOpen={() => {}}
+      />,
+    );
+    expect(html).toContain("读取失败");
+    expect(html).not.toContain("今日下载");
+    expect(html).not.toContain("1.41 MB/s");
   });
 });
 

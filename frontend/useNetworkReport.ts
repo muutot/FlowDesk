@@ -2,7 +2,14 @@ import { useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import * as service from "./service";
 import { createStatsRefresh } from "./statsRefresh";
-import type { NetworkReport } from "./types";
+import {
+  initialNetworkReportState,
+  networkReportKey,
+  networkReportLoadStarted,
+  networkReportRejected,
+  networkReportResolved,
+  networkReportSnapshotFor,
+} from "./networkReportState";
 
 /** Ordinary stats ticks refresh network history at most this often. */
 const ORDINARY_REFRESH_MS = 15_000;
@@ -19,17 +26,15 @@ export function useNetworkReport(
   range: { start: string; end: string },
   demo: boolean,
 ) {
-  const [report, setReport] = useState<NetworkReport | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const key = networkReportKey(range, demo);
+  const [state, setState] = useState(initialNetworkReportState);
   const [ordinaryRevision, setOrdinaryRevision] = useState(0);
   const [explicitRevision, setExplicitRevision] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
     let running = false;
-    if (!report) setLoading(true);
-    setError("");
+    setState((previous) => networkReportLoadStarted(previous, key));
     async function load() {
       if (!demo && document.hidden) return;
       if (running) return;
@@ -41,14 +46,14 @@ export function useNetworkReport(
           demo,
         );
         if (!cancelled) {
-          setReport(result);
-          setError("");
+          setState((previous) => networkReportResolved(previous, key, result));
         }
       } catch (e) {
-        if (!cancelled) setError(String(e));
+        if (!cancelled) {
+          setState((previous) => networkReportRejected(previous, key, e));
+        }
       } finally {
         running = false;
-        if (!cancelled) setLoading(false);
       }
     }
     void load();
@@ -56,10 +61,7 @@ export function useNetworkReport(
       cancelled = true;
       running = false;
     };
-    // `report` is intentionally not a dependency: a fetched report must not
-    // retrigger the fetch (same guard pattern as useDashboardData).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range.start, range.end, demo, ordinaryRevision, explicitRevision]);
+  }, [key, demo, range.start, range.end, ordinaryRevision, explicitRevision]);
 
   useEffect(() => {
     if (!service.desktop) return;
@@ -102,5 +104,6 @@ export function useNetworkReport(
   }, []);
 
   const refresh = () => setExplicitRevision((value) => value + 1);
-  return { report, error, loading, refresh };
+  const snapshot = networkReportSnapshotFor(state, key);
+  return { ...snapshot, refresh };
 }

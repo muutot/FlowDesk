@@ -251,7 +251,7 @@ const TrafficTrendPanel = memo(function TrafficTrendPanel({
 });
 
 export default function NetworkPage({
-  report,
+  report: fetchedReport,
   rangePreset,
   error,
   loading,
@@ -260,6 +260,9 @@ export default function NetworkPage({
   onRefresh,
   onToast,
 }: NetworkPageProps) {
+  // A failed fetch invalidates the previous report even if the caller still
+  // passes it: never show stale controls, status or history as live data.
+  const report = error ? null : fetchedReport;
   const liveFromHook = useNetworkLive(!demo);
   const [saving, setSaving] = useState(false);
   const [selectionError, setSelectionError] = useState("");
@@ -314,18 +317,20 @@ export default function NetworkPage({
     }
     return base;
   }, [report]);
-  const stateText = demo
-    ? "演示数据"
-    : report
-      ? networkStatusLabel({
-          enabled: report.enabled,
-          sampling: report.sampling,
-          paused: report.paused,
-          captureEnabled,
-        })
-      : loading
-        ? "正在读取…"
-        : "等待采样";
+  const stateText = error
+    ? "读取失败"
+    : demo
+      ? "演示数据"
+      : report
+        ? networkStatusLabel({
+            enabled: report.enabled,
+            sampling: report.sampling,
+            paused: report.paused,
+            captureEnabled,
+          })
+        : loading
+          ? "正在读取…"
+          : "等待采样";
   const idle =
     !demo && (!report || report.paused || !report.sampling || !report.enabled);
 
@@ -606,7 +611,7 @@ export default function NetworkPage({
 
 /** Compact network summary card shown on the overview page. */
 export function NetworkOverviewCard({
-  report,
+  report: fetchedReport,
   loading,
   error,
   demo = false,
@@ -618,6 +623,7 @@ export function NetworkOverviewCard({
   demo?: boolean;
   onOpen: () => void;
 }) {
+  const report = error ? null : fetchedReport;
   const liveFromHook = useNetworkLive(!demo);
   const shown = report
     ? withLiveToday(report, liveFromHook ?? report.live)
@@ -651,7 +657,7 @@ export function NetworkOverviewCard({
         </div>
       ) : (
         <Empty
-          text={loading ? "正在读取网络流量…" : error || "暂无网络流量数据"}
+          text={error || (loading ? "正在读取网络流量…" : "暂无网络流量数据")}
         />
       )}
     </Panel>
