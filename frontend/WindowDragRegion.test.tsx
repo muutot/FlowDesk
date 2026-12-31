@@ -43,8 +43,12 @@ describe("空白区域拖动布局", () => {
     expect(html).not.toContain("drag-handle");
     expect(html).toContain('aria-label="关闭悬浮总览"');
     expect(html).toContain('aria-pressed="true"');
-    // 加载占位时段跟随当前选中的快捷预设，而不是写死“最近 7 天”。
-    expect(html).toContain('<span class="floating-period">近 7 天</span>');
+    // 加载占位时段跟随当前选中的快捷预设，使用去掉“近”字的紧凑标签。
+    expect(html).toContain('<span class="floating-period">7 天</span>');
+    for (const label of ["今天", "本周", "本月", "7 天", "30 天"]) {
+      expect(html).toContain(`>${label}</button>`);
+    }
+    expect(html).not.toContain("近 7 天");
     expect(panelStyles).toContain(
       'grid-template-areas: "brand . tools" "range range period"',
     );

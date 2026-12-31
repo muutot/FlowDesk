@@ -28,7 +28,11 @@ html.panel-window #root {
   box-shadow: none !important;
   /* Transparent corners, but an opaque-enough interior for readable text. */
   background:
-    radial-gradient(circle at 92% 0, rgba(140, 150, 150, 0.12), transparent 40%),
+    radial-gradient(
+      circle at 92% 0,
+      rgba(140, 150, 150, 0.12),
+      transparent 40%
+    ),
     radial-gradient(
       circle at 8% 100%,
       rgba(150, 140, 130, 0.12),
@@ -50,7 +54,11 @@ html.panel-window #root {
 }
 :root[data-theme="light"].panel-window .floating-panel {
   background:
-    radial-gradient(circle at 92% 0, rgba(150, 160, 158, 0.12), transparent 40%),
+    radial-gradient(
+      circle at 92% 0,
+      rgba(150, 160, 158, 0.12),
+      transparent 40%
+    ),
     radial-gradient(
       circle at 8% 100%,
       rgba(160, 148, 138, 0.1),
@@ -99,23 +107,34 @@ html.panel-window #root {
   gap: 6px;
   margin-left: 0;
 }
-.floating-panel .floating-range-switch {
+/* Keep the row selectors specific enough to beat the legacy max-width:480px
+   rules in styles.css that hide the period and shrink these buttons. */
+.floating-panel .floating-top-row .floating-range-switch {
   grid-area: range;
   justify-self: start;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: nowrap;
 }
-.floating-panel .floating-range-switch button {
-  min-width: 45px;
+/* 最小窗口宽度 400px 时，时段栏还需并排放下右侧日期；按钮收窄到约 40px
+   并禁止换行，保证五个时段始终单行显示。 */
+.floating-panel .floating-top-row .floating-range-switch button {
+  flex: 0 0 auto;
+  min-width: 40px;
   min-height: 27px;
-  padding: 4px 7px;
+  padding: 4px 5px;
   color: var(--muted);
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
 }
-.floating-panel .floating-period {
+.floating-panel .floating-top-row .floating-period {
   grid-area: period;
   display: block;
+  justify-self: end;
   padding: 4px 6px;
   font-size: 12px;
+  white-space: nowrap;
 }
 .floating-panel .floating-workbench-button {
   width: auto;
@@ -239,7 +258,8 @@ html.panel-window #root {
   height: calc(38px / var(--keyboard-scale, 1));
   justify-content: center;
   gap: calc(2px / var(--keyboard-scale, 1));
-  padding-block: calc(5px / var(--keyboard-scale, 1)) calc(3px / var(--keyboard-scale, 1));
+  padding-block: calc(5px / var(--keyboard-scale, 1))
+    calc(3px / var(--keyboard-scale, 1));
 }
 .floating-panel .keyboard-mouse-key span {
   flex: 0 0 auto;

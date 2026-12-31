@@ -22,9 +22,9 @@ describe("悬浮面板排版", () => {
     );
   });
   it("鼠标统计缩放后仍有上下留白，标签和数字不会挤出单元格", () => {
-    const cell = styles.match(
-      /\.floating-panel \.keyboard-mouse-key\s*\{([^}]+)\}/,
-    )?.[1];
+    const cell = styles
+      .match(/\.floating-panel \.keyboard-mouse-key\s*\{([^}]+)\}/)?.[1]
+      ?.replace(/\s+/g, " ");
     expect(cell).toContain("height: calc(38px / var(--keyboard-scale, 1))");
     expect(cell).toContain("justify-content: center");
     expect(cell).toContain("gap: calc(2px / var(--keyboard-scale, 1))");

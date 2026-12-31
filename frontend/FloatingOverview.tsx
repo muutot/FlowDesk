@@ -11,6 +11,7 @@ import {
 import { Empty, KeyboardMap, TrendChart } from "./components";
 import {
   appName,
+  compactPresetLabel,
   duration,
   isOverOneYear,
   keyboardEntries,
@@ -77,7 +78,7 @@ export default function FloatingOverview({
     ? `${report.start.slice(5).replace("-", ".")} — ${report.end
         .slice(5)
         .replace("-", ".")}`
-    : presetLabel(rangePreset);
+    : compactPresetLabel(rangePreset);
   const rangeWord =
     rangePreset === "day"
       ? "今日"
@@ -157,7 +158,7 @@ export default function FloatingOverview({
                 aria-pressed={rangePreset === preset}
                 onClick={() => onRangeChange(preset)}
               >
-                {presetLabel(preset)}
+                {compactPresetLabel(preset)}
               </button>
             ))}
           </div>
@@ -274,9 +275,7 @@ export default function FloatingOverview({
                   ) : (
                     <div className="floating-loading">
                       <i />
-                      <span>
-                        {networkError || "正在读取网络流量…"}
-                      </span>
+                      <span>{networkError || "正在读取网络流量…"}</span>
                     </div>
                   )}
                 </section>
@@ -350,24 +349,22 @@ export default function FloatingOverview({
                       <AppIcon
                         app={app.app}
                         icon={icons[app.app]}
-                        letterClass={
-                          "floating-app-avatar app-" + (index % 5)
-                        }
+                        letterClass={"floating-app-avatar app-" + (index % 5)}
                         iconClass="floating-app-icon"
                       />
-                        <div>
-                          <b>{appName(app.app)}</b>
-                          <small>{number(app.total)} 次</small>
-                          <i>
-                            <span
-                              style={{
-                                width: (app.total / appMax) * 100 + "%",
-                              }}
-                            />
-                          </i>
-                        </div>
+                      <div>
+                        <b>{appName(app.app)}</b>
+                        <small>{number(app.total)} 次</small>
+                        <i>
+                          <span
+                            style={{
+                              width: (app.total / appMax) * 100 + "%",
+                            }}
+                          />
+                        </i>
                       </div>
-                    ))}
+                    </div>
+                  ))}
                 </div>
               </section>
             </>

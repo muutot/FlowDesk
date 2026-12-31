@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import ts from "typescript";
 import source from "./FloatingOverview.tsx?raw";
+import mainSource from "./main.tsx?raw";
 import styles from "./styles.css?raw";
 import panelStyles from "./floating-panel.css?raw";
 
@@ -66,5 +67,29 @@ describe("悬浮窗口固定顶部栏", () => {
     expect(scrollRules).toContain("min-height: 0");
     expect(scrollRules).toContain("flex: 1");
     expect(scrollRules).toContain("overflow-y: auto");
+  });
+
+  it("最小宽度下时段按钮与日期都保持单行，日期靠右对齐", () => {
+    expect(
+      mainSource.indexOf('import "./floating-panel.css";'),
+    ).toBeGreaterThan(mainSource.indexOf('import "./styles.css";'));
+    const switchRules = panelStyles.match(
+      /\.floating-panel \.floating-top-row \.floating-range-switch\s*\{([^}]+)\}/,
+    )?.[1];
+    expect(switchRules).toContain("flex-wrap: nowrap");
+    expect(switchRules).toContain("min-width: 0");
+    const buttonRules = panelStyles.match(
+      /\.floating-panel \.floating-top-row \.floating-range-switch button\s*\{([^}]+)\}/,
+    )?.[1];
+    expect(buttonRules).toContain("flex: 0 0 auto");
+    expect(buttonRules).toContain("min-width: 40px");
+    expect(buttonRules).toContain("padding: 4px 5px");
+    expect(buttonRules).toContain("white-space: nowrap");
+    const periodRules = panelStyles.match(
+      /\.floating-panel \.floating-top-row \.floating-period\s*\{([^}]+)\}/,
+    )?.[1];
+    expect(periodRules).toContain("display: block");
+    expect(periodRules).toContain("justify-self: end");
+    expect(periodRules).toContain("white-space: nowrap");
   });
 });

@@ -22,6 +22,7 @@ import {
   startOfMonth,
   presetRange,
   presetLabel,
+  compactPresetLabel,
   RANGE_PRESETS,
   DEFAULT_RANGE_PRESET,
   PANEL_DEFAULT_RANGE_PRESET,
@@ -425,6 +426,10 @@ describe("统计口径", () => {
     expect(presetRange("custom", today)).toBeNull();
     expect(presetLabel("week")).toBe("本周");
     expect(presetLabel("month")).toBe("本月");
+    expect(compactPresetLabel("7d")).toBe("7 天");
+    expect(compactPresetLabel("30d")).toBe("30 天");
+    expect(compactPresetLabel("day")).toBe("今天");
+    expect(compactPresetLabel("custom")).toBe("自定义");
   });
   it("默认统计时段只接受快捷预设，损坏或自定义值回退为空", () => {
     const storage = (entries: Record<string, string>) => ({

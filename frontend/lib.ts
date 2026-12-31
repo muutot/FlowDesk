@@ -184,6 +184,9 @@ export const presetLabel = (preset: RangePreset) =>
     "30d": "近 30 天",
     custom: "自定义",
   })[preset];
+/** 悬浮总览时段切换的紧凑标签：去掉“近”字，保证最小宽度下按钮单行显示。 */
+export const compactPresetLabel = (preset: RangePreset) =>
+  preset === "7d" ? "7 天" : preset === "30d" ? "30 天" : presetLabel(preset);
 /** 由预设和「今天」算出区间 [start, end]；自定义返回 null。 */
 export const presetRange = (
   preset: RangePreset,
