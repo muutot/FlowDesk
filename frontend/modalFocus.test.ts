@@ -3,6 +3,8 @@ import { nextTabIndex, restoreModalFocus } from "./modalFocus";
 import { todoPageSource as todoPage } from "./todoPageSource.mjs";
 import todoMeetingPicker from "./TodoMeetingPicker.tsx?raw";
 import todoDeleteDialog from "./TodoDeleteDialog.tsx?raw";
+import meetingEditor from "./MeetingEditor.tsx?raw";
+import meetingTodoPicker from "./MeetingTodoPicker.tsx?raw";
 import { todoDetailSource as todoDetail } from "./todoDetailSource.mjs";
 
 describe("nextTabIndex", () => {
@@ -143,6 +145,24 @@ describe("待办弹窗、详情与会议选择器共用模态焦点契约", () =
     expect(todoDetail).toContain("<MeetingPickerFocus");
     expect(todoDetail).toContain("panelRef={meetingPickerPanelRef}");
     expect(todoDetail).toContain("initialFocusRef={meetingPickerSearchRef}");
+  });
+
+  it("会议编辑弹窗与关联待办选择器接入共享焦点契约", () => {
+    expect(meetingEditor).toContain('from "./modalFocus"');
+    expect(meetingEditor).toContain("useModalFocus(panelRef, titleRef);");
+    expect(meetingEditor).toContain("ref={panelRef}");
+    expect(meetingEditor).toContain("tabIndex={-1}");
+    expect(meetingEditor).toContain("<MeetingTodoPickerFocus");
+    expect(meetingEditor).toContain("confirmDeleteRef");
+    expect(meetingTodoPicker).toContain('from "./modalFocus"');
+    const focus = sliceBetween(
+      meetingTodoPicker,
+      "export function MeetingTodoPickerFocus(",
+      "export function MeetingTodoPicker(",
+    );
+    expect(focus).toContain("useModalFocus(panelRef, initialFocusRef);");
+    expect(meetingTodoPicker).toContain("ref={panelRef}");
+    expect(meetingTodoPicker).toContain("tabIndex={-1}");
   });
 
   it("进展文本 role=button 支持 Enter/Space 进入编辑", () => {

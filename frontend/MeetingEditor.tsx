@@ -48,7 +48,8 @@ import {
   MeetingEditorScheduleTab,
   type MeetingEditorPreview,
 } from "./MeetingEditorScheduleTab";
-import { MeetingTodoPicker } from "./MeetingTodoPicker";
+import { MeetingTodoPicker, MeetingTodoPickerFocus } from "./MeetingTodoPicker";
+import { useModalFocus } from "./modalFocus";
 
 export function MeetingEditor({
   editor,
@@ -81,7 +82,12 @@ export function MeetingEditor({
   const [todoSelected, setTodoSelected] = useState<string[]>([]);
   const [todoPickerError, setTodoPickerError] = useState("");
   const titleRef = useRef<HTMLInputElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const todoPickerSearchRef = useRef<HTMLInputElement | null>(null);
+  const todoPickerPanelRef = useRef<HTMLDivElement | null>(null);
+  const confirmDeleteRef = useRef<HTMLDivElement>(null);
+  const deleteButtonRef = useRef<HTMLButtonElement>(null);
+  const confirmWasOpen = useRef(false);
   const tabListRef = useRef<HTMLDivElement>(null);
   const tabBaseId = useId();
   const occurrenceHintId = `${tabBaseId}-occurrence-hint`;
@@ -96,14 +102,21 @@ export function MeetingEditor({
     };
   }, []);
 
+  useModalFocus(panelRef, titleRef);
+
   useEffect(() => {
-    if (!todoPickerOpen) return;
-    const previous = document.activeElement as HTMLElement | null;
-    todoPickerSearchRef.current?.focus();
-    return () => {
-      if (previous?.isConnected) previous.focus();
-    };
-  }, [todoPickerOpen]);
+    if (confirmDelete) {
+      confirmWasOpen.current = true;
+      const group = confirmDeleteRef.current;
+      const target =
+        group?.querySelector<HTMLButtonElement>("button:not([disabled])") ??
+        group;
+      target?.focus();
+    } else if (confirmWasOpen.current) {
+      confirmWasOpen.current = false;
+      deleteButtonRef.current?.focus();
+    }
+  }, [confirmDelete]);
 
   const onTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const currentIndex = MEETING_EDITOR_TABS.findIndex(
@@ -459,7 +472,12 @@ export function MeetingEditor({
     >
       {/* data-popup-host: DateField renders its calendar inside this panel so
           it stacks above the modal rather than behind the overlay. */}
-      <div className="todo-detail-panel meeting-editor-panel" data-popup-host>
+      <div
+        ref={panelRef}
+        className="todo-detail-panel meeting-editor-panel"
+        data-popup-host
+        tabIndex={-1}
+      >
         <div className="meeting-editor-head">
           <div className="todo-detail-head">
             <div>
@@ -624,9 +642,11 @@ export function MeetingEditor({
 
           {confirmDelete && editing ? (
             <div
+              ref={confirmDeleteRef}
               className="meeting-delete-confirm"
               role="group"
               aria-label="确认删除会议"
+              tabIndex={-1}
             >
               <p>
                 {editing.repeat !== "none"
@@ -656,6 +676,7 @@ export function MeetingEditor({
             <div className="todo-detail-actions meeting-editor-actions">
               {editing && (
                 <button
+                  ref={deleteButtonRef}
                   type="button"
                   className="danger-button meeting-editor-delete"
                   disabled={busy}
@@ -685,6 +706,12 @@ export function MeetingEditor({
           )}
         </form>
 
+        {todoPickerOpen && (
+          <MeetingTodoPickerFocus
+            panelRef={todoPickerPanelRef}
+            initialFocusRef={todoPickerSearchRef}
+          />
+        )}
         <MeetingTodoPicker
           open={todoPickerOpen}
           todos={todos}
@@ -702,6 +729,7 @@ export function MeetingEditor({
           onConfirm={confirmTodoLinks}
           onClose={closeTodoPicker}
           searchRef={todoPickerSearchRef}
+          panelRef={todoPickerPanelRef}
         />
       </div>
     </div>

@@ -1,8 +1,21 @@
 import type { ReactPortal, RefObject } from "react";
 import { createPortal } from "react-dom";
 import { Check, X } from "lucide-react";
+import { useModalFocus } from "./modalFocus";
 import type { TodoItem } from "./types";
 import { MEETING_TODO_LINKS_MAX } from "./meetings";
+
+/** Mounts the shared modal focus contract for the meeting todo picker portal. */
+export function MeetingTodoPickerFocus({
+  panelRef,
+  initialFocusRef,
+}: {
+  panelRef: RefObject<HTMLElement | null>;
+  initialFocusRef: RefObject<HTMLElement | null>;
+}) {
+  useModalFocus(panelRef, initialFocusRef);
+  return null;
+}
 
 export function MeetingTodoPicker({
   open,
@@ -20,6 +33,7 @@ export function MeetingTodoPicker({
   onConfirm,
   onClose,
   searchRef,
+  panelRef,
 }: {
   open: boolean;
   todos: TodoItem[];
@@ -37,7 +51,7 @@ export function MeetingTodoPicker({
   onConfirm: () => void;
   onClose: () => void;
   searchRef?: RefObject<HTMLInputElement | null>;
-  panelRef?: RefObject<HTMLElement | null>;
+  panelRef?: RefObject<HTMLDivElement | null>;
 }): ReactPortal | null {
   if (!open) return null;
   const todoNeedle = todoQuery.trim().toLowerCase();
@@ -51,7 +65,7 @@ export function MeetingTodoPicker({
         if (event.target === event.currentTarget) onClose();
       }}
     >
-      <div className="meeting-link-dialog">
+      <div ref={panelRef} className="meeting-link-dialog" tabIndex={-1}>
         <div className="meeting-link-dialog-head">
           <div>
             <span className="eyebrow">LINK TODOS</span>
@@ -82,9 +96,7 @@ export function MeetingTodoPicker({
             还没有待办事项，可先到「清单」页签创建后再回来关联。
           </p>
         ) : linkableTodos.length === 0 ? (
-          <p className="meeting-link-empty">
-            所有待办都已关联到这场会议。
-          </p>
+          <p className="meeting-link-empty">所有待办都已关联到这场会议。</p>
         ) : (
           <>
             <input
@@ -154,10 +166,7 @@ export function MeetingTodoPicker({
                               </span>
                             )}
                             {todo.tags.map((tag) => (
-                              <span
-                                key={tag}
-                                className="meeting-link-meta-tag"
-                              >
+                              <span key={tag} className="meeting-link-meta-tag">
                                 #{tag}
                               </span>
                             ))}
