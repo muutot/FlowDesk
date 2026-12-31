@@ -406,6 +406,7 @@ export default function App() {
           ) : page === "network" ? (
             <NetworkPage
               report={networkReport}
+              rangePreset={range.preset}
               error={networkError}
               loading={networkLoading}
               demo={demo}

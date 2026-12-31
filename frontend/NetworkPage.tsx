@@ -30,11 +30,10 @@ import {
   optionSelection,
   selectionLabel,
   selectionOption,
-  sumTraffic,
   withLiveToday,
 } from "./network";
 import type { NetworkDaily, NetworkReport } from "./types";
-import { isOverOneYear } from "./lib";
+import { isOverOneYear, presetLabel, type RangePreset } from "./lib";
 
 const tooltipContentStyle: CSSProperties = {
   background: "var(--tooltip)",
@@ -57,6 +56,7 @@ const tooltipItemStyle: CSSProperties = {
 
 export type NetworkPageProps = {
   report: NetworkReport | null;
+  rangePreset: RangePreset;
   error: string;
   loading: boolean;
   demo: boolean;
@@ -65,7 +65,7 @@ export type NetworkPageProps = {
   onToast: (message: string) => void;
 };
 
-function StatCard({
+function TrafficTotalCard({
   label,
   down,
   up,
@@ -75,24 +75,25 @@ function StatCard({
   up: number;
 }) {
   return (
-    <article className="net-stat-card">
-      <span className="net-stat-label">{label}</span>
-      <div className="net-stat-row down">
-        <ArrowDown size={13} aria-hidden="true" />
-        <b>{formatBytes(down)}</b>
-        <small>下载</small>
+    <div className="net-summary-card">
+      <span className="net-speed-label">{label}</span>
+      <div className="net-summary-totals">
+        <span>
+          <ArrowDown size={12} aria-hidden="true" /> 下载{" "}
+          <b>{formatBytes(down)}</b>
+        </span>
+        <span>
+          <ArrowUp size={12} aria-hidden="true" /> 上传{" "}
+          <b>{formatBytes(up)}</b>
+        </span>
       </div>
-      <div className="net-stat-row up">
-        <ArrowUp size={13} aria-hidden="true" />
-        <b>{formatBytes(up)}</b>
-        <small>上传</small>
-      </div>
-    </article>
+    </div>
   );
 }
 
 export default function NetworkPage({
   report,
+  rangePreset,
   error,
   loading,
   demo,
@@ -130,16 +131,13 @@ export default function NetworkPage({
     () => (shown && !overYear ? networkTableDays(shown, live) : []),
     [shown, live, overYear],
   );
-  const rangeTotals = useMemo(
-    () =>
-      shown && overYear
-        ? {
-            down_bytes: shown.range_down_bytes,
-            up_bytes: shown.range_up_bytes,
-          }
-        : sumTraffic(chartDays),
-    [shown, overYear, chartDays],
-  );
+  // Use the report's range totals directly: for requests over one year the
+  // backend omits daily rows even when the effective start shrinks within a
+  // year, so summing chartDays would wrongly show 0 B.
+  const rangeTotals = {
+    down_bytes: shown?.range_down_bytes ?? 0,
+    up_bytes: shown?.range_up_bytes ?? 0,
+  };
   const options = useMemo(() => {
     const base = networkAdapterOptions(shown?.interfaces ?? []);
     if (shown) {
@@ -257,46 +255,18 @@ export default function NetworkPage({
               {formatRate(live?.up_bytes_per_sec ?? 0)}
             </strong>
           </div>
-          <div className="net-today-card">
-            <span className="net-speed-label">今日（{shown?.today.date ?? "—"}）</span>
-            <div className="net-today-totals">
-              <span>
-                <ArrowDown size={12} aria-hidden="true" /> 下载{" "}
-                <b>{formatBytes(shown?.today.down_bytes ?? 0)}</b>
-              </span>
-              <span>
-                <ArrowUp size={12} aria-hidden="true" /> 上传{" "}
-                <b>{formatBytes(shown?.today.up_bytes ?? 0)}</b>
-              </span>
-            </div>
-          </div>
-        </div>
-      </Panel>
-
-      {shown && (
-        <div className="net-stat-grid" aria-label="流量汇总">
-          <StatCard
-            label="今日"
-            down={shown.today.down_bytes}
-            up={shown.today.up_bytes}
-          />
-          <StatCard
-            label="所选时段"
+          <TrafficTotalCard
+            label={presetLabel(rangePreset)}
             down={rangeTotals.down_bytes}
             up={rangeTotals.up_bytes}
           />
-          <StatCard
-            label={`本月（${shown.month.month}）`}
-            down={shown.month.down_bytes}
-            up={shown.month.up_bytes}
-          />
-          <StatCard
+          <TrafficTotalCard
             label="累计"
-            down={shown.total.down_bytes}
-            up={shown.total.up_bytes}
+            down={shown?.total.down_bytes ?? 0}
+            up={shown?.total.up_bytes ?? 0}
           />
         </div>
-      )}
+      </Panel>
 
       <Panel
         className="wide-panel"

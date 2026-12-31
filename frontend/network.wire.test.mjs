@@ -225,6 +225,11 @@ describe("网络流量界面接线", () => {
     expect(app).toContain('import { useNetworkReport } from "./useNetworkReport";');
     expect(app).toContain("} = useNetworkReport(range, demo);");
     expect(app).toContain('<NetworkPage');
+    const networkPageProps = app.slice(
+      app.indexOf("<NetworkPage"),
+      app.indexOf("/>", app.indexOf("<NetworkPage")),
+    );
+    expect(networkPageProps).toContain("rangePreset={range.preset}");
     expect(app).toContain("<NetworkOverviewCard");
     expect(app).toContain('onOpenNetwork={() => setPage("network")}');
     expect(app).toContain("onOpen={onOpenNetwork}");
@@ -259,6 +264,9 @@ describe("网络流量界面接线", () => {
     expect(page).toContain("networkChartDays(shown, live)");
     expect(page).toContain("networkStatusLabel(");
     expect(page).toContain("service.setNetworkSelection(");
+    expect(page).toContain("presetLabel(rangePreset)");
+    expect(page).toContain("net-summary-card");
+    expect(page).not.toContain("net-stat-grid");
     expect(page).toContain("network-settings.json");
   });
 
@@ -282,6 +290,14 @@ describe("网络流量界面接线", () => {
     expect(totals).toContain("display: flex");
     expect(totals).toContain("flex-wrap: wrap");
     expect(totals).toContain("justify-content: space-between");
+  });
+
+  it("第一排实时网速与汇总卡片排成四列，第二排汇总样式已移除", () => {
+    const grid = css.match(/\.net-live-grid\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(grid).toContain("repeat(2, minmax(0, 1fr))");
+    expect(grid).toContain("repeat(2, minmax(0, 1.15fr))");
+    expect(css).not.toContain(".net-stat-grid");
+    expect(css).not.toContain(".net-today-card");
   });
 
   it("网卡选择控件与面板标题共行：放进面板头部 action 并去掉单独行的下边距", () => {

@@ -4,6 +4,7 @@ import NetworkPage, { NetworkOverviewCard } from "./NetworkPage";
 import FloatingOverview from "./FloatingOverview";
 import { formatBytes } from "./network";
 import { demoNetworkReport } from "./networkDemo";
+import type { RangePreset } from "./lib";
 import type { NetworkReport, Period, Report } from "./types";
 
 const START = "2026-12-20";
@@ -51,6 +52,7 @@ function renderPage(
   return renderToStaticMarkup(
     <NetworkPage
       report={report}
+      rangePreset="7d"
       error={error}
       loading={false}
       demo
@@ -73,6 +75,31 @@ function divAt(html: string, start: number): string {
     if (depth === 0) return html.slice(start, tag.lastIndex);
   }
   throw new Error("unclosed <div>");
+}
+
+/** 取出页面中所有指定类名的 `<div>` 完整标记。 */
+function divsByClass(html: string, className: string): string[] {
+  const token = `<div class="${className}">`;
+  const out: string[] = [];
+  let from = 0;
+  while (true) {
+    const start = html.indexOf(token, from);
+    if (start === -1) return out;
+    const element = divAt(html, start);
+    out.push(element);
+    from = start + element.length;
+  }
+}
+
+/** 第一排实时网速与流量汇总所在的网格。 */
+function liveGrid(html: string): string {
+  const start = html.indexOf('<div class="net-live-grid">');
+  expect(start).toBeGreaterThan(-1);
+  return divAt(html, start);
+}
+
+function summaryCards(html: string): string[] {
+  return divsByClass(liveGrid(html), "net-summary-card");
 }
 
 describe("网卡选择面板标题行", () => {
@@ -119,12 +146,29 @@ describe("网络流量页面", () => {
     expect(html).toContain("上传速度");
     expect(html).toContain("1.41 MB/s");
     expect(html).toContain("93.8 KB/s");
-    expect(html).toContain("今日（");
-    expect(html).toContain(report.today.date);
-    expect(html).toContain("今日");
-    expect(html).toContain("所选时段");
-    expect(html).toContain("本月（" + report.month.month + "）");
-    expect(html).toContain("累计");
+    expect(html).not.toContain("今日（");
+    expect(html).not.toContain("本月（");
+    expect(html).not.toContain("net-stat-grid");
+    expect(html).not.toContain("net-stat-card");
+    const grid = liveGrid(html);
+    const cards = summaryCards(html);
+    expect(cards).toHaveLength(2);
+    expect(grid).toContain("下载速度");
+    expect(grid).toContain("上传速度");
+    expect(cards[0]).toContain('<span class="net-speed-label">近 7 天</span>');
+    expect(cards[0]).toContain(formatBytes(report.range_down_bytes));
+    expect(cards[0]).toContain(formatBytes(report.range_up_bytes));
+    expect(cards[1]).toContain('<span class="net-speed-label">累计</span>');
+    expect(cards[1]).toContain(formatBytes(report.total.down_bytes));
+    expect(cards[1]).toContain(formatBytes(report.total.up_bytes));
+    const downAt = grid.indexOf("net-speed-card down");
+    const upAt = grid.indexOf("net-speed-card up");
+    const rangeAt = grid.indexOf(cards[0]);
+    const totalAt = grid.indexOf(cards[1]);
+    expect(downAt).toBeGreaterThan(-1);
+    expect(upAt).toBeGreaterThan(downAt);
+    expect(rangeAt).toBeGreaterThan(upAt);
+    expect(totalAt).toBeGreaterThan(rangeAt);
     expect(html).toContain("每日流量趋势");
     expect(html).toContain('aria-label="每日下载与上传流量趋势"');
     expect(html).toContain("下载（接收）");
@@ -159,6 +203,69 @@ describe("网络流量页面", () => {
     expect(html).not.toContain("undefined");
   });
 
+  it("第一排所选时段卡片标题跟随日期预设", () => {
+    const labels: [RangePreset, string][] = [
+      ["day", "今天"],
+      ["week", "本周"],
+      ["month", "本月"],
+      ["7d", "近 7 天"],
+      ["30d", "近 30 天"],
+      ["custom", "自定义"],
+    ];
+    for (const [rangePreset, label] of labels) {
+      const cards = summaryCards(renderPage(demoReport(), { rangePreset }));
+      expect(cards).toHaveLength(2);
+      expect(cards[0]).toContain(
+        `<span class="net-speed-label">${label}</span>`,
+      );
+      expect(cards[1]).toContain('<span class="net-speed-label">累计</span>');
+    }
+  });
+
+  it("所选时段与累计卡片分别显示区间合计和累计总量，并计入实时今日流量", () => {
+    const base = emptyReport();
+    const report = emptyReport({
+      start: "2026-12-24",
+      end: "2026-12-26",
+      days: [
+        { date: "2026-12-24", down_bytes: 1024, up_bytes: 512 },
+        { date: "2026-12-25", down_bytes: 1024, up_bytes: 512 },
+        { date: "2026-12-26", down_bytes: 1024, up_bytes: 512 },
+      ],
+      range_down_bytes: 3072,
+      range_up_bytes: 1536,
+      today: { date: "2026-12-26", down_bytes: 1024, up_bytes: 512 },
+      total: { down_bytes: 10240, up_bytes: 5120 },
+      live: { ...base.live, today_down_bytes: 2048, today_up_bytes: 1024 },
+    });
+    const html = renderPage(report, { rangePreset: "week" });
+    const cards = summaryCards(html);
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toContain('<span class="net-speed-label">本周</span>');
+    expect(cards[0]).toContain(formatBytes(4096));
+    expect(cards[0]).toContain(formatBytes(2048));
+    expect(cards[1]).toContain('<span class="net-speed-label">累计</span>');
+    expect(cards[1]).toContain(formatBytes(11264));
+    expect(cards[1]).toContain(formatBytes(5632));
+    expect(html).not.toContain("今日");
+    expect(html).not.toContain("本月");
+    expect(html).not.toContain("net-stat-grid");
+  });
+
+  it("超过一年的请求收缩到一年以内时不汇总空日序列，仍显示所选时段合计", () => {
+    const report = emptyReport({
+      start: "2026-12-01",
+      end: "2026-12-26",
+      days: [],
+      range_down_bytes: 2048,
+      range_up_bytes: 1024,
+    });
+    const html = renderPage(report, { rangePreset: "custom" });
+    const cards = summaryCards(html);
+    expect(cards[0]).toContain(formatBytes(2048));
+    expect(cards[0]).toContain(formatBytes(1024));
+  });
+
   it("指定网卡策略回显到下拉选项并标记已选", () => {
     const base = demoReport();
     const report: NetworkReport = {
@@ -189,7 +296,7 @@ describe("网络流量页面", () => {
       today: { date: "2026-01-01", up_bytes: 0, down_bytes: 0 },
       live: { ...base.live, today_date: "2026-01-01" },
     });
-    const html = renderPage(report);
+    const html = renderPage(report, { rangePreset: "custom" });
     expect(html).toContain("每日流量趋势");
     expect(html).toContain("超过一年的自定义时段不显示每日流量趋势图");
     expect(html).toContain("缩小日期范围到一年以内即可查看每日流量趋势。");
@@ -197,14 +304,18 @@ describe("网络流量页面", () => {
     expect(html).not.toContain("下载（接收）");
     // Panel tag uses the effective range.
     expect(html).toContain("2024.01.01 — 2026.01.01");
-    // Aggregate cards still show range totals, but no daily detail rows.
-    expect(html).toContain('aria-label="流量汇总"');
+    // Aggregate range card still shows range totals, but no daily detail rows.
+    const cards = summaryCards(html);
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toContain('<span class="net-speed-label">自定义</span>');
+    expect(cards[0]).toContain("10.0 KB");
+    expect(cards[0]).toContain("5.00 KB");
+    expect(cards[1]).toContain('<span class="net-speed-label">累计</span>');
     expect(html).toContain("超过一年的自定义时段仅显示汇总数据");
     expect(html).toContain("缩小日期范围到一年以内即可查看每日明细。");
     expect(html).not.toContain("所选时段暂无每日明细");
     expect(html).not.toContain('<table class="net-table">');
-    expect(html).toContain("10.0 KB");
-    expect(html).toContain("5.00 KB");
+    expect(html).not.toContain("net-stat-grid");
     expect(html).not.toContain("NaN");
     expect(html).not.toContain("undefined");
   });

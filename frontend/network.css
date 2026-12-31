@@ -26,8 +26,8 @@
   color: var(--selected-text); background: var(--selected-bg);
   font-size: var(--font-caption);
 }
-.net-live-grid { position: relative; z-index: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 1.15fr); gap: 12px; }
-.net-speed-card, .net-today-card, .net-stat-card, .net-adapter-item {
+.net-live-grid { position: relative; z-index: 2; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) repeat(2, minmax(0, 1.15fr)); gap: 12px; }
+.net-speed-card, .net-summary-card, .net-adapter-item {
   border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
   border-radius: var(--radius-lg);
   background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
@@ -40,19 +40,10 @@
 .net-speed-card strong { font-size: 26px; font-weight: 500; letter-spacing: -.04em; line-height: 1.1; font-variant-numeric: tabular-nums; }
 .net-speed-card.down strong { color: var(--blue-text); }
 .net-speed-card.up strong { color: var(--gold-text); }
-.net-today-card { display: flex; flex-direction: column; gap: 10px; justify-content: center; }
-.net-today-totals { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-size: var(--font-small); }
-.net-today-totals span { display: inline-flex; align-items: center; gap: 6px; }
-.net-today-totals b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
-.net-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.net-stat-card { display: flex; flex-direction: column; gap: 7px; padding: 14px 16px; }
-.net-stat-label { color: var(--faint); font-size: var(--font-caption); }
-.net-stat-row { display: flex; align-items: center; gap: 7px; min-width: 0; }
-.net-stat-row svg { flex: 0 0 auto; }
-.net-stat-row.down svg { color: var(--blue-text); }
-.net-stat-row.up svg { color: var(--gold-text); }
-.net-stat-row b { color: var(--text); font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.net-stat-row small { margin-left: auto; color: var(--faint); font-size: var(--font-caption); }
+.net-summary-card { display: flex; flex-direction: column; gap: 10px; justify-content: center; }
+.net-summary-totals { display: flex; flex-wrap: wrap; gap: 8px 18px; color: var(--muted); font-size: var(--font-small); }
+.net-summary-totals span { display: inline-flex; align-items: center; gap: 6px; }
+.net-summary-totals b { color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 .net-page .net-chart { height: 250px; }
 .net-detail-grid { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
 .net-adapter-panel .panel-heading { align-items: center; }
@@ -111,16 +102,13 @@
 .floating-panel .floating-net-totals b { margin-left: 4px; color: var(--text); font-weight: 500; font-variant-numeric: tabular-nums; }
 
 @media (max-width: 1100px) {
-  .net-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .net-detail-grid { grid-template-columns: 1fr; }
   .net-live-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .net-today-card { grid-column: 1 / -1; }
 }
 @media (max-width: 760px) {
   .net-overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 600px) {
-  .net-stat-grid { grid-template-columns: 1fr; }
   .net-live-grid { grid-template-columns: 1fr; }
   .net-speed-card strong { font-size: 22px; }
 }
