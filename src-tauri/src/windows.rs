@@ -96,7 +96,8 @@ fn build_main_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, Str
         .build()
         .map_err(|e| e.to_string())?;
     let saved = *app.state::<MainPlacement>().0.lock().unwrap();
-    let plan = plan_main_restore(saved, &monitor_rects(&window));
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let plan = plan_main_restore(saved, &monitor_rects(&window), scale);
     // Pull the remembered rectangle back inside a connected monitor: the
     // display it was saved on may have been disconnected. A maximized
     // window is only maximized after restoring its ordinary rectangle so

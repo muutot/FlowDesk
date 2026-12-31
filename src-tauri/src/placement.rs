@@ -384,58 +384,47 @@ pub(crate) struct MainRestorePlan {
     pub(crate) maximize: bool,
 }
 
+/// Logical minimum size configured for the main window (tauri.conf.json).
+const MAIN_MIN_WIDTH: f64 = 900.0;
+const MAIN_MIN_HEIGHT: f64 = 680.0;
+
 /// Decide what to apply when recreating the main window. The saved normal
-/// rectangle (if any) is clamped into a connected monitor; a maximized window
-/// is only maximized afterwards so un-maximizing returns to the normal
-/// rectangle instead of the maximized size.
-pub(crate) fn plan_main_restore(saved: MainPlacementData, monitors: &[PhysicalRect]) -> MainRestorePlan {
+/// rectangle (if any) is clamped into one chosen connected monitor: its size
+/// respects the logical minimum when the monitor is large enough and never
+/// exceeds the monitor, then its position is clamped so the whole window fits
+/// inside that monitor. A maximized window is only maximized afterwards so
+/// un-maximizing returns to the normal rectangle instead of the maximized size.
+pub(crate) fn plan_main_restore(
+    saved: MainPlacementData,
+    monitors: &[PhysicalRect],
+    scale: f64,
+) -> MainRestorePlan {
     let rect = saved.normal.map(|rect| {
-        let position = clamp_main_position(rect.position(), monitors);
+        let Some(monitor) = nearest_monitor(rect, monitors) else {
+            return rect;
+        };
+        let scale = valid_scale(scale);
+        let min_width = (MAIN_MIN_WIDTH * scale).round().max(1.0) as u32;
+        let min_height = (MAIN_MIN_HEIGHT * scale).round().max(1.0) as u32;
+        let width = rect.width.max(min_width).min(monitor.width.max(1));
+        let height = rect.height.max(min_height).min(monitor.height.max(1));
+        let max_x = monitor
+            .x
+            .saturating_add(monitor.width.saturating_sub(width) as i32);
+        let max_y = monitor
+            .y
+            .saturating_add(monitor.height.saturating_sub(height) as i32);
         PhysicalRect {
-            x: position.x,
-            y: position.y,
-            ..rect
+            x: rect.x.clamp(monitor.x, max_x),
+            y: rect.y.clamp(monitor.y, max_y),
+            width,
+            height,
         }
     });
     MainRestorePlan {
         rect,
         maximize: saved.maximized,
     }
-}
-
-/// Clamp a physical-pixel main-window position into the bounds of a connected
-/// monitor (nearest by center distance), keeping at least the title-bar area
-/// visible: allow up to (width - 80, height - 40). Falls back to the input
-/// unchanged when no monitor reports usable bounds.
-fn clamp_main_position(
-    position: tauri::PhysicalPosition<i32>,
-    monitors: &[PhysicalRect],
-) -> tauri::PhysicalPosition<i32> {
-    let Some(chosen) = nearest_monitor(
-        PhysicalRect {
-            x: position.x,
-            y: position.y,
-            width: 1,
-            height: 1,
-        },
-        monitors,
-    ) else {
-        return position;
-    };
-    let max_x = chosen
-        .x
-        .saturating_add(chosen.width as i32)
-        .saturating_sub(80)
-        .max(chosen.x);
-    let max_y = chosen
-        .y
-        .saturating_add(chosen.height as i32)
-        .saturating_sub(40)
-        .max(chosen.y);
-    tauri::PhysicalPosition::new(
-        position.x.clamp(chosen.x, max_x),
-        position.y.clamp(chosen.y, max_y),
-    )
 }
 
 #[cfg(test)]
@@ -562,7 +551,7 @@ mod tests {
                 maximized: true,
             }
         );
-        let plan = plan_main_restore(maximized, &[rect(0, 0, 1920, 1080)]);
+        let plan = plan_main_restore(maximized, &[rect(0, 0, 1920, 1080)], 1.0);
         assert_eq!(
             plan,
             MainRestorePlan {
@@ -582,7 +571,7 @@ mod tests {
                 maximized: true,
             }
         );
-        let plan = plan_main_restore(saved, &[rect(0, 0, 1920, 1080)]);
+        let plan = plan_main_restore(saved, &[rect(0, 0, 1920, 1080)], 1.0);
         assert_eq!(
             plan,
             MainRestorePlan {
@@ -614,20 +603,73 @@ mod tests {
     }
 
     #[test]
-    fn restore_plan_clamps_normal_rect_to_connected_monitor() {
+    fn restore_plan_clamps_normal_rect_fully_into_connected_monitor() {
         let saved = MainPlacementData {
             normal: Some(rect(3000, 200, 1440, 960)),
             maximized: false,
         };
-        let plan = plan_main_restore(saved, &[rect(0, 0, 1920, 1080)]);
-        assert_eq!(plan.rect, Some(rect(1840, 200, 1440, 960)));
+        let plan = plan_main_restore(saved, &[rect(0, 0, 1920, 1080)], 1.0);
+        assert_eq!(plan.rect, Some(rect(480, 120, 1440, 960)));
         assert!(!plan.maximize);
+    }
+
+    #[test]
+    fn restore_plan_clamps_oversized_rect_to_monitor_size() {
+        let saved = MainPlacementData {
+            normal: Some(rect(100, 100, 2000, 1200)),
+            maximized: false,
+        };
+        let plan = plan_main_restore(saved, &[rect(0, 0, 1366, 768)], 1.0);
+        assert_eq!(plan.rect, Some(rect(0, 0, 1366, 768)));
+    }
+
+    #[test]
+    fn restore_plan_applies_logical_minimum_only_when_it_fits() {
+        let tiny = MainPlacementData {
+            normal: Some(rect(100, 100, 500, 400)),
+            maximized: false,
+        };
         assert_eq!(
-            clamp_main_position(
-                tauri::PhysicalPosition::new(-3000, 900),
-                &[rect(-1920, 0, 1920, 1080)]
-            ),
-            tauri::PhysicalPosition::new(-1920, 900)
+            plan_main_restore(tiny, &[rect(0, 0, 1280, 720)], 1.0).rect,
+            Some(rect(100, 40, 900, 680))
+        );
+        assert_eq!(
+            plan_main_restore(tiny, &[rect(0, 0, 2560, 1440)], 2.0).rect,
+            Some(rect(100, 80, 1800, 1360))
+        );
+        assert_eq!(
+            plan_main_restore(tiny, &[rect(0, 0, 800, 600)], 1.0).rect,
+            Some(rect(0, 0, 800, 600))
+        );
+    }
+
+    #[test]
+    fn restore_plan_clamps_rect_onto_negative_origin_secondary_monitor() {
+        let monitors = [rect(0, 0, 1920, 1080), rect(-1920, 0, 1920, 1080)];
+        let saved = MainPlacementData {
+            normal: Some(rect(-2500, 200, 1440, 960)),
+            maximized: false,
+        };
+        let plan = plan_main_restore(saved, &monitors, 1.0);
+        assert_eq!(plan.rect, Some(rect(-1920, 120, 1440, 960)));
+        let restored = plan.rect.unwrap();
+        assert!(restored.x >= -1920 && restored.x + restored.width as i32 <= 0);
+        assert!(restored.y >= 0 && restored.y + restored.height as i32 <= 1080);
+    }
+
+    #[test]
+    fn maximized_restore_keeps_maximize_after_clamping_normal_rect() {
+        let saved = MainPlacementData {
+            normal: Some(rect(3000, 200, 1440, 960)),
+            maximized: true,
+        };
+        let plan = plan_main_restore(saved, &[rect(0, 0, 1920, 1080)], 1.0);
+        assert_eq!(
+            plan,
+            MainRestorePlan {
+                rect: Some(rect(480, 120, 1440, 960)),
+                maximize: true,
+            }
         );
     }
 
