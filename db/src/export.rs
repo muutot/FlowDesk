@@ -1,5 +1,8 @@
 use super::*;
 
+/// Error returned by export backends when the caller cancelled the export.
+pub(crate) const EXPORT_CANCELLED: &str = "export cancelled";
+
 pub(crate) fn write_json_str(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -37,6 +40,13 @@ pub(crate) fn update_export_progress(
         progress.notify(current, total, false);
         *last_pct = pct;
     }
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        let cancel_after = progress.cancel_after.load(Ordering::Relaxed);
+        if cancel_after > 0 && current >= cancel_after {
+            progress.cancel();
+        }
+    }
     pct
 }
 
@@ -45,8 +55,13 @@ pub struct ExportProgress {
     pub current: AtomicU64,
     pub done: AtomicBool,
     /// Event-driven progress sink. When present, progress changes are pushed
-    /// directly to subscribers instead of being polled by a timer.
-    pub(super) sink: Option<watch::Sender<Option<(u64, u64, bool)>>>,
+    /// directly to subscribers instead of being polled by a timer. The mutex
+    /// orders a terminal cancellation write against any in-flight progress
+    /// update so a late update cannot overwrite the done sentinel.
+    sink: Mutex<Option<watch::Sender<Option<(u64, u64, bool)>>>>,
+    cancelled: AtomicBool,
+    #[cfg(any(test, feature = "test-support"))]
+    cancel_after: AtomicU64,
 }
 
 impl ExportProgress {
@@ -60,14 +75,42 @@ impl ExportProgress {
             total: AtomicU64::new(0),
             current: AtomicU64::new(0),
             done: AtomicBool::new(false),
-            sink,
+            sink: Mutex::new(sink),
+            cancelled: AtomicBool::new(false),
+            #[cfg(any(test, feature = "test-support"))]
+            cancel_after: AtomicU64::new(0),
         }
     }
 
     pub(super) fn notify(&self, current: u64, total: u64, done: bool) {
-        if let Some(tx) = &self.sink {
+        let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancelled.load(Ordering::Relaxed) {
+            return;
+        }
+        if let Some(tx) = sink.as_ref() {
             let _ = tx.send(Some((current, total, done)));
         }
+    }
+
+    /// Ask an in-flight export to stop at the next row/document boundary.
+    /// Backends check [`Self::is_cancelled`] in their loops and return an
+    /// error promptly so the caller can release the database lock.
+    pub fn cancel(&self) {
+        let sink = self.sink.lock().unwrap_or_else(|e| e.into_inner());
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(tx) = sink.as_ref() {
+            let _ = tx.send(Some((0, 0, true)));
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn cancel_after_progress_for_test(&self, current: u64) {
+        self.cancel_after.store(current, Ordering::Relaxed);
     }
 
     /// Publish the initial total; the export loop pushes subsequent updates.

@@ -3,6 +3,37 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
+/// RAII completion guard for an export handler. Every exit path — success,
+/// error, or dropping the handler future on client disconnect — cancels the
+/// blocking export and publishes the terminal tombstone exactly once.
+struct ExportSessionGuard {
+    progress: Arc<ExportProgress>,
+    sessions: ExportSessions,
+    session_id: String,
+    token: Option<u64>,
+}
+
+impl Drop for ExportSessionGuard {
+    fn drop(&mut self) {
+        // cancel() atomically marks the export cancelled and publishes the
+        // done sentinel; any late progress update sees the flag and is ignored.
+        self.progress.cancel();
+        tdebug!("export", "done flag set");
+        if self.token.is_some() && !self.session_id.is_empty() {
+            let now = Instant::now();
+            let mut map = self.sessions.write();
+            if let Some(session) = map.get_mut(&self.session_id) {
+                if Some(session.token) == self.token {
+                    session.done_at = Some(now);
+                    let _ = session.sender.send(Some(EXPORT_DONE));
+                }
+            }
+            prune_expired_sessions(&mut map, now);
+            tdebug!("export", "session {} marked done", self.session_id);
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub struct ExportParams {
     pub format: Option<String>,
@@ -45,22 +76,27 @@ pub(super) async fn export_handler(
     let session_id = params.session.clone().unwrap_or_default();
 
     // Create a fresh per-session progress channel so SSE clients and polling
-    // observe this export's progress. A new export always starts a new channel.
-    let tx = if !session_id.is_empty() {
+    // observe this export's progress. A new export always starts a new channel
+    // and a fresh generation token so stale completions cannot touch it.
+    let (session_token, tx) = if !session_id.is_empty() {
+        let token = NEXT_EXPORT_SESSION_TOKEN.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = watch::channel(None);
+        let now = Instant::now();
         let mut sessions = state.export_sessions.write();
-        prune_expired_sessions(&mut sessions, Instant::now());
+        prune_expired_sessions(&mut sessions, now);
         sessions.insert(
             session_id.clone(),
             ExportSession {
                 sender: tx.clone(),
                 _receiver: rx,
                 done_at: None,
+                token,
+                created_at: now,
             },
         );
-        Some(tx)
+        (Some(token), Some(tx))
     } else {
-        None
+        (None, None)
     };
 
     tdebug!(
@@ -75,27 +111,18 @@ pub(super) async fn export_handler(
 
     // Progress is pushed by the exporter itself through this watch channel;
     // no timer polls atomics any more.
-    let progress = Arc::new(ExportProgress::with_sink(tx.clone()));
+    let progress = Arc::new(ExportProgress::with_sink(tx));
+    // The guard owns completion: normal return, handler error and future drop
+    // (client disconnect) all cancel the blocking task and publish the done
+    // tombstone instead of leaving the session (and its SSE subscribers) hung.
+    let session_guard = ExportSessionGuard {
+        progress: Arc::clone(&progress),
+        sessions: Arc::clone(&state.export_sessions),
+        session_id: session_id.clone(),
+        token: session_token,
+    };
 
     let export_prog = progress.clone();
-
-    // Mark export as done (pushes the completion sentinel) and keep a
-    // short-lived tombstone so late progress polls / SSE subscribers still
-    // observe `done: true` instead of hanging on a producer-less channel.
-    let signal_done = |progress: &ExportProgress, sessions: &ExportSessions, sid: &str| {
-        progress.finish();
-        tdebug!("export", "done flag set");
-        if !sid.is_empty() {
-            let now = Instant::now();
-            let mut map = sessions.write();
-            if let Some(session) = map.get_mut(sid) {
-                session.done_at = Some(now);
-                let _ = session.sender.send(Some(EXPORT_DONE));
-            }
-            prune_expired_sessions(&mut map, now);
-            tdebug!("export", "session {} marked done", sid);
-        }
-    };
 
     let json_result = match tokio::task::spawn_blocking(move || {
         let db = db.lock();
@@ -110,14 +137,14 @@ pub(super) async fn export_handler(
     {
         Ok(Ok(result)) => result,
         Ok(Err(err)) => {
-            signal_done(&progress, &state.export_sessions, &session_id);
+            drop(session_guard);
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": err})),
             ));
         }
         Err(_) => {
-            signal_done(&progress, &state.export_sessions, &session_id);
+            drop(session_guard);
             return Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error": "Database export task panicked."})),
@@ -130,7 +157,7 @@ pub(super) async fn export_handler(
         "export_to_json returned {} bytes",
         json_result.len()
     );
-    signal_done(&progress, &state.export_sessions, &session_id);
+    drop(session_guard);
 
     if json_result.is_empty() {
         return Err((

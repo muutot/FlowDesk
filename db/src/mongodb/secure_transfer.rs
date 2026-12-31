@@ -8,6 +8,9 @@ pub(super)     fn export_to_json(
         end_date: Option<&str>,
         progress: &ExportProgress,
     ) -> Result<String, String> {
+        if progress.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
         let col = self.secure_collection();
         let filter = export_date_filter("date", start_date, end_date);
         // Count first so progress has a total, then stream the cursor
@@ -19,6 +22,9 @@ pub(super)     fn export_to_json(
                 .map_err(|e| format!("count secure export: {e}"))
         })?;
         progress.set_total(total);
+        if progress.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
         let exported_at = chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
         let mut out = String::with_capacity(total.saturating_mul(200) as usize);
         out.push('{');
@@ -47,6 +53,9 @@ pub(super)     fn export_to_json(
                 .await
                 .map_err(|e| format!("cursor secure export: {e}"))?
             {
+                if progress.is_cancelled() {
+                    return Err(crate::EXPORT_CANCELLED.to_string());
+                }
                 if !accept_secure_agg_doc(
                     &mut seen,
                     start_date,
@@ -66,6 +75,9 @@ pub(super)     fn export_to_json(
             }
             Ok::<(), String>(())
         })?;
+        if progress.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
 
         if format == "flat" {
             out.push('[');

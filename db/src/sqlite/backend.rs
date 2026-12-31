@@ -421,6 +421,9 @@ impl DatabaseBackend for SqliteBackend {
         end_date: Option<&str>,
         progress: &ExportProgress,
     ) -> Result<String, String> {
+        if progress.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
         fn param(s: &str) -> Box<dyn rusqlite::types::ToSql> {
             Box::new(s.to_string())
         }
@@ -479,6 +482,9 @@ impl DatabaseBackend for SqliteBackend {
             count.max(0) as u64
         };
         progress.set_total(total);
+        if progress.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
 
         let mut stmt = self
             .conn
@@ -506,6 +512,9 @@ impl DatabaseBackend for SqliteBackend {
                 let mut current = 0u64;
                 let mut last_pct = -1i32;
                 while let Some(row) = rows.next().map_err(|e| format!("row: {e}"))? {
+                    if progress.is_cancelled() {
+                        return Err(crate::EXPORT_CANCELLED.to_string());
+                    }
                     current += 1;
                     let _pct = update_export_progress(progress, current, total, &mut last_pct);
                     let date: String = row.get(0).map_err(|e| format!("get date: {e}"))?;
@@ -550,6 +559,9 @@ impl DatabaseBackend for SqliteBackend {
                 let mut current = 0u64;
                 let mut last_pct = -1i32;
                 while let Some(row) = rows.next().map_err(|e| format!("row: {e}"))? {
+                    if progress.is_cancelled() {
+                        return Err(crate::EXPORT_CANCELLED.to_string());
+                    }
                     current += 1;
                     let _pct = update_export_progress(progress, current, total, &mut last_pct);
                     let date: String = row.get(0).map_err(|e| format!("get date: {e}"))?;
@@ -603,6 +615,9 @@ impl DatabaseBackend for SqliteBackend {
             processed,
             total
         );
+        if progress.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
         out.push('}');
         Ok(out)
     }

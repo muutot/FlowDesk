@@ -46,7 +46,7 @@ pub use export::ExportProgress;
 pub use backend::DatabaseBackend;
 pub use sqlite::validate_table_name;
 
-pub(crate) use export::{update_export_progress, write_json_str};
+pub(crate) use export::{update_export_progress, write_json_str, EXPORT_CANCELLED};
 pub(crate) use validate::{
     checked_merge_app_stats, checked_merge_counts, validate_import_count, validate_import_date,
 };

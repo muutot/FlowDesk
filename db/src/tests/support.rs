@@ -90,6 +90,30 @@ pub(super) struct FakeState {
     pub(super) ping_calls: usize,
     pub(super) batch_read_calls: usize,
     pub(super) batch_write_calls: usize,
+    pub(super) export_gate: Option<(
+        std::sync::mpsc::Sender<()>,
+        std::sync::mpsc::Receiver<()>,
+    )>,
+    pub(super) export_completed: usize,
+}
+
+/// Test gate returned by [`FakeBackend::gate_next_export`]: wait for the next
+/// export to enter the backend, then release it.
+pub struct ExportGate {
+    entered: std::sync::mpsc::Receiver<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl ExportGate {
+    pub fn wait_entered(&self) {
+        self.entered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("export did not reach the fake backend gate");
+    }
+
+    pub fn release(self) {
+        let _ = self.release.send(());
+    }
 }
 
 #[derive(Clone)]
@@ -204,6 +228,20 @@ impl FakeBackend {
     }
     pub fn batch_write_calls(&self) -> usize {
         self.state.lock().unwrap().batch_write_calls
+    }
+    /// Block the next export inside the backend after it has acquired the
+    /// database lock; returns a gate to observe entry and release it.
+    pub fn gate_next_export(&self) -> ExportGate {
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        self.state.lock().unwrap().export_gate = Some((entered_tx, release_rx));
+        ExportGate {
+            entered: entered_rx,
+            release: release_tx,
+        }
+    }
+    pub fn completed_exports(&self) -> usize {
+        self.state.lock().unwrap().export_completed
     }
 }
 
@@ -459,14 +497,25 @@ impl DatabaseBackend for FakeBackend {
         _f: &str,
         start: Option<&str>,
         end: Option<&str>,
-        _p: &ExportProgress,
+        p: &ExportProgress,
     ) -> Result<String, String> {
+        if p.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
+        let gate = self.state.lock().unwrap().export_gate.take();
+        if let Some((entered_tx, release_rx)) = gate {
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+        }
+        if p.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
         self.read_allowed()?;
         let backend = match self.kind {
             BackendType::Sqlite => "sqlite",
             BackendType::MongoDb => "mongodb",
         };
-        let s = self.state.lock().unwrap();
+        let mut s = self.state.lock().unwrap();
         let mut records = serde_json::Map::new();
         for (date, counts) in &s.days {
             if start.is_some_and(|start| date.as_str() < start)
@@ -479,12 +528,14 @@ impl DatabaseBackend for FakeBackend {
                 serde_json::to_value(counts).map_err(|e| e.to_string())?,
             );
         }
-        Ok(serde_json::json!({
+        let body = serde_json::json!({
             "backend": backend,
             "exported_at": "1970-01-01T00:00:00",
             "records": records,
         })
-        .to_string())
+        .to_string();
+        s.export_completed += 1;
+        Ok(body)
     }
     fn import_from_json(
         &mut self,

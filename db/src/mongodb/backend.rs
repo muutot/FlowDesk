@@ -805,6 +805,9 @@ impl DatabaseBackend for MongoBackend {
         end_date: Option<&str>,
         progress: &ExportProgress,
     ) -> Result<String, String> {
+        if progress.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
         if let Some(ops) = self.secure_ops() {
             return ops.export_to_json(format, start_date, end_date, progress);
         }
@@ -818,6 +821,9 @@ impl DatabaseBackend for MongoBackend {
                 .await
                 .map_err(|e| format!("count: {e}"))?;
             progress.set_total(total);
+            if progress.is_cancelled() {
+                return Err(crate::EXPORT_CANCELLED.to_string());
+            }
 
             let mut cursor = raw
                 .find(filter)
@@ -847,6 +853,9 @@ impl DatabaseBackend for MongoBackend {
                         .await
                         .map_err(|e| format!("cursor: {e}"))?
                     {
+                        if progress.is_cancelled() {
+                            return Err(crate::EXPORT_CANCELLED.to_string());
+                        }
                         current += 1;
                         let _pct = update_export_progress(progress, current, total, &mut last_pct);
                         let date = doc.get_str("_id").unwrap_or("").to_string();
@@ -887,6 +896,9 @@ impl DatabaseBackend for MongoBackend {
                         .await
                         .map_err(|e| format!("cursor: {e}"))?
                     {
+                        if progress.is_cancelled() {
+                            return Err(crate::EXPORT_CANCELLED.to_string());
+                        }
                         current += 1;
                         let _pct = update_export_progress(progress, current, total, &mut last_pct);
                         let date = doc.get_str("_id").unwrap_or("").to_string();
@@ -922,6 +934,9 @@ impl DatabaseBackend for MongoBackend {
                     current
                 }
             };
+            if progress.is_cancelled() {
+                return Err(crate::EXPORT_CANCELLED.to_string());
+            }
             tdebug!(
                 "mongodb",
                 "export cursor exhausted: processed={}, expected={}",

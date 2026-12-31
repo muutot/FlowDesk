@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::IpAddr;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicUsize, AtomicU64, Ordering},
     Arc,
 };
 use std::time::{Duration, Instant};
@@ -65,6 +65,9 @@ pub use routes::create_router;
 /// Finished export sessions keep their channel as a short-lived tombstone so
 /// polling and late SSE subscribers still observe the terminal `done` state.
 const EXPORT_TOMBSTONE_TTL: Duration = Duration::from_secs(60);
+/// Safety net for an active session whose completion guard was somehow lost:
+/// age it out instead of leaking the entry forever.
+const EXPORT_ACTIVE_TTL: Duration = Duration::from_secs(60 * 60);
 const EXPORT_DONE: (u64, u64, bool) = (0, 0, true);
 
 pub struct ExportSession {
@@ -73,7 +76,14 @@ pub struct ExportSession {
     /// progress even when no SSE client or polling request is attached yet.
     _receiver: watch::Receiver<Option<(u64, u64, bool)>>,
     done_at: Option<Instant>,
+    /// Unique generation for this session entry. A finishing handler only
+    /// marks the entry done when its own token still matches, so an older
+    /// export reusing the same session id can never complete a newer one.
+    token: u64,
+    created_at: Instant,
 }
+
+static NEXT_EXPORT_SESSION_TOKEN: AtomicU64 = AtomicU64::new(1);
 
 /// Per-session export progress channels. Key = session id,
 /// value = sender plus completion tombstone timestamp.
@@ -90,10 +100,9 @@ pub struct AppState {
 }
 
 fn prune_expired_sessions(sessions: &mut HashMap<String, ExportSession>, now: Instant) {
-    sessions.retain(|_, session| {
-        session
-            .done_at
-            .map_or(true, |done_at| now.saturating_duration_since(done_at) < EXPORT_TOMBSTONE_TTL)
+    sessions.retain(|_, session| match session.done_at {
+        Some(done_at) => now.saturating_duration_since(done_at) < EXPORT_TOMBSTONE_TTL,
+        None => now.saturating_duration_since(session.created_at) < EXPORT_ACTIVE_TTL,
     });
 }
 

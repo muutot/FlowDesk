@@ -153,7 +153,9 @@ impl Database {
                 Ok(value)
             }
             Err(error) => {
-                self.mark_remote_failure();
+                if error != crate::EXPORT_CANCELLED {
+                    self.mark_remote_failure();
+                }
                 Err(error)
             }
         }
@@ -272,7 +274,14 @@ impl Database {
         end: Option<&str>,
         progress: &ExportProgress,
     ) -> Result<String, String> {
-        self.read_primary_checked(|b| b.export_to_json(format, start, end, progress))
+        if progress.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
+        let result = self.read_primary_checked(|b| b.export_to_json(format, start, end, progress));
+        if progress.is_cancelled() {
+            return Err(crate::EXPORT_CANCELLED.to_string());
+        }
+        result
     }
     pub fn stats_range_checked(
         &self,

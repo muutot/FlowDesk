@@ -2,6 +2,9 @@ use super::*;
 
 use crate::api::tests::*;
 
+use std::future::Future;
+use std::task::{Context, Poll};
+
 use tower::ServiceExt;
 
 #[tokio::test]
@@ -116,6 +119,8 @@ async fn export_sse_disconnect_keeps_session_alive_for_reconnect() {
             sender: tx.clone(),
             _receiver: rx,
             done_at: None,
+            token: 1,
+            created_at: Instant::now(),
         },
     );
 
@@ -172,6 +177,7 @@ fn prune_expired_sessions_removes_only_stale_tombstones() {
     let stale_done_at = prune_at - EXPORT_TOMBSTONE_TTL;
 
     let (active_tx, active_rx) = watch::channel(None);
+    let (stale_active_tx, stale_active_rx) = watch::channel(None);
     let (fresh_tx, fresh_rx) = watch::channel(Some(EXPORT_DONE));
     let (stale_tx, stale_rx) = watch::channel(Some(EXPORT_DONE));
     let mut sessions = HashMap::new();
@@ -181,6 +187,18 @@ fn prune_expired_sessions_removes_only_stale_tombstones() {
             sender: active_tx,
             _receiver: active_rx,
             done_at: None,
+            token: 1,
+            created_at: now,
+        },
+    );
+    sessions.insert(
+        "stale-active".to_string(),
+        ExportSession {
+            sender: stale_active_tx,
+            _receiver: stale_active_rx,
+            done_at: None,
+            token: 2,
+            created_at: now - EXPORT_ACTIVE_TTL - Duration::from_secs(1),
         },
     );
     sessions.insert(
@@ -189,6 +207,8 @@ fn prune_expired_sessions_removes_only_stale_tombstones() {
             sender: fresh_tx,
             _receiver: fresh_rx,
             done_at: Some(fresh_done_at),
+            token: 3,
+            created_at: now,
         },
     );
     sessions.insert(
@@ -197,11 +217,165 @@ fn prune_expired_sessions_removes_only_stale_tombstones() {
             sender: stale_tx,
             _receiver: stale_rx,
             done_at: Some(stale_done_at),
+            token: 4,
+            created_at: now,
         },
     );
 
     prune_expired_sessions(&mut sessions, prune_at);
     assert!(sessions.contains_key("active"));
+    assert!(
+        !sessions.contains_key("stale-active"),
+        "active sessions older than the safety TTL must be aged out"
+    );
     assert!(sessions.contains_key("fresh"));
     assert!(!sessions.contains_key("stale"));
+}
+
+fn export_params(session: &str) -> Query<ExportParams> {
+    Query(ExportParams {
+        format: None,
+        pretty: None,
+        start: None,
+        end: None,
+        session: Some(session.to_string()),
+    })
+}
+
+#[tokio::test]
+async fn dropped_export_future_completes_session_cancels_work_and_closes_sse() {
+    use crate::database::tests::{database_with_fake_backends, FakeBackend};
+    use crate::database::BackendType;
+
+    let primary = FakeBackend::new(BackendType::MongoDb);
+    let gate = primary.gate_next_export();
+    let fallback = FakeBackend::new(BackendType::Sqlite);
+    let db = database_with_fake_backends(primary.clone(), fallback);
+    let (_runtime, state, router) = test_app_with_db(Config::default(), db);
+
+    let mut fut = Box::pin(export_handler(
+        State(state.clone()),
+        export_params("dropped-session"),
+    ));
+    let waker = futures::task::noop_waker();
+    let mut cx = Context::from_waker(&waker);
+    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+    gate.wait_entered();
+    {
+        let sessions = state.export_sessions.read();
+        let session = sessions
+            .get("dropped-session")
+            .expect("session inserted before await");
+        assert!(session.done_at.is_none());
+    }
+
+    // Simulate the client disconnecting: hyper drops the handler future.
+    drop(fut);
+    {
+        let sessions = state.export_sessions.read();
+        let session = sessions
+            .get("dropped-session")
+            .expect("dropped export must keep its tombstone");
+        assert!(
+            session.done_at.is_some(),
+            "dropping the handler must mark the session done"
+        );
+        assert_eq!(*session.sender.subscribe().borrow(), Some(EXPORT_DONE));
+    }
+
+    // The blocking export is cancelled and releases the DB lock promptly after
+    // leaving the backend gate, without completing the export.
+    gate.release();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(guard) = state.db.try_lock() {
+            drop(guard);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cancelled blocking export did not release the database lock"
+        );
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    assert_eq!(primary.completed_exports(), 0);
+
+    // A late SSE subscriber must terminate on the done sentinel, not hang.
+    let response = router
+        .clone()
+        .oneshot(get_request(
+            "/api/export/progress/stream?session=dropped-session",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut reader = SseReader::new(response);
+    let done = reader.next_data().await.expect("tombstone done event");
+    let done_json: Value = serde_json::from_str(&done).unwrap();
+    assert_eq!(done_json["done"], true);
+    assert!(
+        reader.next_data().await.is_none(),
+        "SSE stream must close after the dropped export's done sentinel"
+    );
+}
+
+#[tokio::test]
+async fn reused_session_id_is_not_completed_by_a_stale_export() {
+    use crate::database::tests::{database_with_fake_backends, FakeBackend};
+    use crate::database::BackendType;
+
+    let primary = FakeBackend::new(BackendType::MongoDb);
+    let gate_a = primary.gate_next_export();
+    let fallback = FakeBackend::new(BackendType::Sqlite);
+    let db = database_with_fake_backends(primary.clone(), fallback);
+    let (_runtime, state, _router) = test_app_with_db(Config::default(), db);
+    let waker = futures::task::noop_waker();
+    let mut cx = Context::from_waker(&waker);
+
+    let mut fut_a = Box::pin(export_handler(
+        State(state.clone()),
+        export_params("reused-session"),
+    ));
+    assert!(matches!(fut_a.as_mut().poll(&mut cx), Poll::Pending));
+    gate_a.wait_entered();
+
+    // B reuses the same session id while A is still running; B's task waits on
+    // the DB lock held by A and will hit its own gate once A releases it.
+    let gate_b = primary.gate_next_export();
+    let mut fut_b = Box::pin(export_handler(
+        State(state.clone()),
+        export_params("reused-session"),
+    ));
+    assert!(matches!(fut_b.as_mut().poll(&mut cx), Poll::Pending));
+    {
+        let sessions = state.export_sessions.read();
+        let session = sessions.get("reused-session").unwrap();
+        assert!(session.done_at.is_none());
+        assert_ne!(*session.sender.subscribe().borrow(), Some(EXPORT_DONE));
+    }
+
+    // Let A finish first. Its stale guard must not complete B's session.
+    gate_a.release();
+    gate_b.wait_entered();
+    let result_a = fut_a.await;
+    assert!(result_a.is_ok());
+    {
+        let sessions = state.export_sessions.read();
+        let session = sessions.get("reused-session").unwrap();
+        assert!(
+            session.done_at.is_none(),
+            "old export completing must not mark the reused session done"
+        );
+        assert_ne!(*session.sender.subscribe().borrow(), Some(EXPORT_DONE));
+    }
+
+    gate_b.release();
+    let result_b = fut_b.await;
+    assert!(result_b.is_ok());
+    {
+        let sessions = state.export_sessions.read();
+        let session = sessions.get("reused-session").unwrap();
+        assert!(session.done_at.is_some());
+        assert_eq!(*session.sender.subscribe().borrow(), Some(EXPORT_DONE));
+    }
 }

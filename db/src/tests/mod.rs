@@ -23,6 +23,7 @@ use circuit_breaker::*;
 #[allow(unused_imports)]
 use journal::*;
 
+pub use support::ExportGate;
 pub use support::FakeBackend;
 pub use support::database_with_fake_backends;
 

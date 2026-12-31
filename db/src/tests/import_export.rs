@@ -402,3 +402,27 @@ pub(super) fn import_queues_dates_when_backup_mirror_fails() {
     assert!(db.dirty_dates.is_empty());
     assert!(!db.disconnected);
 }
+
+#[test]
+pub(super) fn cancelled_sqlite_export_stops_early_and_releases_work() {
+    let mut db = Database::new(":memory:");
+    for day in 1..=20u32 {
+        let date = format!("2026-01-{day:02}");
+        db.upsert_day_stats(
+            &date,
+            &HashMap::from([("a".to_string(), day as u64)]),
+        )
+        .unwrap();
+    }
+    let progress = ExportProgress::new();
+    progress.cancel_after_progress_for_test(2);
+    let err = db
+        .export_range_checked("nested", None, None, &progress)
+        .expect_err("cancelled export must fail instead of returning partial JSON");
+    assert_eq!(err, crate::EXPORT_CANCELLED);
+    assert!(progress.is_cancelled());
+    assert!(
+        progress.current.load(Ordering::Relaxed) < 20,
+        "export must stop at the first cancelled progress boundary"
+    );
+}
