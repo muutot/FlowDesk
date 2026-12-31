@@ -128,6 +128,8 @@ export default function App() {
   const {
     report,
     foreground,
+    foregroundError,
+    foregroundLoading,
     status,
     error,
     loading,
@@ -505,6 +507,9 @@ export default function App() {
               {page === "foreground" && (
                 <ForegroundPage
                   foreground={foreground}
+                  error={foregroundError}
+                  loading={foregroundLoading}
+                  onRefresh={refreshData}
                   appIcons={appIcons}
                   today={today}
                   fgPreset={fgPreset}

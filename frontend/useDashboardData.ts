@@ -34,6 +34,8 @@ export function useDashboardData(
 ) {
   const [report, setReport] = useState<Report | null>(null);
   const [foreground, setForeground] = useState<ForegroundReport | null>(null);
+  const [foregroundError, setForegroundError] = useState("");
+  const [foregroundLoading, setForegroundLoading] = useState(!skipForeground);
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -43,6 +45,8 @@ export function useDashboardData(
   // bump this counter. Ordinary stats-changed/focus events must not defeat the
   // foreground data's time-based throttle.
   const [foregroundRevision, setForegroundRevision] = useState(0);
+  const foregroundRangeKey = `${fgRange.start}|${fgRange.end}|${demo ? "demo" : "live"}`;
+  const foregroundRangeRef = useRef(foregroundRangeKey);
 
   useEffect(() => {
     let cancelled = false,
@@ -112,6 +116,8 @@ export function useDashboardData(
       onResult: (r) => {
         if (disposed) return;
         setForeground(r);
+        setForegroundError("");
+        setForegroundLoading(false);
         setDynamicCategories(r.categories_meta);
         // Real app icons resolve fresh while the process runs (self-healing
         // on icon changes); closed apps fall back to the persistent icons/
@@ -122,8 +128,12 @@ export function useDashboardData(
           () => disposed,
         );
       },
-      onError: () => {
-        if (!disposed) setForeground(null);
+      onError: (error) => {
+        if (disposed) return;
+        // Keep the last good report visible; the page shows the error next
+        // to it (or alone when there is no data yet).
+        setForegroundError(String(error));
+        setForegroundLoading(false);
       },
     });
     fgScheduler.current = scheduler;
@@ -142,16 +152,28 @@ export function useDashboardData(
     if (skipForeground) {
       scheduler?.cancel();
       setForeground(null);
+      setForegroundError("");
+      setForegroundLoading(false);
       return;
     }
     if (!scheduler) return;
     if (!demo && !service.desktop) {
       scheduler.cancel();
       setForeground(null);
+      setForegroundError("");
+      setForegroundLoading(false);
       return;
     }
+    if (foregroundRangeRef.current !== foregroundRangeKey) {
+      // A different range's last-good report would be mislabeled by the new
+      // period labels, so clear it and show loading until the new range lands.
+      foregroundRangeRef.current = foregroundRangeKey;
+      setForeground(null);
+      setForegroundError("");
+      setForegroundLoading(true);
+    }
     scheduler.update({
-      rangeKey: `${fgRange.start}|${fgRange.end}|${demo ? "demo" : "live"}`,
+      rangeKey: foregroundRangeKey,
       start: fgRange.start,
       end: fgRange.end,
       demo,
@@ -267,8 +289,21 @@ export function useDashboardData(
   const refresh = () => {
     setRevision((r) => r + 1);
     setStatusRevision((r) => r + 1);
+    if (!skipForeground) {
+      setForegroundError("");
+      setForegroundLoading(true);
+    }
     setForegroundRevision((r) => r + 1);
   };
 
-  return { report, foreground, status, error, loading, refresh };
+  return {
+    report,
+    foreground,
+    foregroundError,
+    foregroundLoading,
+    status,
+    error,
+    loading,
+    refresh,
+  };
 }

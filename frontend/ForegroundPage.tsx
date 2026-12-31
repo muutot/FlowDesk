@@ -24,6 +24,9 @@ import type { ForegroundReport } from "./types";
 
 export default function ForegroundPage({
   foreground,
+  error,
+  loading,
+  onRefresh,
   appIcons,
   today,
   fgPreset,
@@ -38,6 +41,9 @@ export default function ForegroundPage({
   setFgCatFilter,
 }: {
   foreground: ForegroundReport | null;
+  error: string;
+  loading: boolean;
+  onRefresh: () => void;
   appIcons: Record<string, string>;
   today: string;
   fgPreset: FgPreset;
@@ -133,6 +139,18 @@ export default function ForegroundPage({
           </div>
         }
       >
+        {error && (
+          <div className="error-banner" role="alert">
+            <span>
+              {foreground
+                ? `前台记录刷新失败，当前显示上次数据：${error}`
+                : `读取前台占用记录失败：${error}`}
+            </span>
+            <button type="button" onClick={onRefresh}>
+              重试
+            </button>
+          </div>
+        )}
         {foreground && foreground.total_seconds > 0 ? (
           <>
             {fgPreset === "year" ? (
@@ -171,6 +189,8 @@ export default function ForegroundPage({
               </div>
             )}
           </>
+        ) : error ? null : loading ? (
+          <Empty text="正在读取前台占用记录…" />
         ) : (
           <Empty text="暂无前台占用记录（采集器启动后每 5 秒采样一次）" />
         )}
@@ -223,7 +243,17 @@ export default function ForegroundPage({
               filterCategory={fgCatFilter}
             />
           ) : (
-            <Empty text="暂无应用记录" />
+            <Empty
+              text={
+                foreground
+                  ? "暂无应用记录"
+                  : error
+                    ? "暂时无法读取应用排行"
+                    : loading
+                      ? "正在读取应用排行…"
+                      : "暂无应用记录"
+              }
+            />
           )}
         </Panel>
         <Panel title="最常占用分类" eyebrow="TOP CATEGORIES">
@@ -235,7 +265,17 @@ export default function ForegroundPage({
               onSelect={setFgCatFilter}
             />
           ) : (
-            <Empty text="暂无分类记录" />
+            <Empty
+              text={
+                foreground
+                  ? "暂无分类记录"
+                  : error
+                    ? "暂时无法读取分类排行"
+                    : loading
+                      ? "正在读取分类排行…"
+                      : "暂无分类记录"
+              }
+            />
           )}
         </Panel>
       </div>

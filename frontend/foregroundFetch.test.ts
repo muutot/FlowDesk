@@ -101,9 +101,7 @@ describe("foreground fetch scheduling", () => {
     scheduler.update(target(0));
     expect(loads).toHaveLength(1);
 
-    await vi.advanceTimersByTimeAsync(
-      FOREGROUND_FETCH_THROTTLE_MS - 2_400 - 1,
-    );
+    await vi.advanceTimersByTimeAsync(FOREGROUND_FETCH_THROTTLE_MS - 2_400 - 1);
     expect(loads).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(loads).toHaveLength(2);
@@ -134,6 +132,40 @@ describe("foreground fetch scheduling", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(attempts).toBe(2);
     expect(results).toEqual([42]);
+  });
+
+  it("keeps reporting errors after a previous success and retries cleanly", async () => {
+    let attempts = 0;
+    const results: number[] = [];
+    const errors: string[] = [];
+    const scheduler = createForegroundFetchScheduler<number>({
+      load: () => {
+        attempts += 1;
+        if (attempts === 1) return Promise.resolve(42);
+        if (attempts === 2) return Promise.reject(new Error("busy"));
+        return Promise.resolve(43);
+      },
+      onResult: (value) => results.push(value),
+      onError: (error) => errors.push(String(error)),
+    });
+
+    scheduler.update(target(0));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results).toEqual([42]);
+
+    await vi.advanceTimersByTimeAsync(FOREGROUND_FETCH_THROTTLE_MS);
+    scheduler.update(target(0));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(errors).toEqual(["Error: busy"]);
+    // The hook decides whether to keep the last-good result; the scheduler
+    // must retry on the next tick after failure instead of throttling it.
+    expect(results).toEqual([42]);
+
+    await vi.advanceTimersByTimeAsync(1_200);
+    scheduler.update(target(0));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(results).toEqual([42, 43]);
+    expect(errors).toHaveLength(1);
   });
 
   it("fetches immediately when an explicit refresh arrives inside the throttle", async () => {

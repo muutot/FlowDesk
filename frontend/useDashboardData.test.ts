@@ -32,6 +32,35 @@ describe("dashboard foreground refresh wiring", () => {
     );
   });
 
+  it("foreground errors keep last-good data and expose error/loading state", () => {
+    expect(hook).toContain(
+      'const [foregroundError, setForegroundError] = useState("");',
+    );
+    expect(hook).toContain(
+      "const [foregroundLoading, setForegroundLoading] = useState(!skipForeground);",
+    );
+    const onResultStart = hook.indexOf("onResult: (r) => {");
+    const onErrorStart = hook.indexOf("onError: (error) => {");
+    expect(onResultStart).toBeGreaterThan(-1);
+    expect(onErrorStart).toBeGreaterThan(onResultStart);
+    const onResult = hook.slice(onResultStart, onErrorStart);
+    expect(onResult).toContain('setForegroundError("");');
+    expect(onResult).toContain("setForegroundLoading(false);");
+    const onError = hook.slice(onErrorStart, onErrorStart + 420);
+    expect(onError).toContain("setForegroundError(String(error));");
+    expect(onError).toContain("setForegroundLoading(false);");
+    expect(onError).not.toContain("setForeground(null)");
+    expect(hook).toContain("foregroundRangeRef.current !== foregroundRangeKey");
+    expect(hook).toContain(
+      "return {\n    report,\n    foreground,\n    foregroundError,\n    foregroundLoading,",
+    );
+    expect(app).toContain("foregroundError,");
+    expect(app).toContain("foregroundLoading,");
+    expect(app).toContain("error={foregroundError}");
+    expect(app).toContain("loading={foregroundLoading}");
+    expect(app).toContain("onRefresh={refreshData}");
+  });
+
   it("skips foreground scheduling for panel mode", () => {
     expect(hook).toMatch(
       /if \(skipForeground\) \{\s*setForeground\(null\);\s*return;\s*\}/,
