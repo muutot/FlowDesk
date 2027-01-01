@@ -1,6 +1,7 @@
 import {
   LayoutDashboard,
   CalendarDays,
+  FileText,
   ChartNoAxesCombined,
   Keyboard,
   Layers,
@@ -18,6 +19,12 @@ export const navigation = [
     label: "一日时间线",
     en: "Day timeline",
     icon: CalendarDays,
+  },
+  {
+    id: "reports",
+    label: "周/月报",
+    en: "Reports",
+    icon: FileText,
   },
   {
     id: "analytics",

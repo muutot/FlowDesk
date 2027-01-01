@@ -13,6 +13,12 @@ export {
 } from "./service/dashboard";
 export { getDayOverview } from "./service/timeline";
 export {
+  openPeriodReport,
+  getWeeklyReview,
+  saveWeeklyReview,
+  exportPeriodReportText,
+} from "./service/reports";
+export {
   getNetworkReport,
   setNetworkSelection,
   setNetworkBudget,

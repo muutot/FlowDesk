@@ -18,6 +18,9 @@ const MODULE_LABELS: Record<string, string> = {
   network_settings: "网络接口选择",
   preferences: "基础偏好",
   task_sessions: "任务会话",
+  quick_capture: "快速捕获",
+  break_reminders: "休息提醒",
+  period_reports: "周/月报快照",
 };
 
 const MODULE_STATUS_LABELS: Record<string, string> = {

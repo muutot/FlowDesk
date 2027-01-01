@@ -25,6 +25,8 @@ export function TodoReviewDialog({
   onChoiceChange: setReviewChoice,
   onTargetChange: setReviewTargetId,
   onRecordDecision: recordReviewDecision,
+  persistState = "idle",
+  persistError = "",
   onClose,
 }: {
   step: WeeklyReviewStep;
@@ -41,6 +43,8 @@ export function TodoReviewDialog({
   onChoiceChange: (choice: string) => void;
   onTargetChange: (id: string | null) => void;
   onRecordDecision: () => void;
+  persistState?: "idle" | "loading" | "saving" | "saved" | "error";
+  persistError?: string;
   onClose: () => void;
   onOpenCreate: () => void;
 }) {
@@ -101,7 +105,8 @@ export function TodoReviewDialog({
         </button>
       </div>
       <p className="todo-filter-note">
-        {reviewData.start} ~ {reviewData.end} · 手动整理与决定，不写入待办内容。
+        {reviewData.start} ~ {reviewData.end} ·
+        手动整理与决定，不写入待办内容；决定保存在独立的本地报告存储中。
       </p>
       <Tabs
         idBase={tabBaseId}
@@ -220,6 +225,29 @@ export function TodoReviewDialog({
           记录决定
         </button>
       </div>
+      {persistState === "loading" && (
+        <p className="todo-review-persist" role="status">
+          正在读取本周已保存的决定…
+        </p>
+      )}
+      {persistState === "saving" && (
+        <p className="todo-review-persist" role="status">
+          正在保存决定到本地报告存储…
+        </p>
+      )}
+      {persistState === "saved" && (
+        <p className="todo-review-persist" role="status">
+          已保存到本地报告存储，不会改写待办。
+        </p>
+      )}
+      {persistState === "error" && (
+        <p
+          className="todo-review-persist todo-review-persist-error"
+          role="alert"
+        >
+          决定保存失败：{persistError || "未知错误"}（当前窗口中的决定仍保留）
+        </p>
+      )}
       {reviewDecisions.length > 0 && (
         <div className="todo-review-decisions" role="status">
           <b>本轮决定 {reviewDecisions.length} 条</b>
@@ -229,7 +257,9 @@ export function TodoReviewDialog({
               {decision.decision}
               <span className="todo-review-decision-target">
                 {decision.targetId
-                  ? (byId.get(decision.targetId)?.title ?? "已移除的对象")
+                  ? (decision.targetTitle ??
+                    byId.get(decision.targetId)?.title ??
+                    "已移除的对象")
                   : "未选择对象"}
               </span>
               {decision.note ? ` · ${decision.note}` : ""}

@@ -55,6 +55,7 @@ const KNOWN_MODULES: &[(&str, u32)] = &[
     ("reminder_snoozes", 1),
     ("quick_capture", 1),
     ("break_reminders", 1),
+    ("period_reports", 1),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -851,7 +852,7 @@ impl Runtime {
                 .map_err(|error| error.to_string())?,
         });
 
-        let content_modules: [(&str, &str, u32, fn(&str) -> Result<Vec<u8>, String>); 8] = [
+        let content_modules: [(&str, &str, u32, fn(&str) -> Result<Vec<u8>, String>); 9] = [
             ("todos", "todos.json", TODO_SCHEMA_VERSION, |text| {
                 let (_, normalized) = crate::todo::normalize_import_text(text)
                     .map_err(|error| format!("待办文件无效：{error}"))?;
@@ -900,6 +901,10 @@ impl Runtime {
                 let parsed: BreakReminderPersisted = serde_json::from_str(text)
                     .map_err(|error| format!("休息提醒设置格式无效：{error}"))?;
                 serde_json::to_vec_pretty(&parsed.clamped()).map_err(|error| error.to_string())
+            }),
+            ("period_reports", "reports.json", 1, |text| {
+                crate::period_report::normalize_period_reports_text(text)
+                    .map(String::into_bytes)
             }),
         ];
         for (module_name, filename, schema_version, encode) in content_modules {
@@ -1176,6 +1181,7 @@ impl Runtime {
                         "reminder_snoozes" => "reminder-snoozes.json",
                         "quick_capture" => "quick-capture.json",
                         "break_reminders" => "break-reminders.json",
+                        "period_reports" => "reports.json",
                         other => return Err(format!("内部错误：未知的文本模块 {other}")),
                     };
                     self.write_data_file(filename, text).map(|_| false)
@@ -1617,6 +1623,7 @@ fn parse_known_module(
         "reminder_snoozes" => parse_reminder_snoozes_module(data, manifest_version),
         "quick_capture" => parse_quick_capture_module(data, manifest_version),
         "break_reminders" => parse_break_reminders_module(data, manifest_version),
+        "period_reports" => parse_period_reports_module(data, manifest_version),
         other => Err(format!("未知的内置模块 {other}")),
     }
 }
@@ -1952,6 +1959,43 @@ fn parse_break_reminders_module(
         schema_version: 1,
         count: Some(1),
         date_range: None,
+        detail: Some(detail),
+    })))
+}
+
+fn parse_period_reports_module(
+    data: &[u8],
+    manifest_version: u32,
+) -> Result<ParsedModuleOutcome, String> {
+    if manifest_version != 1 {
+        return Err(format!("报告存储模块版本不支持：v{manifest_version}"));
+    }
+    let text = std::str::from_utf8(data).map_err(|_| "报告存储不是有效的 UTF-8 文本".to_string())?;
+    let file = crate::period_report::parse_period_reports_text(text)?;
+    let normalized = serde_json::to_string_pretty(&file).map_err(|error| error.to_string())?;
+    let count = (file.snapshots.len() + file.weekly_reviews.len()) as u64;
+    let date_range = file.snapshots.iter().fold(None, |range: Option<ArchiveDateRange>, snapshot| {
+        Some(match range {
+            None => ArchiveDateRange {
+                start: snapshot.period_start.clone(),
+                end: snapshot.period_end.clone(),
+            },
+            Some(range) => ArchiveDateRange {
+                start: range.start.min(snapshot.period_start.clone()),
+                end: range.end.max(snapshot.period_end.clone()),
+            },
+        })
+    });
+    let detail = format!(
+        "报告快照 {} 个 · 周回顾 {} 周",
+        file.snapshots.len(),
+        file.weekly_reviews.len()
+    );
+    Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
+        payload: ArchivePayload::Text(normalized),
+        schema_version: 1,
+        count: Some(count),
+        date_range,
         detail: Some(detail),
     })))
 }

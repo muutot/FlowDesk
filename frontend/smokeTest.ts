@@ -739,6 +739,68 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       ) &&
       !sessionsListed.some((session) => session.id === sessionTemp.id);
 
+    // Period report snapshots + weekly review decisions over real IPC: opening
+    // freezes a snapshot, repeated open returns it unchanged, regeneration
+    // keeps the old revision, and review decisions persist in reports.json.
+    const periodReviewBefore = await service.getWeeklyReview(recurrenceStart);
+    const periodDecision = {
+      id: "smoke-review-1",
+      at: new Date().toISOString(),
+      step: "next_week" as const,
+      targetId: recurring.id,
+      targetTitle: recurring.title,
+      decision: "keep",
+      note: "冒烟周回顾决定",
+    };
+    const periodReviewSaved = await service.saveWeeklyReview(recurrenceStart, [
+      periodDecision,
+    ]);
+    const periodReportFirst = await service.openPeriodReport(
+      "week",
+      recurrenceStart,
+      false,
+    );
+    const periodReportAgain = await service.openPeriodReport(
+      "week",
+      recurrenceStart,
+      false,
+    );
+    const periodReportRegenerated = await service.openPeriodReport(
+      "week",
+      recurrenceStart,
+      true,
+    );
+    const periodReportMonth = await service.openPeriodReport(
+      "month",
+      recurrenceStart,
+      false,
+    );
+    const periodReviewAfter = await service.getWeeklyReview(recurrenceStart);
+    const periodReportBasicOk = (snapshot: typeof periodReportFirst.current) =>
+      (snapshot.status === "ready" && snapshot.summary !== null) ||
+      (snapshot.status === "insufficient" &&
+        snapshot.summary === null &&
+        snapshot.note.length > 0);
+    const periodSmokeOk =
+      periodReviewBefore.decisions.length === 0 &&
+      periodReviewSaved.decisions.length === 1 &&
+      periodReviewSaved.decisions[0].targetTitle === recurring.title &&
+      periodReportFirst.current.revision === 1 &&
+      periodReportFirst.history.length === 1 &&
+      periodReportAgain.current.id === periodReportFirst.current.id &&
+      periodReportAgain.history.length === 1 &&
+      periodReportRegenerated.current.revision === 2 &&
+      periodReportRegenerated.history.map((item) => item.revision).join(",") ===
+        "2,1" &&
+      periodReportRegenerated.history[1].id === periodReportFirst.current.id &&
+      periodReportRegenerated.current.definitions.length >= 6 &&
+      periodReportMonth.current.kind === "month" &&
+      periodReportBasicOk(periodReportFirst.current) &&
+      periodReportBasicOk(periodReportRegenerated.current) &&
+      periodReportBasicOk(periodReportMonth.current) &&
+      periodReviewAfter.decisions.length === 1 &&
+      periodReviewAfter.decisions[0].decision === "keep" &&
+      periodReviewAfter.decisions[0].targetTitle === recurring.title;
     // Complete archive round trip over real IPC: export a manifest-checked
     // zip, preview it, restore it (removing a later todo), then restore the
     // automatic pre-restore point to undo the archive restore.
@@ -760,6 +822,8 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       : null;
     const todosAfterArchiveUndo = await service.listAllTodos();
     const sessionsAfterArchiveUndo = await service.listTaskSessions();
+    const periodReviewAfterArchive =
+      await service.getWeeklyReview(recurrenceStart);
     const archiveSmokeOk =
       archivePreview.compatible &&
       archivePreview.format === "flowdesk-archive" &&
@@ -780,6 +844,12 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
         (module) =>
           module.name === "foreground_segments" && module.status === "ok",
       ) &&
+      archivePreview.modules.some(
+        (module) =>
+          module.name === "period_reports" &&
+          module.status === "ok" &&
+          (module.count ?? 0) >= 4,
+      ) &&
       archivePreview.warnings.some((warning) => warning.includes("WebView")) &&
       archiveRestore.failedCount === 0 &&
       preRestorePoint !== null &&
@@ -790,6 +860,12 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
         (module) =>
           module.name === "task_sessions" && module.status === "restored",
       ) &&
+      archiveRestore.modules.some(
+        (module) =>
+          module.name === "period_reports" && module.status === "restored",
+      ) &&
+      periodReviewAfterArchive.decisions.length === 1 &&
+      periodReviewAfterArchive.decisions[0].targetTitle === recurring.title &&
       sessionsAfterArchiveRestore.length === sessionsBeforeArchive.length &&
       sessionsAfterArchiveRestore.some(
         (session) => session.id === sessionManual.id,
@@ -833,6 +909,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           privacyOk &&
           sessionSmokeOk &&
           archiveSmokeOk &&
+          periodSmokeOk &&
           timelineSmokeOk &&
           Array.isArray(archive.network) &&
           Array.isArray(networkAfter.interfaces) &&
@@ -914,6 +991,14 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           undo: archiveUndo,
           restorePointCount: restorePoints.length,
           ok: archiveSmokeOk,
+        },
+        periodReport: {
+          first: periodReportFirst.current,
+          regenerated: periodReportRegenerated.current,
+          month: periodReportMonth.current,
+          review: periodReviewAfter,
+          savedDecision: periodDecision,
+          ok: periodSmokeOk,
         },
         timeline: {
           date: dayOverview.timeline.date,

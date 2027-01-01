@@ -463,6 +463,7 @@ export type Status = {
 export type Page =
   | "overview"
   | "timeline"
+  | "reports"
   | "analytics"
   | "keyboard"
   | "apps"

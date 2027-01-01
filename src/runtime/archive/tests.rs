@@ -155,6 +155,11 @@ fn seed_fixture(dir: &Path) -> Runtime {
         br#"{"settings":{"enabled":true,"workMinutes":45,"breakMinutes":10,"idleResetSeconds":300,"suppressDuringTaskSession":true},"restDate":"2026-12-01","restCount":2}"#,
     )
     .unwrap();
+    std::fs::write(
+        dir.join("reports.json"),
+        r#"{"schemaVersion":1,"snapshots":[{"id":"week:2026-W53:r1","kind":"week","periodKey":"2026-W53","periodStart":"2026-12-28","periodEnd":"2027-01-03","capturedAt":"2026-12-30T10:00:00+08:00","reportingDate":"2026-12-30","inProgress":true,"status":"insufficient","revision":1,"thresholdActiveDays":3,"activeDays":1,"rangeStart":"2026-12-28","rangeEnd":"2026-12-30","rangeDays":3,"comparisonStart":"2026-12-21","comparisonEnd":"2026-12-23","summary":null,"days":[],"apps":[],"categories":[],"comparison":null,"definitions":["活跃日：当日任一统计口径有数据即计为活跃日。"],"note":"数据不足，仅保留短笺。"}],"weeklyReviews":[{"weekStart":"2026-12-28","updatedAt":"2026-12-30T10:00:00+08:00","decisions":[{"id":"1-0","at":"2026-12-30T10:00:00+08:00","step":"next_week","targetId":"archive-todo","targetTitle":"归档待办","decision":"选为重点","note":"下周先做"}]}]}"#.as_bytes(),
+    )
+    .unwrap();
 
     rt.set_ignored_apps(vec!["ignored.exe".into()]).unwrap();
     rt.set_network_selection("specific", Some("guid-1".into()))
@@ -350,6 +355,23 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
         break_preview.detail.as_deref(),
         Some("已开启 · 45 分钟工作 / 10 分钟休息")
     );
+    let reports_preview = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "period_reports")
+        .unwrap();
+    assert_eq!(reports_preview.count, Some(2));
+    assert_eq!(
+        reports_preview.detail.as_deref(),
+        Some("报告快照 1 个 · 周回顾 1 周")
+    );
+    assert_eq!(
+        reports_preview.date_range,
+        Some(ArchiveDateRange {
+            start: "2026-12-28".into(),
+            end: "2027-01-03".into(),
+        })
+    );
 
     let dst = runtime_at(&dst_dir);
     let result = dst.restore_archive_bytes(&bytes).unwrap();
@@ -401,6 +423,7 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
         "reminder-snoozes.json",
         "quick-capture.json",
         "break-reminders.json",
+        "reports.json",
     ] {
         let dst_value: Value = serde_json::from_str(&read_text(&dst_dir, name)).unwrap();
         let src_value: Value = serde_json::from_str(&read_text(&src_dir, name)).unwrap();

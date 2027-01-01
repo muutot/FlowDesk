@@ -10,8 +10,16 @@ export type WeeklyReviewDecision = {
   at: string;
   step: WeeklyReviewStep;
   targetId: string | null;
+  /** Frozen title at decision time; keeps exports readable if the todo is removed. */
+  targetTitle?: string | null;
   decision: string;
   note: string;
+};
+
+export type WeeklyReviewRecord = {
+  weekStart: string;
+  updatedAt: string;
+  decisions: WeeklyReviewDecision[];
 };
 
 export type WeeklyLoadDay = {

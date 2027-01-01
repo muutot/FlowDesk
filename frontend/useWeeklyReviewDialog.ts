@@ -1,6 +1,7 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { TaskSession, TodoItem } from "./types";
 import { isImportantTodo } from "./todos";
+import * as service from "./service";
 import {
   weeklyReview,
   type WeeklyReview,
@@ -24,6 +25,13 @@ export function useWeeklyReviewDialog({
   const [reviewNote, setReviewNote] = useState("");
   const [reviewChoice, setReviewChoice] = useState("");
   const [reviewTargetId, setReviewTargetId] = useState<string | null>(null);
+  const [reviewLoaded, setReviewLoaded] = useState(false);
+  const [reviewPersistState, setReviewPersistState] = useState<
+    "idle" | "loading" | "saving" | "saved" | "error"
+  >("idle");
+  const [reviewPersistError, setReviewPersistError] = useState("");
+  const reviewSaveChain = useRef<Promise<unknown>>(Promise.resolve());
+  const reviewSaveSeq = useRef(0);
   const reviewData = useMemo<WeeklyReview>(
     () =>
       open
@@ -70,22 +78,74 @@ export function useWeeklyReviewDialog({
       ),
     };
   }, [open, items, reviewData]);
+  const weekStart = reviewData.start;
+  useEffect(() => {
+    if (!open || !weekStart) return;
+    let cancelled = false;
+    setReviewLoaded(false);
+    setReviewDecisions([]);
+    setReviewPersistState("loading");
+    setReviewPersistError("");
+    service
+      .getWeeklyReview(weekStart)
+      .then((record) => {
+        if (cancelled) return;
+        setReviewDecisions(record.decisions);
+        setReviewLoaded(true);
+        setReviewPersistState("idle");
+      })
+      .catch((error) => {
+        if (cancelled) return;
+        setReviewLoaded(true);
+        setReviewPersistState("error");
+        setReviewPersistError(
+          error instanceof Error ? error.message : String(error),
+        );
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, weekStart]);
   const recordReviewDecision = () => {
-    if (!reviewChoice) return;
-    setReviewDecisions((prev) => [
-      ...prev,
+    if (!reviewChoice || !reviewLoaded) return;
+    const target = reviewTargetId
+      ? items.find((item) => item.id === reviewTargetId)
+      : undefined;
+    const next = [
+      ...reviewDecisions,
       {
-        id: `${Date.now()}-${prev.length}`,
+        id: `${Date.now()}-${reviewDecisions.length}`,
         at: new Date().toISOString(),
         step: reviewStep,
         targetId: reviewTargetId,
+        targetTitle: target?.title ?? null,
         decision: reviewChoice,
         note: reviewNote.trim(),
       },
-    ]);
+    ];
+    setReviewDecisions(next);
     setReviewTargetId(null);
     setReviewNote("");
     setReviewChoice("");
+    const seq = ++reviewSaveSeq.current;
+    setReviewPersistState("saving");
+    setReviewPersistError("");
+    const persistedWeek = weekStart;
+    reviewSaveChain.current = reviewSaveChain.current
+      .catch(() => {})
+      .then(() => service.saveWeeklyReview(persistedWeek, next))
+      .then((record) => {
+        if (reviewSaveSeq.current !== seq) return;
+        setReviewDecisions(record.decisions);
+        setReviewPersistState("saved");
+      })
+      .catch((error) => {
+        if (reviewSaveSeq.current !== seq) return;
+        setReviewPersistState("error");
+        setReviewPersistError(
+          error instanceof Error ? error.message : String(error),
+        );
+      });
   };
   return {
     reviewStep,
@@ -100,6 +160,9 @@ export function useWeeklyReviewDialog({
     setReviewTargetId,
     reviewData,
     reviewTargets,
+    reviewLoaded,
+    reviewPersistState,
+    reviewPersistError,
     recordReviewDecision,
   };
 }

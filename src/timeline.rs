@@ -69,6 +69,26 @@ pub struct OverviewInputs<'a> {
     pub category_of: &'a dyn Fn(&str) -> String,
 }
 
+/// One day's summary plus the frozen app/category snapshot used by week and
+/// month reports. Period aggregation sums these day facts without touching a
+/// store itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DayFacts {
+    pub summary: DayReportSummary,
+    pub apps: Vec<TimelineApp>,
+    pub categories: Vec<ReportCategory>,
+}
+
+pub struct DayFactsInputs<'a> {
+    pub date: &'a str,
+    pub sources: &'a DaySources,
+    pub todos: &'a [TodoItem],
+    pub meetings: &'a [MeetingItem],
+    pub sessions: &'a [TaskSession],
+    pub categories: &'a [CategoryDef],
+    pub category_of: &'a dyn Fn(&str) -> String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineHourly {
@@ -863,6 +883,65 @@ fn build_summary(
     })
 }
 
+
+fn summarize_categories(apps: &[TimelineApp]) -> Vec<ReportCategory> {
+    let mut category_totals: BTreeMap<String, (String, String, u64)> = BTreeMap::new();
+    for app in apps {
+        if app.foreground_seconds == 0 {
+            continue;
+        }
+        let entry = category_totals
+            .entry(app.category.clone())
+            .or_insert_with(|| (app.category_name.clone(), app.color.clone(), 0));
+        entry.2 = entry.2.saturating_add(app.foreground_seconds);
+    }
+    let mut categories: Vec<ReportCategory> = category_totals
+        .into_iter()
+        .map(|(id, (name, color, seconds))| ReportCategory {
+            id,
+            name,
+            color,
+            seconds,
+        })
+        .collect();
+    categories.sort_by(|a, b| {
+        (std::cmp::Reverse(a.seconds), a.id.as_str()).cmp(&(
+            std::cmp::Reverse(b.seconds),
+            b.id.as_str(),
+        ))
+    });
+    categories
+}
+
+/// Build one day's summary and frozen app/category facts for period reports.
+pub fn build_day_facts(inputs: &DayFactsInputs<'_>) -> Result<DayFacts, String> {
+    let date = inputs.date;
+    let bounds = day_bounds_secs(date)?;
+    let timeline = build_timeline(
+        date,
+        bounds,
+        inputs.sources,
+        inputs.todos,
+        inputs.meetings,
+        inputs.sessions,
+        inputs.categories,
+        inputs.category_of,
+    );
+    let summary = build_summary(
+        date,
+        inputs.sources,
+        inputs.todos,
+        inputs.meetings,
+        inputs.sessions,
+    )?;
+    let categories = summarize_categories(&timeline.apps);
+    Ok(DayFacts {
+        summary,
+        apps: timeline.apps,
+        categories,
+    })
+}
+
 /// Build both the day timeline and the deterministic daily report data.
 pub fn build_day_overview(inputs: &OverviewInputs<'_>) -> Result<DayOverview, String> {
     let date = inputs.date;
@@ -909,31 +988,7 @@ pub fn build_day_overview(inputs: &OverviewInputs<'_>) -> Result<DayOverview, St
         .filter(|summary| summary.has_data)
         .cloned();
 
-    let mut category_totals: BTreeMap<String, (String, String, u64)> = BTreeMap::new();
-    for app in &timeline.apps {
-        if app.foreground_seconds == 0 {
-            continue;
-        }
-        let entry = category_totals
-            .entry(app.category.clone())
-            .or_insert_with(|| (app.category_name.clone(), app.color.clone(), 0));
-        entry.2 = entry.2.saturating_add(app.foreground_seconds);
-    }
-    let mut categories: Vec<ReportCategory> = category_totals
-        .into_iter()
-        .map(|(id, (name, color, seconds))| ReportCategory {
-            id,
-            name,
-            color,
-            seconds,
-        })
-        .collect();
-    categories.sort_by(|a, b| {
-        (std::cmp::Reverse(a.seconds), a.id.as_str()).cmp(&(
-            std::cmp::Reverse(b.seconds),
-            b.id.as_str(),
-        ))
-    });
+    let categories = summarize_categories(&timeline.apps);
     let network = report_network(date, inputs.today.network.as_ref());
     let planned = planned_todos(inputs.todos, date);
     let completed = completed_todos(inputs.todos, date);

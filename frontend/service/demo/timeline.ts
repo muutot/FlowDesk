@@ -445,6 +445,11 @@ function generateDay(date: string): DayCore {
   };
 }
 
+/** Raw deterministic day fixture (summary/apps/categories) for report demos. */
+export function demoDayCore(date: string) {
+  return generateDay(date);
+}
+
 export function demoDaySummary(date: string): DayReportSummary {
   return generateDay(date).summary;
 }

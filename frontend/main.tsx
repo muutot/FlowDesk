@@ -5,6 +5,7 @@ import "./styles.css";
 import "./floating-panel.css";
 import "./network.css";
 import "./timeline.css";
+import "./reports.css";
 import "./quickCapture.css";
 import "./breakReminder.css";
 import QuickCapturePage from "./QuickCapturePage";

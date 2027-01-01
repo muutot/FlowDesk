@@ -4,6 +4,7 @@ pub(crate) mod categories;
 pub(crate) mod icons;
 pub(crate) mod meetings;
 pub(crate) mod network;
+pub(crate) mod reports;
 pub(crate) mod runtime;
 pub(crate) mod sessions;
 pub(crate) mod settings;

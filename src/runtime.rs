@@ -36,6 +36,7 @@ mod privacy;
 mod archive;
 mod sessions_api;
 mod timeline_api;
+mod reports;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -63,6 +64,8 @@ use archive::*;
 use sessions_api::*;
 #[allow(unused_imports)]
 use timeline_api::*;
+#[allow(unused_imports)]
+use reports::*;
 
 pub use config::RuntimeMode;
 pub use archive::{
@@ -88,6 +91,8 @@ pub struct Runtime {
     pause_observer: Mutex<Option<PauseObserver>>,
     /// Serializes `privacy-settings.json` writes.
     privacy_save: Mutex<()>,
+    /// Serializes `reports.json` snapshot and weekly-review writes.
+    report_store: Mutex<()>,
     pub change_tx: watch::Sender<()>,
     /// Bumped after task-session mutations so the opt-in break reminder can
     /// re-evaluate its optional task-session suppression without polling.

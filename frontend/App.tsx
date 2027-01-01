@@ -17,6 +17,7 @@ import ArchiveDialogs from "./ArchiveDialogs";
 import FloatingOverview from "./FloatingOverview";
 import TodoPage from "./TodoPage";
 import DayTimelinePage from "./DayTimelinePage";
+import PeriodReportPage from "./PeriodReportPage";
 import NetworkPage from "./NetworkPage";
 import { useNetworkReport } from "./useNetworkReport";
 import WindowDragRegion from "./WindowDragRegion";
@@ -519,7 +520,8 @@ export default function App() {
           {page !== "settings" &&
             page !== "foreground" &&
             page !== "todos" &&
-            page !== "timeline" && (
+            page !== "timeline" &&
+            page !== "reports" && (
               <RangeBar
                 range={range}
                 onSelect={selectRange}
@@ -534,6 +536,12 @@ export default function App() {
               today={today}
               demo={demo}
               onOpenApps={() => setPage("apps")}
+            />
+          ) : page === "reports" ? (
+            <PeriodReportPage
+              key={demo ? "reports-demo" : "reports-live"}
+              today={today}
+              demo={demo}
             />
           ) : page === "settings" ? (
             <SettingsPage

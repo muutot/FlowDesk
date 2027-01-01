@@ -760,3 +760,55 @@ fn invalid_done_at_and_zero_activity_are_ignored() {
     assert_eq!(overview.timeline.todos.len(), 1);
     assert_eq!(overview.timeline.todos[0].kind, "planned");
 }
+
+#[test]
+fn day_facts_attribute_done_at_to_local_calendar_day_across_utc_offset() {
+    let date = "2026-12-28";
+    let local_midnight = Local
+        .with_ymd_and_hms(2026, 12, 28, 0, 30, 0)
+        .single()
+        .or_else(|| Local.with_ymd_and_hms(2026, 12, 28, 0, 30, 0).earliest())
+        .unwrap();
+    let utc_stamp = local_midnight.with_timezone(&chrono::Utc).to_rfc3339();
+    let todo = todo_from_json(json!({
+        "id": "t-zone",
+        "title": "跨时区完成",
+        "done": true,
+        "created_at": "2026-12-01T00:00:00+08:00",
+        "done_at": utc_stamp,
+    }));
+    let categories = builtin_categories();
+    let empty = DaySources::default();
+    let inputs = DayFactsInputs {
+        date,
+        sources: &empty,
+        todos: &[todo],
+        meetings: &[],
+        sessions: &[],
+        categories: &categories,
+        category_of: &resolver,
+    };
+    let day = build_day_facts(&inputs).unwrap();
+    assert_eq!(day.summary.date, date);
+    assert!(day.summary.has_data);
+    assert_eq!(day.summary.completed_todo_count, 1);
+
+    let previous = DayFactsInputs {
+        date: "2026-12-27",
+        sources: &empty,
+        todos: &[todo_from_json(json!({
+            "id": "t-zone",
+            "title": "跨时区完成",
+            "done": true,
+            "created_at": "2026-12-01T00:00:00+08:00",
+            "done_at": utc_stamp,
+        }))],
+        meetings: &[],
+        sessions: &[],
+        categories: &categories,
+        category_of: &resolver,
+    };
+    let previous_day = build_day_facts(&previous).unwrap();
+    assert_eq!(previous_day.summary.completed_todo_count, 0);
+    assert!(!previous_day.summary.has_data);
+}

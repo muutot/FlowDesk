@@ -62,6 +62,9 @@ export function TodoPageDialogs({
     setReviewTargetId,
     reviewData,
     reviewTargets,
+    reviewLoaded,
+    reviewPersistState,
+    reviewPersistError,
     recordReviewDecision,
   } = reviewDialog;
   const {
@@ -142,6 +145,8 @@ export function TodoPageDialogs({
           onChoiceChange={setReviewChoice}
           onTargetChange={setReviewTargetId}
           onRecordDecision={recordReviewDecision}
+          persistState={reviewLoaded ? reviewPersistState : "loading"}
+          persistError={reviewPersistError}
           onClose={() => setDialog(null)}
           onOpenCreate={openCreate}
         />

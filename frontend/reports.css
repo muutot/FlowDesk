@@ -1,0 +1,473 @@
+/* Weekly/monthly report snapshots, weekly-review side panel and print view. */
+.period-report-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.period-report-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius: var(--radius-md);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.period-controls-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.period-kind-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.period-kind-toggle button {
+  min-height: 30px;
+  padding: 0 11px;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  font-size: var(--font-caption);
+}
+.period-kind-toggle button.active {
+  color: var(--text);
+  background: rgb(var(--glass-rgb) / var(--glass-fill));
+  box-shadow: inset 0 0 0 1px var(--glass-edge);
+}
+.period-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.period-nav .icon-only {
+  min-width: 32px;
+  padding: 0 7px;
+}
+.period-nav-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 146px;
+  line-height: 1.3;
+}
+.period-nav-label b {
+  color: var(--text);
+  font-size: var(--font-small);
+  font-weight: 600;
+}
+.period-nav-label small {
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.period-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+.period-actions button {
+  min-height: 32px;
+  padding: 0 10px;
+  font-size: var(--font-caption);
+}
+.period-history {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.period-history select {
+  min-height: 30px;
+  padding: 3px 8px;
+  font-size: var(--font-caption);
+}
+.period-report-hint,
+.period-report-caption {
+  margin: 0;
+  color: var(--faint);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.period-report-message {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius: var(--radius-sm);
+  color: var(--mint-text);
+  font-size: var(--font-caption);
+}
+.period-report-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius: var(--radius-md);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+  color: var(--muted);
+  font-size: var(--font-small);
+}
+.period-report-state p {
+  margin: 0;
+}
+.period-report-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.period-report-layout.with-weekly-review {
+  grid-template-columns: minmax(0, 1fr) minmax(250px, 320px);
+}
+.period-report-paper,
+.period-review-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid rgb(var(--glass-edge-rgb) / var(--glass-edge-alpha));
+  border-radius: var(--radius-md);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.period-report-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.period-report-head h2,
+.period-review-head h3 {
+  margin: 3px 0 2px;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 500;
+}
+.period-report-head p,
+.period-review-head p {
+  margin: 0;
+  color: var(--faint);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.period-report-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  font-size: var(--font-caption);
+  white-space: nowrap;
+}
+.period-report-badge-ready {
+  color: var(--mint-text);
+  border-color: var(--mint);
+}
+.period-report-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--grid);
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.period-report-meta p {
+  margin: 0;
+}
+.period-report-note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.period-report-note b {
+  color: var(--text);
+  font-size: var(--font-small);
+}
+.period-report-note p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.6;
+}
+.period-report-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 9px;
+  border-top: 1px solid var(--grid);
+}
+.period-report-section h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--font-small);
+  font-weight: 600;
+}
+.period-category-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.period-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.period-day-active {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.period-day-active.yes {
+  color: var(--mint-text);
+}
+.period-delta-up {
+  color: var(--text);
+}
+.period-delta-down {
+  color: var(--muted);
+}
+.period-delta-flat,
+.period-delta-none {
+  color: var(--faint);
+}
+.period-compare-table td,
+.period-compare-table th {
+  white-space: nowrap;
+}
+.period-apps-table th[scope="row"],
+.period-days-table th[scope="row"] {
+  white-space: nowrap;
+}
+.period-report-definitions {
+  padding-top: 8px;
+  border-top: 1px solid var(--grid);
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.period-report-definitions summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.period-report-definitions ul {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.period-report-foot {
+  color: var(--faint);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.period-review-head .eyebrow {
+  color: var(--faint);
+  font-size: var(--font-caption);
+  letter-spacing: 0.08em;
+}
+.period-review-state,
+.period-review-empty,
+.period-review-updated {
+  margin: 0;
+  color: var(--faint);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.period-review-error {
+  color: var(--accent-rose-text);
+}
+.period-review-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.period-review-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.period-review-step {
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.period-review-item b {
+  color: var(--text);
+  font-size: var(--font-small);
+  font-weight: 600;
+}
+.period-review-target {
+  color: var(--muted);
+  font-size: var(--font-caption);
+  overflow-wrap: anywhere;
+}
+.period-review-item p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.period-review-item small {
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.todo-review-persist {
+  margin: 0;
+  color: var(--faint);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.todo-review-persist-error {
+  color: var(--accent-rose-text);
+}
+
+@media (max-width: 980px) {
+  .period-report-layout.with-weekly-review {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media print {
+  @page {
+    margin: 14mm;
+  }
+  :root,
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --bg: #ffffff;
+    --text: #111111;
+    --muted: #333333;
+    --faint: #555555;
+    --border: #bbbbbb;
+    --grid: #dddddd;
+  }
+  html,
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  body::before,
+  body::after,
+  .ambient-scene,
+  .sidebar,
+  .main-corner-tools,
+  .page-heading,
+  .demo-banner,
+  .range-bar,
+  .capture-mode-notice,
+  .error-banner,
+  .toast,
+  .period-report-controls,
+  .period-report-message {
+    display: none !important;
+  }
+  .app-shell,
+  .main-shell {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    min-height: 0 !important;
+    background: #ffffff !important;
+  }
+  main {
+    display: block !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    max-width: none !important;
+    width: auto !important;
+  }
+  .period-report-page {
+    display: block !important;
+  }
+  .period-report-layout,
+  .period-report-layout.with-weekly-review {
+    display: block !important;
+  }
+  .period-report-paper,
+  .period-review-panel {
+    display: block !important;
+    margin: 0 0 12px !important;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+    box-shadow: none !important;
+    backdrop-filter: none !important;
+  }
+  .period-report-head h2,
+  .period-review-head h3,
+  .period-report-section h3,
+  .period-report-note b {
+    color: #111111 !important;
+  }
+  .period-report-meta,
+  .period-report-caption,
+  .period-report-hint,
+  .period-report-foot,
+  .period-review-head p,
+  .period-review-state,
+  .period-review-empty,
+  .period-review-updated,
+  .report-note,
+  .report-empty-line {
+    color: #333333 !important;
+  }
+  .period-report-section {
+    break-inside: avoid;
+  }
+  .period-report-definitions {
+    display: none !important;
+  }
+  .report-table {
+    font-size: 9pt;
+  }
+  .report-table th,
+  .report-table td {
+    border-bottom: 1px solid #cccccc !important;
+    color: #111111 !important;
+  }
+  .report-table-wrap {
+    overflow: visible !important;
+  }
+  .period-report-badge {
+    color: #111111 !important;
+    border-color: #999999 !important;
+  }
+  .period-review-panel {
+    break-before: auto;
+    break-inside: avoid;
+  }
+  .period-review-item {
+    border-color: #cccccc !important;
+    break-inside: avoid;
+  }
+  .period-report-definitions ul {
+    color: #333333 !important;
+  }
+}
