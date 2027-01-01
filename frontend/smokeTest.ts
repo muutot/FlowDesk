@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import * as service from "./service";
 import type { TodoItem } from "./types";
+import {
+  buildQuickCaptureInput,
+  createQuickCaptureDraft,
+} from "./quickCapture";
 
 export async function runDesktopSmokeTest(today: string): Promise<void> {
   try {
@@ -38,6 +42,51 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       trayToggled.double_click_main === !trayBefore.double_click_main &&
       trayRestored.single_click_overview === trayBefore.single_click_overview &&
       trayRestored.double_click_main === trayBefore.double_click_main;
+    // Global quick-capture settings round trip over IPC: disabling drops the
+    // registration without an error, an invalid hotkey is rejected without
+    // changing the saved state, and the original settings are restored.
+    const quickCaptureBefore = await service.getQuickCaptureStatus();
+    const quickCaptureDisabled = await service.setQuickCaptureSettings(
+      false,
+      quickCaptureBefore.shortcut,
+    );
+    let quickCaptureInvalidRejected = false;
+    try {
+      await service.setQuickCaptureSettings(true, "A");
+    } catch {
+      quickCaptureInvalidRejected = true;
+    }
+    const quickCaptureAfterInvalid = await service.getQuickCaptureStatus();
+    const quickCaptureRestored = await service.setQuickCaptureSettings(
+      quickCaptureBefore.enabled,
+      quickCaptureBefore.shortcut,
+    );
+    const quickCaptureSettingsOk =
+      quickCaptureDisabled.enabled === false &&
+      quickCaptureDisabled.registered === false &&
+      quickCaptureDisabled.error === null &&
+      quickCaptureInvalidRejected &&
+      quickCaptureAfterInvalid.enabled === false &&
+      quickCaptureAfterInvalid.shortcut === quickCaptureDisabled.shortcut &&
+      quickCaptureRestored.enabled === quickCaptureBefore.enabled &&
+      quickCaptureRestored.shortcut === quickCaptureBefore.shortcut;
+    // Collapsed quick capture saves the title literally over real IPC.
+    const literalInput = buildQuickCaptureInput({
+      ...createQuickCaptureDraft(),
+      title: "明天 15:00 !高 #快速捕获",
+    });
+    const quickCaptureLiteral = literalInput
+      ? await service.createTodo(literalInput)
+      : null;
+    const quickCaptureLiteralOk =
+      quickCaptureLiteral !== null &&
+      quickCaptureLiteral.title === "明天 15:00 !高 #快速捕获" &&
+      quickCaptureLiteral.due_date === null &&
+      quickCaptureLiteral.planned_date === null &&
+      quickCaptureLiteral.priority === 0 &&
+      quickCaptureLiteral.parent_id === null;
+    if (quickCaptureLiteral) await service.deleteTodo(quickCaptureLiteral.id);
+    const quickCaptureOk = quickCaptureSettingsOk && quickCaptureLiteralOk;
     // Privacy ignore list round trip over IPC: normalization, invalid-list
     // rejection without mutating the saved list, and restoring the original.
     const privacyBefore = await service.getPrivacySettings();
@@ -592,6 +641,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           networkSelection.mode === "auto" &&
           networkAfter.selection.mode === "auto" &&
           trayOk &&
+          quickCaptureOk &&
           privacyOk &&
           sessionSmokeOk &&
           archiveSmokeOk &&
@@ -618,6 +668,15 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           toggled: trayToggled,
           restored: trayRestored,
           ok: trayOk,
+        },
+        quickCapture: {
+          before: quickCaptureBefore,
+          disabled: quickCaptureDisabled,
+          afterInvalid: quickCaptureAfterInvalid,
+          restored: quickCaptureRestored,
+          invalidRejected: quickCaptureInvalidRejected,
+          literalSaved: quickCaptureLiteralOk,
+          ok: quickCaptureOk,
         },
         privacy: {
           before: privacyBefore,

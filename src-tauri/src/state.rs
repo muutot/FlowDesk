@@ -64,6 +64,50 @@ impl ToastStatusData {
     }
 }
 
+/// Where a notification's 打开 / tap action should navigate once the main
+/// window exists. Stored before the window is requested so a freshly created
+/// WebView can drain it on mount even if the live event is missed; the
+/// frontend consumes it through `take_pending_reminder_open`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReminderOpenTarget {
+    pub(crate) todo_id: Option<String>,
+    pub(crate) meeting_id: Option<String>,
+    pub(crate) meeting_date: Option<String>,
+}
+
+impl ReminderOpenTarget {
+    pub(crate) fn has_target(&self) -> bool {
+        self.todo_id.is_some() || self.meeting_id.is_some()
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PendingReminderOpen(std::sync::Mutex<Option<ReminderOpenTarget>>);
+
+impl PendingReminderOpen {
+    pub(crate) fn store(&self, target: ReminderOpenTarget) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(target);
+    }
+
+    pub(crate) fn peek(&self) -> Option<ReminderOpenTarget> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn take(&self) -> Option<ReminderOpenTarget> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
+}
+
 /// Exit-save failure that may have been emitted before the main window (and
 /// its frontend listener) existed. Drained by `take_pending_save_error`.
 #[derive(Default)]
@@ -123,5 +167,30 @@ mod tests {
         let snapshot = status.snapshot();
         assert!(snapshot.registered);
         assert_eq!(snapshot.last_error.as_deref(), Some("toast failed"));
+    }
+
+    #[test]
+    fn pending_reminder_open_stores_peeks_and_takes_once() {
+        let pending = PendingReminderOpen::default();
+        assert_eq!(pending.take(), None);
+        let target = ReminderOpenTarget {
+            todo_id: Some("todo-1".into()),
+            meeting_id: None,
+            meeting_date: None,
+        };
+        pending.store(target.clone());
+        assert_eq!(pending.peek(), Some(target.clone()));
+        assert_eq!(pending.take(), Some(target));
+        assert_eq!(pending.peek(), None);
+        assert_eq!(pending.take(), None);
+        assert_eq!(
+            serde_json::to_value(ReminderOpenTarget {
+                todo_id: None,
+                meeting_id: Some("m1".into()),
+                meeting_date: Some("2026-12-10".into()),
+            })
+            .unwrap(),
+            serde_json::json!({"todoId": null, "meetingId": "m1", "meetingDate": "2026-12-10"})
+        );
     }
 }

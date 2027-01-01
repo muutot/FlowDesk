@@ -1,5 +1,6 @@
 use crate::placement::PanelPlacementState;
-use crate::reminders::ReminderState;
+use crate::quick_capture::{self, QuickCaptureState};
+use crate::reminders::{ReminderState, SnoozeState};
 use crate::state::DesktopState;
 use crate::tray::TraySettingsState;
 use flowdesk::meeting::MeetingStore;
@@ -49,7 +50,28 @@ fn reload_desktop_state(app: &tauri::AppHandle) -> Vec<String> {
             warnings.push(format!("悬浮窗位置重新加载失败：{error}"));
         }
     }
+    if let Some(snoozes) = app.try_state::<SnoozeState>() {
+        if let Err(error) = snoozes.reload_from_file() {
+            warnings.push(format!("稍后提醒重新加载失败：{error}"));
+        }
+    }
+    if let Some(capture) = app.try_state::<QuickCaptureState>() {
+        if let Err(error) = capture.reload_from_file() {
+            warnings.push(format!("快速捕获设置重新加载失败：{error}"));
+        }
+    }
     warnings
+}
+
+/// Re-apply the global quick-capture shortcut after an archive restore may
+/// have replaced `quick-capture.json`. Registration blocks on a main-thread
+/// round trip, so it runs on the blocking pool.
+async fn reapply_quick_capture(app: &tauri::AppHandle) {
+    let handle = app.clone();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        quick_capture::apply_registration(&handle);
+    })
+    .await;
 }
 
 /// Export one complete `.flowdesk-archive.zip` directly to the path chosen by
@@ -95,6 +117,7 @@ pub(crate) async fn restore_archive_file(
     .await
     .map_err(|error| error.to_string())??;
     result.warnings.extend(reload_desktop_state(&app));
+    reapply_quick_capture(&app).await;
     Ok(result)
 }
 
@@ -164,5 +187,6 @@ pub(crate) async fn restore_restore_point(
         .await
         .map_err(|error| error.to_string())??;
     result.warnings.extend(reload_desktop_state(&app));
+    reapply_quick_capture(&app).await;
     Ok(result)
 }

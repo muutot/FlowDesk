@@ -71,20 +71,27 @@ pub(crate) fn run() {
     if smoke && !interactive {
         context.config_mut().app.windows[0].visible = false;
     }
+    // Quick-capture shortcut registration is started on RunEvent::Ready
+    // below: the plugin dispatches to the main thread and blocks for the
+    // reply, which would deadlock during synchronous setup.
+
     // Disable Tao's own raw device stream before setup. Windows permits only
     // one Raw Input target per device class/process; our collector registers
     // keyboard/mouse afterwards, and UI events use ordinary window messages.
     let mut builder =
         tauri::Builder::default().device_event_filter(tauri::DeviceEventFilter::Always);
     if !smoke && !resource_test {
-        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            dispatch(app, DesktopAction::ShowMain)
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if let Some(action) = cli::single_instance_action(&args) {
+                dispatch(app, action);
+            }
         }));
     }
     let app = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             commands::runtime::set_input_feedback,
             commands::runtime::set_live_key_counts,
@@ -139,6 +146,8 @@ pub(crate) fn run() {
             commands::settings::set_tray_settings,
             commands::settings::get_reminder_settings,
             commands::settings::set_reminder_settings,
+            commands::settings::get_quick_capture_status,
+            commands::settings::set_quick_capture_settings,
             commands::runtime::get_status,
             commands::runtime::get_store_health,
             commands::runtime::take_pending_save_error,
@@ -181,6 +190,8 @@ pub(crate) fn run() {
             commands::windows::minimize_main_window,
             commands::windows::toggle_maximize_main_window,
             commands::windows::hide_main_window,
+            commands::windows::hide_quick_capture,
+            commands::windows::take_pending_reminder_open,
             smoke::smoke_complete,
             smoke::smoke_desktop_actions,
             smoke::is_smoke_test,
@@ -212,6 +223,9 @@ pub(crate) fn run() {
             std::process::exit(1);
         });
     app.run(move |app, event| {
+        if matches!(&event, tauri::RunEvent::Ready) {
+            crate::quick_capture::start_registration(app.clone());
+        }
         if matches!(&event, tauri::RunEvent::Exit) {
             // Windows shutdown/logoff reaches Exit without ExitRequested, so
             // the async stop() never ran. Finalize synchronously when no stop

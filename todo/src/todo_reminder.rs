@@ -33,6 +33,7 @@ use crate::todo::{TodoItem, TodoStore};
 mod clock;
 mod meetings;
 mod schedule;
+mod snooze;
 mod runner;
 #[cfg(test)]
 mod tests;
@@ -44,10 +45,15 @@ use meetings::*;
 #[allow(unused_imports)]
 use schedule::*;
 #[allow(unused_imports)]
+use snooze::*;
+#[allow(unused_imports)]
 use runner::*;
 
 pub use clock::{due_at, item_reminder};
 pub use schedule::{due_reminders, next_wake, FiredSet};
+pub use snooze::{
+    make_snooze_entry, prune_stale_snoozes, snooze_key, upsert_snooze, SnoozeChoice, SnoozeEntry,
+};
 pub use runner::run;
 
 /// How early a due-time reminder fires before the deadline.
@@ -103,7 +109,7 @@ impl ReminderSettings {
 }
 
 /// One reminder the user should see.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reminder {
     pub title: String,
     pub body: String,
@@ -114,4 +120,8 @@ pub struct Reminder {
     pub meeting_id: Option<String>,
     /// Local occurrence date (`YYYY-MM-DD`) paired with `meeting_id`.
     pub meeting_date: Option<String>,
+    /// Set when this reminder is the second delivery of a snoozed reminder, so
+    /// the desktop side can retire exactly that snooze entry after showing it.
+    #[serde(default)]
+    pub snooze_until: Option<i64>,
 }

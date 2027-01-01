@@ -383,11 +383,13 @@ pub(crate) fn setup(
         .map_err(|e| e.to_string())?;
     let overview = MenuItem::with_id(handle, "overview", "打开悬浮总览", true, None::<&str>)
         .map_err(|e| e.to_string())?;
+    let quick = MenuItem::with_id(handle, "quick-capture", "快速添加待办", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
     let pause = MenuItem::with_id(handle, "pause", "暂停 / 继续采集", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(handle, "quit", "保存并退出", true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let menu = Menu::with_items(handle, &[&open, &overview, &pause, &quit])
+    let menu = Menu::with_items(handle, &[&open, &overview, &quick, &pause, &quit])
         .map_err(|e| e.to_string())?;
     let tray = TrayIconBuilder::with_id("flowdesk-main-tray")
         .icon(tauri::include_image!("icons/32x32.png"))

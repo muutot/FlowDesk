@@ -1,3 +1,4 @@
+use crate::state::PendingReminderOpen;
 use std::sync::mpsc;
 use tauri::{Emitter, Manager};
 use tokio::sync::oneshot;
@@ -9,6 +10,8 @@ pub(crate) enum DesktopAction {
     ShowMain,
     OpenOverview,
     CloseOverview,
+    OpenQuickCapture,
+    CloseQuickCapture,
     MinimizeMain,
     ToggleMaximizeMain,
     HideMain,
@@ -21,6 +24,7 @@ impl DesktopAction {
         match id {
             "show" => Some(Self::ShowMain),
             "overview" => Some(Self::OpenOverview),
+            "quick-capture" => Some(Self::OpenQuickCapture),
             "pause" => Some(Self::TogglePaused),
             "quit" => Some(Self::Quit),
             _ => None,
@@ -124,10 +128,25 @@ fn execute(app: &tauri::AppHandle, action: DesktopAction) -> Result<(), String> 
         }
         DesktopAction::ShowMain => {
             super::show(app)?;
-            execute(app, DesktopAction::CloseOverview)
+            execute(app, DesktopAction::CloseOverview)?;
+            // A notification 打开 action leaves a pending target before
+            // showing the main window. An already-loaded page drains it on
+            // this event; a freshly created page calls take on mount. The
+            // pending copy stays until the frontend consumes it so neither
+            // ordering can drop the target.
+            if let Some(pending) = app.try_state::<PendingReminderOpen>() {
+                if pending.peek().is_some() {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.emit("reminder-open", ());
+                    }
+                }
+            }
+            Ok(())
         }
         DesktopAction::OpenOverview => super::show_overview_panel(app),
         DesktopAction::CloseOverview => super::destroy_ui(app, "overview-panel"),
+        DesktopAction::OpenQuickCapture => super::show_quick_capture(app),
+        DesktopAction::CloseQuickCapture => super::destroy_ui(app, "capture"),
         DesktopAction::HideMain => super::destroy_ui(app, "main"),
         DesktopAction::MinimizeMain | DesktopAction::ToggleMaximizeMain => {
             let window = app
@@ -165,6 +184,7 @@ mod tests {
         for (id, action) in [
             ("show", DesktopAction::ShowMain),
             ("overview", DesktopAction::OpenOverview),
+            ("quick-capture", DesktopAction::OpenQuickCapture),
             ("pause", DesktopAction::TogglePaused),
             ("quit", DesktopAction::Quit),
         ] {

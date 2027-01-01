@@ -1,4 +1,7 @@
+use tauri::Manager;
+
 use crate::placement::PanelPlacementState;
+use crate::quick_capture::{self, QuickCaptureState, QuickCaptureStatus};
 use crate::reminders::ReminderState;
 use crate::startup;
 use crate::state::DesktopState;
@@ -126,4 +129,29 @@ pub(crate) async fn save_config(
     tauri::async_runtime::spawn_blocking(move || rt.save_persisted_config(&config))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn get_quick_capture_status(
+    state: tauri::State<'_, QuickCaptureState>,
+) -> QuickCaptureStatus {
+    state.status()
+}
+
+/// Validate, atomically persist and re-register the global quick-capture
+/// shortcut. Registration runs on the blocking pool because the plugin
+/// dispatches to the main thread and blocks until it replies.
+#[tauri::command]
+pub(crate) async fn set_quick_capture_settings(
+    app: tauri::AppHandle,
+    enabled: bool,
+    shortcut: String,
+) -> Result<QuickCaptureStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<QuickCaptureState>();
+        state.save(enabled, &shortcut)?;
+        Ok(quick_capture::apply_registration(&app))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

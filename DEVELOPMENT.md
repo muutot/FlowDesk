@@ -39,6 +39,7 @@
 - 前端必须兼容浏览器预览与桌面两种运行方式：`service.ts` 中 `desktop = isTauri()`，非桌面时用 demo 数据或 fixture。桌面专属 `invoke` 要用 `if (service.desktop)` 或同样方式守卫，不要在浏览器路径直接调用 Tauri API。
 - IPC 命令名与 Rust `#[tauri::command]` 函数一一对应，参数用 camelCase 对象传入；事件用 Tauri `listen()`，effect 清理时必须取消监听（参见 `App.tsx` 对 listen promise 竞态的注释）。前端不假设报表立刻到达，使用版本号/基线防止慢报表回退。
 - 一日时间线由 `DayTimelinePage.tsx` 编排、`dayTimeline.ts` 提供可测试的定位/格式化/小时详情纯函数；日报卡由 `DailyReportCard.tsx` 渲染，`dailyReport.ts` 按隐藏状态纯函数生成布局与 Markdown/纯文本，`dailyReportPng.ts` 先生成固定宽度 1080px 的绘制模型再由 `drawReportPng` 输出，确保复制与导出只包含可见项。时间线/日报页面不得新增 `setInterval`、轮询或网络请求；日期切换与卸载必须取消在途请求，避免旧日期结果覆盖。前台区段与小时聚合降级必须显著区分，三个时间口径（前台、输入活跃、任务会话）始终独立展示，不合成单一分数。浏览器预览使用 `service/demo/timeline.ts` 的确定性示例，桌面端经 `get_day_overview` 读取真实数据。
+- 快速捕获窗由 `main.tsx` 按 `location.hash === "#capture"` 渲染 `QuickCapturePage.tsx`，纯逻辑放在 `quickCapture.ts`：折叠状态只把标题字面量作为 `createTodo` 入参（不解析自然语言、不提交隐藏字段）；展开后才带计划/截止/优先级/备注，沿用现有长度上限、字符计数与日期/时间校验。`StartupSettings.tsx` 与 `useDesktopSettings.ts` 管理开关与快捷键并通过 `quick-capture-status` 事件同步注册状态；捕获页 `Esc` 用 `consumeEscape` 让日期弹层优先消费，失焦由桌面层关闭并销毁 WebView，`hide_quick_capture` 等桌面调用必须用 `service.desktop` 守卫并保留浏览器预览文案。
 - 待办数据模型有版本化 JSON schema（当前 `TODO_SCHEMA_VERSION = 10`，见 `todo/src/todo.rs`）；前端字段、导出/导入格式与 Rust 结构必须一起更新，并为旧文件迁移补测试。
 
 ## 5. 桌面层（Tauri + Rust）
@@ -49,6 +50,9 @@
 - 窗口位置、最大化状态与悬浮窗位置属于用户偏好，按现有机制持久化；开机自启动只写 `HKCU\...\Run`（值名 `FlowDesk`，兼容旧值），读取实际注册表状态，操作幂等且不需要管理员权限。
 - 托盘左键设置保存在数据目录的 `tray-settings.json`（`TraySettingsState`，先写 `.tmp` 再 rename 原子替换，缺失或损坏时回退默认：单击打开悬浮总览开启、双击打开主界面关闭）。托盘点击由独立的 `flowdesk-tray-clicks` 线程按 `mpsc` 事件串行处理：Windows 双击会依次产生 Click Down/Up、DoubleClick 与尾部 Click Up；两项同时开启时单击在 `GetDoubleClickTime()` 加 50ms 宽限后触发，双击取消待处理单击并吞掉尾部 Up，右键与菜单操作取消待处理单击；线程空闲时阻塞在 `recv`，仅有待处理单击时使用一次 `recv_timeout`，不轮询。
 - 通知依赖已注册的 AppUserModelID；新增 toast 前确认 `toast_identity.rs` 的注册流程仍有效，可用 `--notify-test` 验证链路。
+- 提醒通知动作由 `reminders.rs` 在首次 toast 前注册 `register_action_types` 与 `on_action`，把插件 `ActionPerformed` 经 `reminder_actions.rs::ReminderNotificationEvent::from_performed` 交给纯边界 `apply_reminder_action`：待办提供完成/稍后 10 分钟/稍后 1 小时/明早/打开，会议不提供完成，点击通知本体按打开处理；完成与稍后只走 `TodoStore`/`SnoozeState`（`reminder-snoozes.json` 原子写入，经 `tokio::sync::watch` 交给 `todo_reminder::run` 一次性唤醒，无轮询），绝不调用打开路径；只有打开才 `PendingReminderOpen::store` 并派发 `ShowMain`，已存在主窗发 `reminder-open` 事件、新建主窗由前端 `take_pending_reminder_open` 取出并交给 `TodoPage` 定位待办/会议。Windows toast 动作回调只在通知停留屏幕期间保证，进入操作中心后不保证；真实 Win10/11 打包态的按钮显示与回传需人工验证，托盘与主窗口入口必须保持可用。
+- 全局快速捕获状态在 `quick_capture.rs`：快捷键校验（必须含修饰键并规范化）、`quick-capture.json` 原子持久化与注册状态；由于插件注册会阻塞等待主线程，初始注册由 `RunEvent::Ready` 经 `spawn_blocking` 启动，设置命令也走 `spawn_blocking` 并在变更后广播 `quick-capture-status`，归档恢复后调用 `apply_registration` 重新应用。`windows.rs::show_quick_capture` 复用/创建 `"capture"` 窗口（`index.html#capture`，`plan_capture_rect` 靠近光标并限制在当前显示器），关闭请求与失焦经 `DesktopAction::CloseQuickCapture` 调用 `destroy_ui(app, "capture")` 销毁 WebView，保持托盘零 WebView；该窗口的最小权限只放在 `capabilities/capture.json`。托盘菜单「快速添加待办」与全局快捷键共用 `OpenQuickCapture`。`cli.rs` 的 `parse_launch_args` 与 `single_instance_action` 必须保持 `--tray`/冒烟模式独立，并忽略保留的 `--mcp-stdio`（单实例转发时不弹主窗口）。
+
 - 一日时间线命令 `commands/timeline.rs::get_day_overview` 是薄封装：接收 `date`，把待办与会议存储的当前列表连同运行时数据交给 `Runtime::day_overview`（内部 `spawn_blocking`），返回 `DayOverview`；聚合语义全部留在 `src/timeline.rs` 与 `runtime/timeline_api.rs`，命令不新增轮询或定时器。
 - `capabilities/*.json` 只开放必需权限；不要扩大 fs/dialog/shell 权限范围。`fs:allow-write-file` 仅用于把本地渲染的日报 PNG 字节写入用户在保存对话框中选择的路径，文字复制与导出沿用已有权限。
 
@@ -57,6 +61,7 @@
 - Rust workspace 按领域拆分为 `flowdesk-log`（日志宏与轮转）、`flowdesk-db`（SQLite/MongoDB 后端与同步日志）、`flowdesk-todo`（待办/会议/提醒）、`flowdesk-activity`（活动模型、分析与归档）、`flowdesk-capture`（键鼠监听、前台时长、分类与网络采样），根 crate `flowdesk` 只保留配置、安全、运行时与兼容 API 并以 `flowdesk::*` 重导出各领域模块；另有 `flowdesk-desktop`、`flowdesk-common`、`flowdesk-rawinput` 和工具 crate。默认构建目标是 `src-tauri`。release profile 使用 `panic = "unwind"`，让 `spawn_blocking` 能捕获保存/DDL 错误并完成最终保存，不要改成 `abort`。
 - 采集与存储分离：`capture/src/listener/` 负责事件与计数，`activity/src/data/` 与 `src/runtime/` 负责聚合、保存、报表与备份；`db/` 同时支持 SQLite 宽表/旧格式和可选 MongoDB。新增字段要兼容旧表：`PRAGMA table_info` 检测后用 `ALTER TABLE ... ADD COLUMN`，不要在事务内执行脆弱的 DDL。
 - 禁止采集或持久化输入文本、窗口标题等隐私数据；分钟活动只记录聚合计数（`activity/src/analytics.rs` 顶部约定）。
+- 提醒稍后状态 `reminder-snoozes.json` 与快速捕获设置 `quick-capture.json` 位于数据目录；完整归档以 `reminder_snoozes` v1 与 `quick_capture` v1 导出/恢复，恢复前规范化 snooze（清理过期与不匹配键）和快捷键（非法值拒绝），恢复后重新加载并重新注册全局快捷键（失败仅警告），缺少模块的旧归档保留本机当前值，模块版本高于 v1 或内容非法时拒绝恢复。
 - 前台精确区段保存在 `db/foreground.sqlite` 的 `foreground_segments` 表（`capture/src/foreground_time/store.rs`）：新采集区段合并相邻同应用块并按本地小时/日期切分，`foreground_segments.keep_days`（1–36500，默认 180，启动时加载）只清理过期区段，日/小时聚合始终保留。只有该日精确区段总量与小时聚合一致时才输出 `granularity="segments"`，否则回退 `hourly` 并标记 `aggregate_only=true`；历史日期不回填区段。完整归档包含 `foreground_segments` v1 模块，旧归档缺少该模块时仍可恢复，`replace_hourly` 会在归档涉及日期清除无法重建的精确区段，模块版本高于 v1 时拒绝恢复。时间线查询只读现有存储与待办/会议/会话元数据，无额外采集或定时任务。
 - 备份/恢复按日期与分钟-应用覆盖，重复恢复不累加；两个数据库的恢复不是跨库原子事务，失败要可重试并在备份中标注 `unflushed_snapshot` / `save_error`。
 - 自动保存由首个待保存事件开启固定窗口，空闲时没有周期性定时器；保存失败重试并在退出前再保存。「保存并退出」失败时保留进程。
@@ -81,6 +86,7 @@ node scripts/changelog.mjs --from v<旧版本> --to HEAD  # 发布草稿摘要�
 - 修改前端逻辑至少跑 `npm run check`；修改 Rust 核心或桌面层至少跑 `cargo test --workspace`，涉及窗口/托盘/IPC 时再跑 `npm run test:desktop`（冒烟测试会通过 IPC 往返读写托盘设置并恢复原值，并检查 `get_day_overview` 返回的时间线/日报摘要与归档中的前台区段模块）。
 - 发布脚本、校验脚本和工作流改动至少跑对应的 `scripts/*.test.mjs`（由 `npm run check` 一并执行）；环境 pin 改动同时跑 `scripts/toolchain-pin.test.mjs`。
 - 冒烟测试使用 `build/smoke-tmp` 与 `--smoke-test`，禁止复用用户数据库，也禁止触碰运行中的实例。生产验证使用复制到普通目录的可执行文件，保留原始工作区标签。
+- X1 通知动作与全局快速捕获验证记录（2027-01-02，Windows 11 Pro 10.0.29712，隔离 `--smoke-test` 实例）：`cargo test -p flowdesk-todo --offline` 209 项通过；`cargo test -p flowdesk --lib archive --offline` 20 项通过；`cargo test -p flowdesk-desktop --offline` 89 项通过；`npm run check` 138 个测试文件 / 1301 项通过；`npm run build` 通过；`npm run test:desktop` 通过（`ok=true`：完成/稍后路径无 WebView、snooze 持久化、捕获窗创建与关闭后销毁、打开动作恢复主窗并取出待处理目标；初始 `Ctrl+Shift+A` 注册成功，关闭后注销，非法快捷键被拒绝并恢复字面量创建校验；脚本提示的 `tray_visible=false` 是 Windows 11 托盘溢出区已知现象，不是回归）。单实例、`--tray` 与保留的 `--mcp-stdio` 参数互不干扰由 `src-tauri/src/cli.rs` 单元测试覆盖。真实 Win10/11 打包安装态的 toast 动作按钮显示与操作中心回调未在本次自动化中手动验证（仓库禁止 UI 驱动），需在打包发布前人工确认；托盘/主窗口降级入口始终可用。
 - 审计/修复流程：先复现问题 → 明确影响与必要性 → 逐项修 → 补回归测试 → 运行对应检查 → 汇报验证结果与未修项原因。
 
 ## 8. 文档与交接

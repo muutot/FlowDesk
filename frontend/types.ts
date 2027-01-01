@@ -589,3 +589,10 @@ export type MeetingInput = {
   /** Content for `occurrence_date`; omitted leaves stored content untouched. */
   occurrence?: MeetingOccurrenceInput;
 };
+
+/** Navigation target carried by a reminder 打开/tap notification action. */
+export type ReminderOpenTarget = {
+  todoId: string | null;
+  meetingId: string | null;
+  meetingDate: string | null;
+};

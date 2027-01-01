@@ -155,6 +155,7 @@ pub fn item_reminder(item: &TodoItem, lead_seconds: i64) -> Reminder {
         todo_id: Some(item.id.clone()),
         meeting_id: None,
         meeting_date: None,
+        snooze_until: None,
     }
 }
 

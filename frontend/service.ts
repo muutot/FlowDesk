@@ -57,12 +57,17 @@ export type {
   ReminderSettings,
   PanelPlacement,
   TraySettings,
+  QuickCaptureStatus,
 } from "./service/settings";
 export {
   getTraySettings,
   setTraySettings,
   getReminderSettings,
   setReminderSettings,
+  getQuickCaptureStatus,
+  setQuickCaptureSettings,
+  QUICK_CAPTURE_STATUS_EVENT,
+  DEFAULT_QUICK_CAPTURE_SETTINGS,
   getAutostart,
   setAutostart,
   getPanelPlacement,

@@ -1,7 +1,15 @@
 use crate::desktop_actions::{DesktopAction, DesktopActions};
-use crate::state::DesktopState;
+use crate::quick_capture::QuickCaptureState;
+use crate::reminder_actions::{
+    self, ReminderActionOutcome, ReminderNotificationEvent, ACTION_COMPLETE, ACTION_OPEN,
+    ACTION_SNOOZE_10M,
+};
+use crate::reminders::SnoozeState;
+use crate::state::{DesktopState, PendingReminderOpen};
+use flowdesk::todo::{TodoInput, TodoStore};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use tauri::Manager;
 
 #[tauri::command]
@@ -97,6 +105,150 @@ pub(crate) async fn smoke_desktop_actions(
         "main_restored": restored, "network_report": network_report}),
     )
 }
+fn reminder_event(action_id: &str, todo_id: &str) -> ReminderNotificationEvent {
+    ReminderNotificationEvent {
+        action_id: action_id.into(),
+        title: "Smoke 待办提醒".into(),
+        body: "用于验证通知动作".into(),
+        todo_id: Some(todo_id.into()),
+        meeting_id: None,
+        meeting_date: None,
+    }
+}
+
+/// Exercise the notification-action and quick-capture paths in the real
+/// isolated desktop process while the main window is gone: 完成/稍后 must not
+/// create any WebView, the capture window is created on demand and destroyed
+/// on close, and 打开 leaves a pending navigation target before revealing the
+/// main window.
+async fn smoke_reminder_and_capture(
+    app: &tauri::AppHandle,
+    actions: &DesktopActions,
+) -> Result<Value, String> {
+    let todos = app
+        .try_state::<Arc<TodoStore>>()
+        .ok_or_else(|| "待办存储尚未就绪".to_string())?
+        .inner()
+        .clone();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0);
+
+    // Complete while no window exists.
+    let complete_todo = todos
+        .create(TodoInput {
+            title: "Smoke 完成动作".into(),
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+    let outcome = reminder_actions::handle_reminder_event(
+        app,
+        &reminder_event(ACTION_COMPLETE, &complete_todo.id),
+    )?;
+    let complete_no_webview = app.webview_windows().is_empty();
+    let complete_done = matches!(
+        outcome,
+        ReminderActionOutcome::Completed { ref todo_id, .. } if todo_id == &complete_todo.id
+    ) && todos
+        .list_completed()
+        .iter()
+        .any(|item| item.id == complete_todo.id && item.done);
+    let _ = todos.delete(&complete_todo.id);
+
+    // Snooze while no window exists and confirm it is persisted live.
+    let snooze_todo = todos
+        .create(TodoInput {
+            title: "Smoke 稍后动作".into(),
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+    let outcome = reminder_actions::handle_reminder_event(
+        app,
+        &reminder_event(ACTION_SNOOZE_10M, &snooze_todo.id),
+    )?;
+    let snooze_no_webview = app.webview_windows().is_empty();
+    let snooze_ok = match outcome {
+        ReminderActionOutcome::Snoozed { ref key, until, .. } => {
+            let expected = format!("todo:{}", snooze_todo.id);
+            let snapshot = app.state::<SnoozeState>().snapshot();
+            key == &expected
+                && until > now
+                && snapshot.iter().any(|entry| {
+                    entry.key == expected
+                        && entry.until == until
+                        && entry.reminder.todo_id.as_deref() == Some(snooze_todo.id.as_str())
+                })
+        }
+        _ => false,
+    };
+    if let Ok(removed) = app
+        .state::<SnoozeState>()
+        .remove_key(&format!("todo:{}", snooze_todo.id))
+    {
+        let _ = removed;
+    }
+    let _ = todos.delete(&snooze_todo.id);
+
+    // Quick capture: on-demand WebView creation, then destruction on close.
+    actions.request(DesktopAction::OpenQuickCapture).await?;
+    let capture_created = app
+        .get_webview_window("capture")
+        .is_some_and(|window| window.is_visible().unwrap_or(false));
+    actions.request(DesktopAction::CloseQuickCapture).await?;
+    let capture_released = app.get_webview_window("capture").is_none()
+        && app.webview_windows().is_empty();
+
+    // Open action stores the target and shows the main window through the
+    // same serialized desktop worker used by tray callbacks.
+    let open_todo = todos
+        .create(TodoInput {
+            title: "Smoke 打开动作".into(),
+            ..Default::default()
+        })
+        .map_err(|e| e.to_string())?;
+    let outcome =
+        reminder_actions::handle_reminder_event(app, &reminder_event(ACTION_OPEN, &open_todo.id))?;
+    let opened_target = match outcome {
+        ReminderActionOutcome::Opened { target } => target.todo_id.as_deref() == Some(open_todo.id.as_str()),
+        _ => false,
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.get_webview_window("main").is_none()
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let open_restored_main = app.get_webview_window("main").is_some();
+    let pending_ok = app
+        .try_state::<PendingReminderOpen>()
+        .and_then(|pending| pending.take())
+        .is_some_and(|target| target.todo_id.as_deref() == Some(open_todo.id.as_str()));
+    let _ = todos.delete(&open_todo.id);
+
+    let ok = complete_no_webview
+        && complete_done
+        && snooze_no_webview
+        && snooze_ok
+        && capture_created
+        && capture_released
+        && opened_target
+        && pending_ok
+        && open_restored_main;
+    Ok(serde_json::json!({
+        "ok": ok,
+        "complete_no_webview": complete_no_webview,
+        "complete_done": complete_done,
+        "snooze_no_webview": snooze_no_webview,
+        "snooze_ok": snooze_ok,
+        "capture_created": capture_created,
+        "capture_released": capture_released,
+        "opened_target": opened_target,
+        "pending_ok": pending_ok,
+        "open_restored_main": open_restored_main,
+    }))
+}
+
 #[tauri::command]
 pub(crate) async fn smoke_complete(
     app: tauri::AppHandle,
@@ -118,12 +270,29 @@ pub(crate) async fn smoke_complete(
     {
         tokio::time::sleep(std::time::Duration::from_secs(12)).await;
     }
-    actions.request(DesktopAction::ShowMain).await?;
+    let reminder_capture = match smoke_reminder_and_capture(&app, actions.inner()).await {
+        Ok(report) => report,
+        Err(error) => serde_json::json!({ "ok": false, "error": error }),
+    };
+    if app.get_webview_window("main").is_none() {
+        actions.request(DesktopAction::ShowMain).await?;
+    }
     let main_restored = app.get_webview_window("main").is_some();
+    let reminder_capture_ok = reminder_capture["ok"].as_bool().unwrap_or(false);
     result["tray_webviews_released"] = Value::Bool(tray_released);
     result["main_recreated"] = Value::Bool(main_restored);
-    result["ok"] =
-        Value::Bool(result["ok"].as_bool().unwrap_or(false) && tray_released && main_restored);
+    result["reminderCapture"] = reminder_capture;
+    result["quick_capture_registration"] = serde_json::json!({
+        "status": app
+            .try_state::<QuickCaptureState>()
+            .map(|state| state.status()),
+    });
+    result["ok"] = Value::Bool(
+        result["ok"].as_bool().unwrap_or(false)
+            && tray_released
+            && main_restored
+            && reminder_capture_ok,
+    );
     let path = state.0.data_dir.join("result.json");
     std::fs::write(path, result.to_string()).map_err(|e| e.to_string())?;
     app.exit(0);

@@ -7,6 +7,8 @@ mod desktop_actions;
 mod init;
 mod paths;
 mod placement;
+mod quick_capture;
+mod reminder_actions;
 mod reminders;
 mod smoke;
 mod startup;
@@ -21,7 +23,7 @@ mod windows;
 // through `super::...`; re-export them at the crate root so their paths stay
 // unchanged.
 pub(crate) use state::DesktopState;
-pub(crate) use windows::{destroy_ui, show, show_overview_panel};
+pub(crate) use windows::{destroy_ui, show, show_overview_panel, show_quick_capture};
 
 fn main() {
     app::run();

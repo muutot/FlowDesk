@@ -1,0 +1,243 @@
+/* Quick-capture window and settings surface. The capture window is a small
+   transparent always-on-top host; closing destroys its WebView. */
+html.capture-window,
+html.capture-window body,
+html.capture-window #root {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  background: transparent !important;
+  overflow: hidden;
+}
+html.capture-window body::after {
+  display: none;
+}
+.quick-capture-root {
+  width: 100vw;
+  height: 100vh;
+  padding: 8px;
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+}
+.quick-capture-card {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 14px;
+  overflow-y: auto;
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  background:
+    radial-gradient(
+      circle at 92% 0,
+      rgba(140, 150, 150, 0.12),
+      transparent 42%
+    ),
+    linear-gradient(145deg, rgba(28, 32, 34, 0.97), rgba(22, 27, 30, 0.97));
+  box-shadow: 0 18px 48px rgba(3, 11, 14, 0.38);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--font-small);
+  font-variant-numeric: tabular-nums;
+}
+:root[data-theme="light"] .quick-capture-card {
+  background:
+    radial-gradient(
+      circle at 92% 0,
+      rgba(150, 160, 158, 0.14),
+      transparent 42%
+    ),
+    linear-gradient(
+      145deg,
+      rgba(246, 247, 244, 0.98),
+      rgba(233, 236, 232, 0.98)
+    );
+  box-shadow: 0 18px 44px rgba(35, 72, 66, 0.2);
+}
+.quick-capture-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.quick-capture-head h1 {
+  margin-top: 3px;
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+}
+.quick-capture-head .icon-button {
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--glass-soft);
+}
+.quick-capture-preview-note {
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.quick-capture-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+}
+.quick-capture-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.quick-capture-field > span,
+.quick-capture-field > label {
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.quick-capture-field input,
+.quick-capture-field textarea {
+  width: 100%;
+  min-width: 0;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--glass-soft);
+}
+.quick-capture-field input {
+  min-height: 36px;
+  padding: 6px 10px;
+}
+.quick-capture-field textarea {
+  resize: vertical;
+  min-height: 62px;
+  padding: 7px 10px;
+  line-height: 1.5;
+}
+.quick-capture-field input:focus-visible,
+.quick-capture-field textarea:focus-visible {
+  outline: 2px solid var(--gold-text);
+  outline-offset: 2px;
+}
+.quick-capture-field input:disabled,
+.quick-capture-field textarea:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.quick-capture-count {
+  align-self: flex-end;
+  color: var(--faint);
+  font-size: var(--font-caption);
+  line-height: 1.2;
+}
+.quick-capture-toggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: var(--glass-soft);
+  font-size: var(--font-caption);
+}
+.quick-capture-toggle:hover {
+  color: var(--text);
+}
+.quick-capture-more {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 2px;
+}
+.quick-capture-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+.quick-capture-more .fg-datefield {
+  width: 100%;
+}
+.quick-capture-more .priority-picker {
+  margin: 0;
+}
+.quick-capture-more .error-text {
+  margin: 0;
+}
+.quick-capture-error-summary {
+  color: var(--gold-text);
+  font-size: var(--font-caption);
+  line-height: 1.4;
+}
+.quick-capture-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.quick-capture-hint {
+  margin-right: auto;
+  color: var(--faint);
+  font-size: var(--font-caption);
+  line-height: 1.35;
+}
+.quick-capture-actions button {
+  min-height: 34px;
+  padding: 0 13px;
+  font-size: var(--font-caption);
+}
+/* Settings → 启动: shortcut input + save action. */
+.quick-capture-shortcut-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.quick-capture-shortcut-control input {
+  width: 152px;
+  min-height: 36px;
+  padding: 6px 10px;
+}
+.quick-capture-shortcut-control .secondary-button {
+  min-height: 36px;
+  padding: 0 12px;
+}
+.quick-capture-status {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.5;
+}
+.quick-capture-status .error-text {
+  margin: 0;
+}
+@media (max-width: 480px) {
+  .quick-capture-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .quick-capture-shortcut-control {
+    flex-wrap: wrap;
+  }
+}

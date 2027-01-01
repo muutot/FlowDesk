@@ -16,7 +16,9 @@ use crate::meeting::MEETING_SCHEMA_VERSION;
 use crate::network_monitor::{NetworkSelection, SelectionMode};
 use crate::sessions::{SessionStore, SessionsArchiveFile, SESSIONS_ARCHIVE_VERSION};
 use crate::todo::TODO_SCHEMA_VERSION;
-use crate::todo_reminder::ReminderSettings;
+use crate::todo_reminder::{
+    make_snooze_entry, upsert_snooze, ReminderSettings, SnoozeEntry,
+};
 use sha2::{Digest, Sha256};
 
 mod zip;
@@ -49,6 +51,8 @@ const KNOWN_MODULES: &[(&str, u32)] = &[
     ("network_settings", 1),
     ("preferences", 1),
     ("task_sessions", 1),
+    ("reminder_snoozes", 1),
+    ("quick_capture", 1),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -229,6 +233,92 @@ impl Default for ArchivedPanelPlacement {
             height: None,
         }
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+struct ArchivedQuickCapture {
+    enabled: bool,
+    shortcut: String,
+}
+
+impl Default for ArchivedQuickCapture {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            shortcut: "Ctrl+Shift+A".into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct ArchivedSnoozes {
+    #[serde(default)]
+    entries: Vec<SnoozeEntry>,
+}
+
+/// Keep only snoozes whose key matches their linked reminder, strip any
+/// pending-delivery marker, and deduplicate by target in fire-time order.
+fn normalize_archived_snoozes(entries: Vec<SnoozeEntry>) -> Vec<SnoozeEntry> {
+    let mut normalized = Vec::new();
+    for entry in entries {
+        let Some(candidate) = make_snooze_entry(&entry.reminder, entry.until) else {
+            continue;
+        };
+        if candidate.key != entry.key {
+            continue;
+        }
+        upsert_snooze(&mut normalized, candidate);
+    }
+    normalized
+}
+
+/// Structural validation mirroring the desktop shortcut rules closely enough
+/// to reject archives that would be unusable on restore: at least one
+/// modifier plus a non-modifier key, and no blank tokens.
+fn normalize_archived_quick_capture(
+    settings: ArchivedQuickCapture,
+) -> Result<ArchivedQuickCapture, String> {
+    let shortcut = settings.shortcut.trim();
+    let shortcut = if shortcut.is_empty() {
+        "Ctrl+Shift+A".to_string()
+    } else {
+        shortcut.to_string()
+    };
+    let tokens: Vec<&str> = shortcut.split('+').map(str::trim).collect();
+    let modifiers = [
+        "ctrl",
+        "control",
+        "alt",
+        "option",
+        "shift",
+        "win",
+        "windows",
+        "super",
+        "cmd",
+        "command",
+        "cmdorctrl",
+    ];
+    let Some((key, mods)) = tokens.split_last() else {
+        return Err("快速捕获快捷键为空".into());
+    };
+    if tokens.len() < 2
+        || tokens.iter().any(|token| token.is_empty())
+        || key.chars().any(char::is_whitespace)
+        || modifiers.contains(&key.to_ascii_lowercase().as_str())
+    {
+        return Err("快速捕获快捷键必须为“修饰键+按键”（例如 Ctrl+Shift+A）".into());
+    }
+    if !mods
+        .iter()
+        .any(|token| modifiers.contains(&token.to_ascii_lowercase().as_str()))
+    {
+        return Err("快速捕获快捷键必须包含至少一个修饰键（Ctrl、Alt、Shift 或 Win）".into());
+    }
+    Ok(ArchivedQuickCapture {
+        enabled: settings.enabled,
+        shortcut,
+    })
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -755,7 +845,7 @@ impl Runtime {
                 .map_err(|error| error.to_string())?,
         });
 
-        let content_modules: [(&str, &str, u32, fn(&str) -> Result<Vec<u8>, String>); 5] = [
+        let content_modules: [(&str, &str, u32, fn(&str) -> Result<Vec<u8>, String>); 7] = [
             ("todos", "todos.json", TODO_SCHEMA_VERSION, |text| {
                 let (_, normalized) = crate::todo::normalize_import_text(text)
                     .map_err(|error| format!("待办文件无效：{error}"))?;
@@ -786,6 +876,19 @@ impl Runtime {
                 let placement: ArchivedPanelPlacement = serde_json::from_str(text)
                     .map_err(|error| format!("悬浮窗位置格式无效：{error}"))?;
                 serde_json::to_vec_pretty(&placement).map_err(|error| error.to_string())
+            }),
+            ("reminder_snoozes", "reminder-snoozes.json", 1, |text| {
+                let parsed: ArchivedSnoozes = serde_json::from_str(text)
+                    .map_err(|error| format!("稍后提醒格式无效：{error}"))?;
+                let entries = normalize_archived_snoozes(parsed.entries);
+                serde_json::to_vec_pretty(&ArchivedSnoozes { entries })
+                    .map_err(|error| error.to_string())
+            }),
+            ("quick_capture", "quick-capture.json", 1, |text| {
+                let parsed: ArchivedQuickCapture = serde_json::from_str(text)
+                    .map_err(|error| format!("快速捕获设置格式无效：{error}"))?;
+                let settings = normalize_archived_quick_capture(parsed)?;
+                serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())
             }),
         ];
         for (module_name, filename, schema_version, encode) in content_modules {
@@ -1059,6 +1162,8 @@ impl Runtime {
                         "reminders" => "reminders.json",
                         "tray_settings" => "tray-settings.json",
                         "panel_placement" => "panel-placement.json",
+                        "reminder_snoozes" => "reminder-snoozes.json",
+                        "quick_capture" => "quick-capture.json",
                         other => return Err(format!("内部错误：未知的文本模块 {other}")),
                     };
                     self.write_data_file(filename, text).map(|_| false)
@@ -1495,6 +1600,8 @@ fn parse_known_module(
         "network_settings" => parse_network_settings_module(data, manifest_version),
         "preferences" => parse_preferences_module(data, manifest_version),
         "task_sessions" => parse_task_sessions_module(data, manifest_version),
+        "reminder_snoozes" => parse_reminder_snoozes_module(data, manifest_version),
+        "quick_capture" => parse_quick_capture_module(data, manifest_version),
         other => Err(format!("未知的内置模块 {other}")),
     }
 }
@@ -1749,6 +1856,53 @@ fn parse_panel_placement_module(
         }
     } else {
         "不记住位置".to_string()
+    };
+    Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
+        payload: ArchivePayload::Text(text),
+        schema_version: 1,
+        count: Some(1),
+        date_range: None,
+        detail: Some(detail),
+    })))
+}
+
+fn parse_reminder_snoozes_module(
+    data: &[u8],
+    manifest_version: u32,
+) -> Result<ParsedModuleOutcome, String> {
+    if manifest_version != 1 {
+        return Err(format!("稍后提醒模块版本不支持：v{manifest_version}"));
+    }
+    let parsed: ArchivedSnoozes = serde_json::from_slice(data)
+        .map_err(|error| format!("稍后提醒格式无效：{error}"))?;
+    let entries = normalize_archived_snoozes(parsed.entries);
+    let count = entries.len() as u64;
+    let text = serde_json::to_string_pretty(&ArchivedSnoozes { entries })
+        .map_err(|error| error.to_string())?;
+    Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
+        payload: ArchivePayload::Text(text),
+        schema_version: 1,
+        count: Some(count),
+        date_range: None,
+        detail: Some(format!("稍后提醒 {count} 条")),
+    })))
+}
+
+fn parse_quick_capture_module(
+    data: &[u8],
+    manifest_version: u32,
+) -> Result<ParsedModuleOutcome, String> {
+    if manifest_version != 1 {
+        return Err(format!("快速捕获设置模块版本不支持：v{manifest_version}"));
+    }
+    let parsed: ArchivedQuickCapture = serde_json::from_slice(data)
+        .map_err(|error| format!("快速捕获设置格式无效：{error}"))?;
+    let settings = normalize_archived_quick_capture(parsed)?;
+    let text = serde_json::to_string_pretty(&settings).map_err(|error| error.to_string())?;
+    let detail = if settings.enabled {
+        format!("已启用 · {}", settings.shortcut)
+    } else {
+        format!("已关闭 · {}", settings.shortcut)
     };
     Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
         payload: ArchivePayload::Text(text),

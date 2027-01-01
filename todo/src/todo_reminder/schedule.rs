@@ -13,6 +13,7 @@ struct PreparedTodo<'a> {
 pub(super) struct PreparedSchedule<'a> {
     todos: Vec<PreparedTodo<'a>>,
     meetings: Vec<PreparedMeeting<'a>>,
+    snoozes: Vec<&'a SnoozeEntry>,
     today: Option<NaiveDate>,
 }
 
@@ -20,6 +21,17 @@ impl<'a> PreparedSchedule<'a> {
     pub(super) fn new<W: WallClock + ?Sized>(
         items: &'a [TodoItem],
         meetings: &'a [MeetingItem],
+        lead_seconds: i64,
+        wall: &W,
+        today: Option<NaiveDate>,
+    ) -> Self {
+        Self::new_with_snoozes(items, meetings, &[], lead_seconds, wall, today)
+    }
+
+    pub(super) fn new_with_snoozes<W: WallClock + ?Sized>(
+        items: &'a [TodoItem],
+        meetings: &'a [MeetingItem],
+        snoozes: &'a [SnoozeEntry],
         lead_seconds: i64,
         wall: &W,
         today: Option<NaiveDate>,
@@ -35,7 +47,7 @@ impl<'a> PreparedSchedule<'a> {
                 })
             })
             .collect();
-        let meetings = if today.is_some() {
+        let prepared_meetings = if today.is_some() {
             meetings
                 .iter()
                 .filter_map(|item| PreparedMeeting::new(item, lead_seconds))
@@ -43,9 +55,14 @@ impl<'a> PreparedSchedule<'a> {
         } else {
             Vec::new()
         };
+        let snoozes = snoozes
+            .iter()
+            .filter(|entry| snooze_target_active(entry, items, meetings))
+            .collect();
         Self {
             todos,
-            meetings,
+            meetings: prepared_meetings,
+            snoozes,
             today,
         }
     }
@@ -56,6 +73,11 @@ impl<'a> PreparedSchedule<'a> {
                 if moment <= now {
                     fired.insert(&todo.item.id, moment);
                 }
+            }
+        }
+        for entry in &self.snoozes {
+            if entry.until <= now {
+                fired.insert(&fired_key(entry), entry.until);
             }
         }
         if let Some(today) = self.today {
@@ -94,6 +116,17 @@ impl<'a> PreparedSchedule<'a> {
                 out.push(item_reminder(todo.item, lead_secs));
             }
         }
+        for entry in &self.snoozes {
+            let key = fired_key(entry);
+            if entry.until > now
+                || now.saturating_sub(entry.until) > STALE_GRACE_SECS
+                || fired.contains(&key, entry.until)
+            {
+                continue;
+            }
+            fired.insert(&key, entry.until);
+            out.push(snooze_reminder(entry));
+        }
         if let Some(today) = self.today {
             out.extend(due_meeting_reminders_prepared_with(
                 &mut self.meetings,
@@ -124,6 +157,14 @@ impl<'a> PreparedSchedule<'a> {
                 soonest = Some(match soonest {
                     Some(current) => current.min(moment),
                     None => moment,
+                });
+            }
+        }
+        for entry in &self.snoozes {
+            if entry.until > now && !fired.contains(&fired_key(entry), entry.until) {
+                soonest = Some(match soonest {
+                    Some(current) => current.min(entry.until),
+                    None => entry.until,
                 });
             }
         }

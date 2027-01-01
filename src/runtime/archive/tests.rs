@@ -140,6 +140,16 @@ fn seed_fixture(dir: &Path) -> Runtime {
         br#"{"remember":true,"x":100,"y":120,"width":440,"height":620}"#,
     )
     .unwrap();
+    std::fs::write(
+        dir.join("reminder-snoozes.json"),
+        r#"{"entries":[{"key":"todo:archive-todo","until":4102444800,"reminder":{"title":"稍后提醒：归档待办","body":"归档待办正文","todo_id":"archive-todo","meeting_id":null,"meeting_date":null,"snooze_until":null}}]}"#.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("quick-capture.json"),
+        br#"{"enabled":true,"shortcut":"Ctrl+Shift+Space"}"#,
+    )
+    .unwrap();
 
     rt.set_ignored_apps(vec!["ignored.exe".into()]).unwrap();
     rt.set_network_selection("specific", Some("guid-1".into()))
@@ -304,6 +314,27 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
             end: "2026-12-01".into(),
         })
     );
+    let snoozes_preview = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "reminder_snoozes")
+        .unwrap();
+    assert_eq!(snoozes_preview.count, Some(1));
+    assert!(snoozes_preview
+        .detail
+        .as_deref()
+        .unwrap()
+        .contains("稍后提醒 1 条"));
+    let quick_capture_preview = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "quick_capture")
+        .unwrap();
+    assert_eq!(quick_capture_preview.count, Some(1));
+    assert_eq!(
+        quick_capture_preview.detail.as_deref(),
+        Some("已启用 · Ctrl+Shift+Space")
+    );
 
     let dst = runtime_at(&dst_dir);
     let result = dst.restore_archive_bytes(&bytes).unwrap();
@@ -348,7 +379,13 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
     );
     assert_eq!(normalized_todos(&dst_dir), normalized_todos(&src_dir));
     assert_eq!(normalized_meetings(&dst_dir), normalized_meetings(&src_dir));
-    for name in ["reminders.json", "tray-settings.json", "panel-placement.json"] {
+    for name in [
+        "reminders.json",
+        "tray-settings.json",
+        "panel-placement.json",
+        "reminder-snoozes.json",
+        "quick-capture.json",
+    ] {
         let dst_value: Value = serde_json::from_str(&read_text(&dst_dir, name)).unwrap();
         let src_value: Value = serde_json::from_str(&read_text(&src_dir, name)).unwrap();
         assert_eq!(dst_value, src_value, "{name}");

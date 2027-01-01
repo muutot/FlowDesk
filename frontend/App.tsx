@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, Info, Keyboard, RefreshCw, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { installTip } from "./tip";
 import type {
   ArchivePreview,
   ArchiveRestoreResult,
   NetworkTrafficExportFormat,
   Page,
+  ReminderOpenTarget,
   RestorePointInfo,
   TrafficMonitorImportSummary,
 } from "./types";
@@ -52,6 +54,7 @@ import {
   minimizeMainWindow,
   openFloatingOverview as openFloatingOverviewWindow,
   showMainWindow,
+  takePendingReminderOpen,
   toggleMainWindow,
 } from "./windowCommands";
 
@@ -221,9 +224,48 @@ export default function App() {
     panelHasSaved,
     setPanelHasSaved,
     panelReady,
+    quickCapture,
+    quickCaptureReady,
+    commitQuickCapture,
   } = useDesktopSettings(act);
   const configSettings = useConfigSettings(!panelMode);
   useDesktopErrorEvents(setToast);
+  const [reminderOpenTarget, setReminderOpenTarget] =
+    useState<ReminderOpenTarget | null>(null);
+  const clearReminderOpenTarget = useCallback(
+    () => setReminderOpenTarget(null),
+    [],
+  );
+  // Notification 打开/tap asks the backend to show the main window first,
+  // then leaves its target here. Drain it on mount (fresh window) and on the
+  // `reminder-open` event (already-open window) so neither ordering drops it.
+  useEffect(() => {
+    if (!service.desktop || panelMode) return;
+    let disposed = false;
+    let off: (() => void) | undefined;
+    const drain = () => {
+      void takePendingReminderOpen()
+        .then((target) => {
+          if (disposed || !target) return;
+          setReminderOpenTarget(target);
+          setPage("todos");
+        })
+        .catch(() => {});
+    };
+    drain();
+    void listen("reminder-open", () => {
+      if (!disposed) drain();
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else off = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, [panelMode]);
   useEffect(() => {
     if (!toast) return;
     const t = setTimeout(() => setToast(""), 6000);
@@ -522,6 +564,9 @@ export default function App() {
                 setReminders,
                 remindersReady,
                 commitReminders,
+                quickCapture,
+                quickCaptureReady,
+                commitQuickCapture,
                 act,
               }}
               storage={{ status, demo, busy, act }}
@@ -562,6 +607,8 @@ export default function App() {
             <TodoPage
               key={demo ? "todos-demo" : "todos-live"}
               onToast={setToast}
+              openTarget={reminderOpenTarget}
+              onOpenTargetConsumed={clearReminderOpenTarget}
             />
           ) : page === "network" ? (
             <NetworkPage

@@ -1,8 +1,15 @@
-import { useCallback, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpToLine, LoaderCircle } from "lucide-react";
 import * as service from "./service";
-import type { TodoItem } from "./types";
+import type { ReminderOpenTarget, TodoItem } from "./types";
 import TodoDetail, { type TodoDetailHandle } from "./TodoDetail";
 import TodoWorkbench from "./TodoWorkbench";
 import TodoCalendar from "./TodoCalendar";
@@ -58,7 +65,13 @@ export type TodoDialog =
  */
 export default function TodoPage({
   onToast,
-}: { onToast?: (message: string) => void } = {}) {
+  openTarget = null,
+  onOpenTargetConsumed,
+}: {
+  onToast?: (message: string) => void;
+  openTarget?: ReminderOpenTarget | null;
+  onOpenTargetConsumed?: () => void;
+} = {}) {
   const composeRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const filterNameRef = useRef<HTMLInputElement>(null);
@@ -241,6 +254,62 @@ export default function TodoPage({
     searchRef,
     setDialog,
   });
+
+  // A reminder 打开/tap target opens the linked todo detail or meeting
+  // occurrence once the todo/meeting data has loaded. Finished todos are
+  // resolved through getTodoSubtrees, matching the detail panel's own load path.
+  const handledOpenTargetRef = useRef<ReminderOpenTarget | null>(null);
+  useEffect(() => {
+    if (!openTarget) {
+      handledOpenTargetRef.current = null;
+      return;
+    }
+    if (loading || handledOpenTargetRef.current === openTarget) return;
+    let cancelled = false;
+    const finish = () => {
+      handledOpenTargetRef.current = openTarget;
+      onOpenTargetConsumed?.();
+    };
+    const todoId = openTarget.todoId;
+    if (todoId) {
+      const local =
+        byId.get(todoId) ?? items.find((item) => item.id === todoId);
+      if (local) {
+        openDetail(local.id, "detail", local);
+        finish();
+        return;
+      }
+      void service
+        .getTodoSubtrees([todoId])
+        .then((rows) => {
+          if (cancelled) return;
+          const row = rows.find((item) => item.id === todoId);
+          if (row) openDetail(row.id, "detail", row);
+          else onToast?.("未找到提醒关联的待办");
+          finish();
+        })
+        .catch((error) => {
+          if (cancelled) return;
+          setError(String(error));
+          finish();
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const meetingId = openTarget.meetingId;
+    if (meetingId) {
+      const meeting = meetings.find((item) => item.id === meetingId);
+      if (meeting) openMeeting(meeting, openTarget.meetingDate || todayKey);
+      else onToast?.("未找到提醒关联的会议");
+      finish();
+      return;
+    }
+    finish();
+    // Only a new target or the initial data load should trigger navigation;
+    // todo/meeting list refreshes must not re-open a consumed reminder.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openTarget, loading]);
 
   const handleReorder = useCallback(
     (id: string, targetIndex: number) =>

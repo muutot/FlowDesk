@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "quick-capture-capability",
+  "description": "快速捕获窗口的最小能力：仅共享核心默认权限与自绘标题栏拖拽所需的窗口定位权限；保存待办走应用自定义命令，关闭时由后端销毁 WebView。",
+  "windows": [
+    "capture"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-position",
+    "core:window:allow-outer-position",
+    "core:window:allow-scale-factor",
+    "core:window:allow-is-maximized"
+  ]
+}

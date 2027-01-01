@@ -182,6 +182,14 @@ impl PanelPlacementState {
     }
 }
 
+/// Quick-capture popup design size in logical pixels. The window is
+/// transparent around the card, so expanded detail fields fit without
+/// resizing while the visible card stays compact.
+pub(crate) const CAPTURE_WIDTH: f64 = 520.0;
+pub(crate) const CAPTURE_HEIGHT: f64 = 560.0;
+/// Keep the quick-capture popup this far inside the chosen monitor, in logical px.
+const CAPTURE_EDGE_MARGIN: f64 = 12.0;
+
 pub(crate) const PANEL_WIDTH: f64 = 440.0;
 pub(crate) const PANEL_HEIGHT: f64 = 620.0;
 pub(crate) const PANEL_MIN_WIDTH: f64 = 400.0;
@@ -256,6 +264,60 @@ fn monitor_at_point(x: f64, y: f64, monitors: &[PhysicalRect]) -> Option<Physica
         },
         monitors,
     )
+}
+
+/// Plan the quick-capture popup rectangle in physical pixels. The popup opens
+/// near the cursor (centred on it) on the monitor under the cursor, falling
+/// back to the primary/first monitor when no cursor is available, and is
+/// clamped entirely inside that monitor.
+pub(crate) fn plan_capture_rect(
+    cursor: Option<(f64, f64)>,
+    primary_monitor: Option<PhysicalRect>,
+    monitors: &[PhysicalRect],
+    scale: f64,
+) -> Option<PhysicalRect> {
+    let cursor = cursor.filter(|(x, y)| x.is_finite() && y.is_finite());
+    let monitor = cursor
+        .and_then(|(x, y)| monitor_at_point(x, y, monitors))
+        .or(primary_monitor)
+        .or_else(|| monitors.first().copied())?;
+    let scale = valid_scale(scale);
+    let width = ((CAPTURE_WIDTH * scale).round().max(1.0) as u32).min(monitor.width.max(1));
+    let height = ((CAPTURE_HEIGHT * scale).round().max(1.0) as u32).min(monitor.height.max(1));
+    let margin = (CAPTURE_EDGE_MARGIN * scale).round() as i32;
+    let (raw_x, raw_y) = match cursor {
+        Some((x, y)) => (
+            x.floor() as i64 - width as i64 / 2,
+            y.floor() as i64 - height as i64 / 2,
+        ),
+        None => (
+            monitor.x as i64 + (monitor.width as i64 - width as i64) / 2,
+            monitor.y as i64 + (monitor.height as i64 - height as i64) / 2,
+        ),
+    };
+    let min_x = monitor.x.saturating_add(margin);
+    let max_x = monitor
+        .x
+        .saturating_add(monitor.width.saturating_sub(width) as i32)
+        .saturating_sub(margin);
+    let min_y = monitor.y.saturating_add(margin);
+    let max_y = monitor
+        .y
+        .saturating_add(monitor.height.saturating_sub(height) as i32)
+        .saturating_sub(margin);
+    let clamp = |value: i64, min: i32, max: i32, fallback: i32| -> i32 {
+        if min <= max {
+            value.clamp(min as i64, max as i64) as i32
+        } else {
+            fallback
+        }
+    };
+    Some(PhysicalRect {
+        x: clamp(raw_x, min_x, max_x, monitor.x),
+        y: clamp(raw_y, min_y, max_y, monitor.y),
+        width,
+        height,
+    })
 }
 
 /// Plan the first open of the overview panel when no remembered panel rect is
@@ -859,6 +921,40 @@ mod tests {
         .unwrap();
         assert_eq!(docked, dock_panel_rect(live, &monitors, 1.0).unwrap());
         assert_eq!(docked, rect(740, 222, 440, 620));
+    }
+
+    #[test]
+    fn capture_rect_centers_on_primary_without_cursor() {
+        let monitor = rect(0, 0, 1920, 1080);
+        let plan = plan_capture_rect(None, Some(monitor), &[monitor], 1.0).unwrap();
+        assert_eq!(plan, rect(700, 260, 520, 560));
+    }
+
+    #[test]
+    fn capture_rect_opens_near_cursor_on_its_own_monitor() {
+        let monitors = [rect(0, 0, 1920, 1080), rect(1920, 0, 1920, 1080)];
+        let plan = plan_capture_rect(Some((2500.0, 400.0)), Some(monitors[0]), &monitors, 1.0).unwrap();
+        assert_eq!(plan, rect(2240, 120, 520, 560));
+        assert!(plan.x >= 1920);
+        // Near the bottom-right corner the popup clamps inside the monitor.
+        let clamped = plan_capture_rect(Some((1900.0, 1070.0)), Some(monitors[0]), &monitors, 1.0).unwrap();
+        assert_eq!(clamped, rect(1388, 508, 520, 560));
+        assert!(clamped.x + clamped.width as i32 <= 1920 - 12);
+        assert!(clamped.y + clamped.height as i32 <= 1080 - 12);
+        // Negative-origin secondary monitor stays in physical coordinates.
+        let negative = [rect(0, 0, 1920, 1080), rect(-1920, 0, 1920, 1080)];
+        let plan = plan_capture_rect(Some((-960.0, 540.0)), Some(negative[0]), &negative, 1.0).unwrap();
+        assert_eq!(plan, rect(-1220, 260, 520, 560));
+    }
+
+    #[test]
+    fn capture_rect_scales_for_hidpi_and_fits_tiny_monitors() {
+        let hidpi = rect(0, 0, 2880, 1800);
+        let plan = plan_capture_rect(None, Some(hidpi), &[hidpi], 1.5).unwrap();
+        assert_eq!(plan, rect(1050, 480, 780, 840));
+        let tiny = rect(0, 0, 400, 300);
+        let plan = plan_capture_rect(Some((390.0, 290.0)), Some(tiny), &[tiny], 1.0).unwrap();
+        assert_eq!(plan, rect(0, 0, 400, 300));
     }
 
     #[test]

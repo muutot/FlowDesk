@@ -6,12 +6,14 @@ async fn disabled_scheduler_does_not_read_list_until_re_enabled() {
     let (list_tx, list_rx) = watch::channel(0_u64);
     let (meetings_tx, meetings_rx) = watch::channel(0_u64);
     let (settings_tx, settings_rx) = watch::channel(settings(false, 15));
+    let (_snoozes_tx, snoozes_rx) = watch::channel(Vec::<SnoozeEntry>::new());
     let (reads_tx, mut reads) = tokio::sync::mpsc::unbounded_channel();
     let (meeting_reads_tx, mut meeting_reads) = tokio::sync::mpsc::unbounded_channel();
     let task = tokio::spawn(run_with_list(
         list_rx,
         meetings_rx,
         settings_rx,
+        snoozes_rx,
         move || {
             let _ = reads_tx.send(());
             Vec::new()
@@ -1156,6 +1158,7 @@ async fn list_and_settings_changes_wake_the_loop() {
     let (list_tx, list_rx) = watch::channel(0_u64);
     let (_meetings_tx, meetings_rx) = watch::channel(0_u64);
     let (settings_tx, settings_rx) = watch::channel(settings(true, 15));
+    let (_snoozes_tx, snoozes_rx) = watch::channel(Vec::<SnoozeEntry>::new());
     let (seen_tx, mut seen) = mpsc::unbounded_channel();
     let clock_calls = Arc::new(AtomicUsize::new(0));
     let calls_for_clock = clock_calls.clone();
@@ -1167,6 +1170,7 @@ async fn list_and_settings_changes_wake_the_loop() {
         list_rx,
         meetings_rx,
         settings_rx,
+        snoozes_rx,
         move || items_for_read.lock().unwrap().clone(),
         Vec::<MeetingItem>::new,
         move |reminder| {
@@ -1241,6 +1245,7 @@ async fn meeting_list_changes_wake_the_loop() {
     let (_list_tx, list_rx) = watch::channel(0_u64);
     let (meetings_tx, meetings_rx) = watch::channel(0_u64);
     let (settings_tx, settings_rx) = watch::channel(settings(true, 15));
+    let (_snoozes_tx, snoozes_rx) = watch::channel(Vec::<SnoozeEntry>::new());
     let (seen_tx, mut seen) = mpsc::unbounded_channel();
     let clock_calls = Arc::new(AtomicUsize::new(0));
     let calls_for_clock = clock_calls.clone();
@@ -1252,6 +1257,7 @@ async fn meeting_list_changes_wake_the_loop() {
         list_rx,
         meetings_rx,
         settings_rx,
+        snoozes_rx,
         Vec::<TodoItem>::new,
         move || meetings_for_read.lock().unwrap().clone(),
         move |reminder| {
@@ -1318,6 +1324,7 @@ async fn clock_tick_between_pass_and_next_wake_does_not_drop_reminder() {
     let (list_tx, list_rx) = watch::channel(0_u64);
     let (_meetings_tx, meetings_rx) = watch::channel(0_u64);
     let (settings_tx, settings_rx) = watch::channel(settings(true, 15));
+    let (_snoozes_tx, snoozes_rx) = watch::channel(Vec::<SnoozeEntry>::new());
     let (seen_tx, mut seen) = mpsc::unbounded_channel();
     let first_read = Arc::new(AtomicBool::new(true));
     let first_read_clock = first_read.clone();
@@ -1336,6 +1343,7 @@ async fn clock_tick_between_pass_and_next_wake_does_not_drop_reminder() {
         list_rx,
         meetings_rx,
         settings_rx,
+        snoozes_rx,
         move || items.clone(),
         Vec::<MeetingItem>::new,
         move |reminder| {
@@ -1408,4 +1416,181 @@ fn reminder_items_skip_completed_and_archived_rows() {
     );
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn snoozed_reminder_for(item: &TodoItem, until: i64) -> SnoozeEntry {
+    let reminder = item_reminder(item, 0);
+    make_snooze_entry(&reminder, until).expect("linked reminder")
+}
+
+#[test]
+fn snooze_fires_once_at_until_and_is_scheduled_as_next_wake() {
+    let target = item_due_at("a", due_at(&item("a", Some("2026-12-10"), Some("18:00:00"))).unwrap());
+    let due = due_at(&target).unwrap();
+    let until = due + 600;
+    let entry = snoozed_reminder_for(&target, until);
+    let day = local_date_at(until);
+    let mut fired = FiredSet::default();
+
+    // Before the snooze moment: nothing fires, and the next wake is `until`.
+    let mut early = PreparedSchedule::new_with_snoozes(
+        std::slice::from_ref(&target),
+        &[],
+        std::slice::from_ref(&entry),
+        0,
+        &Local,
+        day,
+    );
+    assert!(early.due(until - 1, &mut fired, &Local).is_empty());
+    assert_eq!(early.next_wake(until - 1, &fired, &Local), Some(until));
+
+    // At the snooze moment exactly one second delivery fires and is marked spent.
+    let mut ready = PreparedSchedule::new_with_snoozes(
+        std::slice::from_ref(&target),
+        &[],
+        std::slice::from_ref(&entry),
+        0,
+        &Local,
+        day,
+    );
+    let fired_now = ready.due(until, &mut fired, &Local);
+    assert_eq!(fired_now.len(), 1);
+    assert_eq!(fired_now[0].todo_id.as_deref(), Some("a"));
+    assert_eq!(fired_now[0].snooze_until, Some(until));
+    assert!(fired_now[0].body.starts_with("稍后提醒："));
+    assert!(ready.next_wake(until, &fired, &Local).is_none());
+    assert!(ready.due(until, &mut fired, &Local).is_empty());
+}
+
+#[test]
+fn snooze_is_suppressed_for_completed_or_deleted_targets() {
+    let mut target = item_due_at("a", due_at(&item("a", Some("2026-12-10"), Some("18:00:00"))).unwrap());
+    let until = due_at(&target).unwrap() + 600;
+    let entry = snoozed_reminder_for(&target, until);
+    let day = local_date_at(until);
+    let mut fired = FiredSet::default();
+    target.done = true;
+    let mut schedule = PreparedSchedule::new_with_snoozes(
+        std::slice::from_ref(&target),
+        &[],
+        std::slice::from_ref(&entry),
+        0,
+        &Local,
+        day,
+    );
+    assert!(schedule.due(until, &mut fired, &Local).is_empty());
+    assert_eq!(schedule.next_wake(until - 1, &fired, &Local), None);
+}
+
+#[test]
+fn snooze_for_meeting_requires_existing_occurrence() {
+    let at = Local
+        .with_ymd_and_hms(2026, 12, 10, 9, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    let meeting = meeting_at("m", at);
+    let date = meeting.date.clone();
+    let reminder = Reminder {
+        title: meeting.title.clone(),
+        body: "还有 15 分钟开始".into(),
+        todo_id: None,
+        meeting_id: Some("m".into()),
+        meeting_date: Some(date),
+        snooze_until: None,
+    };
+    let entry = make_snooze_entry(&reminder, at + 600).unwrap();
+    let today = local_date_at(at + 600);
+    let mut fired = FiredSet::default();
+    let mut schedule = PreparedSchedule::new_with_snoozes(
+        &[],
+        std::slice::from_ref(&meeting),
+        std::slice::from_ref(&entry),
+        0,
+        &Local,
+        today,
+    );
+    let out = schedule.due(at + 600, &mut fired, &Local);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].meeting_id.as_deref(), Some("m"));
+    // A different occurrence date than the series produces is ignored.
+    let stale = SnoozeEntry {
+        reminder: Reminder {
+            meeting_date: Some("2030-01-01".into()),
+            ..entry.reminder.clone()
+        },
+        key: "meeting:m:2030-01-01".into(),
+        ..entry
+    };
+    let meetings = [meeting];
+    let stale_entries = [stale];
+    let mut schedule = PreparedSchedule::new_with_snoozes(
+        &[],
+        &meetings,
+        &stale_entries,
+        0,
+        &Local,
+        today,
+    );
+    assert!(schedule.due(at + 600, &mut fired, &Local).is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stored_snooze_arms_the_loop_and_fires_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::mpsc;
+
+    let anchor = due_at(&item("anchor", Some("2026-12-10"), Some("12:00:00"))).unwrap();
+    let target = item_due_at("snoozed", anchor + 3600);
+    let entry = snoozed_reminder_for(&target, anchor + 30);
+    let clock_started = tokio::time::Instant::now();
+    let items = vec![target];
+    let (list_tx, list_rx) = watch::channel(0_u64);
+    let (_meetings_tx, meetings_rx) = watch::channel(0_u64);
+    let (settings_tx, settings_rx) = watch::channel(settings(true, 15));
+    let (snoozes_tx, snoozes_rx) = watch::channel(Vec::<SnoozeEntry>::new());
+    let (seen_tx, mut seen) = mpsc::unbounded_channel();
+    let clock_calls = Arc::new(AtomicUsize::new(0));
+    let calls_for_clock = clock_calls.clone();
+    let clock = move || {
+        calls_for_clock.fetch_add(1, Ordering::SeqCst);
+        anchor + clock_started.elapsed().as_secs() as i64
+    };
+    let loop_task = tokio::spawn(run_with_list(
+        list_rx,
+        meetings_rx,
+        settings_rx,
+        snoozes_rx,
+        move || items.clone(),
+        Vec::<MeetingItem>::new,
+        move |reminder| {
+            let _ = seen_tx.send((reminder.todo_id, reminder.snooze_until));
+        },
+        clock,
+    ));
+    wait_for_clock_calls(&clock_calls, 2).await;
+    assert!(seen.try_recv().is_err());
+
+    // Publishing a snooze wakes the loop without polling and schedules a
+    // one-shot wake at the snooze instant.
+    snoozes_tx.send_replace(vec![entry]);
+    wait_for_clock_calls(&clock_calls, 4).await;
+    tokio::time::advance(Duration::from_secs(29)).await;
+    tokio::task::yield_now().await;
+    assert!(seen.try_recv().is_err(), "in the original due warning window? no normal stale replay");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    wait_for_clock_calls(&clock_calls, 6).await;
+    assert_eq!(
+        seen.try_recv().ok(),
+        Some((Some("snoozed".to_string()), Some(anchor + 30)))
+    );
+    tokio::time::advance(Duration::from_secs(60)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(seen.try_recv().is_err(), "snooze fires only once");
+    loop_task.abort();
+    drop(list_tx);
+    drop(settings_tx);
+    drop(snoozes_tx);
 }

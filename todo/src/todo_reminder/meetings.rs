@@ -165,6 +165,7 @@ pub(super) fn meeting_reminder(
         todo_id: None,
         meeting_id: Some(item.id.clone()),
         meeting_date: Some(date.format("%Y-%m-%d").to_string()),
+        snooze_until: None,
     }
 }
 

@@ -43,6 +43,36 @@ export async function setReminderSettings(
     leadMinutes,
   });
 }
+export type QuickCaptureStatus = {
+  enabled: boolean;
+  shortcut: string;
+  registered: boolean;
+  error: string | null;
+};
+export const DEFAULT_QUICK_CAPTURE_SETTINGS = {
+  enabled: true,
+  shortcut: "Ctrl+Shift+A",
+};
+export const QUICK_CAPTURE_STATUS_EVENT = "quick-capture-status";
+export async function getQuickCaptureStatus(): Promise<QuickCaptureStatus> {
+  if (!desktop)
+    return {
+      ...DEFAULT_QUICK_CAPTURE_SETTINGS,
+      registered: false,
+      error: null,
+    };
+  return invoke<QuickCaptureStatus>("get_quick_capture_status");
+}
+export async function setQuickCaptureSettings(
+  enabled: boolean,
+  shortcut: string,
+): Promise<QuickCaptureStatus> {
+  if (!desktop) return { enabled, shortcut, registered: false, error: null };
+  return invoke<QuickCaptureStatus>("set_quick_capture_settings", {
+    enabled,
+    shortcut,
+  });
+}
 export async function getAutostart(): Promise<boolean> {
   if (!desktop) return false;
   return invoke<boolean>("get_autostart");

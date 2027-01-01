@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import * as service from "./service";
 import { Note, Panel } from "./components";
 
@@ -12,6 +13,12 @@ export type StartupSettingsProps = {
   setReminders: (v: service.ReminderSettings) => void;
   remindersReady: boolean;
   commitReminders: (next: service.ReminderSettings, success?: string) => void;
+  quickCapture: service.QuickCaptureStatus;
+  quickCaptureReady: boolean;
+  commitQuickCapture: (
+    next: { enabled: boolean; shortcut: string },
+    success?: string,
+  ) => void;
   act: (fn: () => Promise<unknown>, success?: string) => Promise<void>;
 };
 
@@ -26,8 +33,22 @@ export default function StartupSettings({
   setReminders,
   remindersReady,
   commitReminders,
+  quickCapture,
+  quickCaptureReady,
+  commitQuickCapture,
   act,
 }: StartupSettingsProps) {
+  const [shortcutDraft, setShortcutDraft] = useState(quickCapture.shortcut);
+  useEffect(() => {
+    setShortcutDraft(quickCapture.shortcut);
+  }, [quickCapture.shortcut]);
+  const shortcutTrimmed = shortcutDraft.trim();
+  const shortcutUnchanged = shortcutTrimmed === quickCapture.shortcut;
+  const saveShortcut = () =>
+    commitQuickCapture(
+      { enabled: quickCapture.enabled, shortcut: shortcutDraft },
+      "已保存全局快速捕获快捷键",
+    );
   return (
     <>
       <Panel title="启动与系统" eyebrow="AT LOGIN">
@@ -185,6 +206,94 @@ export default function StartupSettings({
               onBlur={() => commitReminders(reminders)}
             />
           </div>
+        </div>
+      </Panel>
+      <Panel title="全局快速捕获" eyebrow="QUICK CAPTURE">
+        <div className="setting-row">
+          <div>
+            <b>全局快捷键</b>
+            <p>
+              按下可配置的全局热键时，在光标附近呼出一个小型捕获窗；关闭后立即销毁窗口，托盘模式继续保持零
+              WebView。默认快捷键为
+              Ctrl+Shift+A，必须包含至少一个修饰键（Ctrl、Alt、Shift 或
+              Win）；若被其他程序占用，会在下方显示注册失败原因。
+            </p>
+          </div>
+          <button
+            className={"switch " + (quickCapture.enabled ? "on" : "")}
+            role="switch"
+            aria-label="全局快速捕获"
+            aria-checked={quickCapture.enabled}
+            disabled={!service.desktop || !quickCaptureReady}
+            onClick={() =>
+              commitQuickCapture(
+                {
+                  enabled: !quickCapture.enabled,
+                  shortcut: quickCapture.shortcut,
+                },
+                quickCapture.enabled
+                  ? "已关闭全局快速捕获快捷键"
+                  : "已开启全局快速捕获快捷键",
+              )
+            }
+          >
+            <i />
+          </button>
+        </div>
+        <div className="setting-row">
+          <div>
+            <b>呼出快捷键</b>
+            <p>
+              标题默认按字面量保存为无日期的顶层待办，不解析自然语言；展开捕获窗后可填写计划日期、截止时间、优先级和备注，校验沿用现有字符上限与计数。按
+              Esc 或窗口失焦也会关闭。也可从托盘菜单选择“快速添加待办”。
+            </p>
+          </div>
+          <div className="quick-capture-shortcut-control">
+            <input
+              aria-label="快速捕获快捷键"
+              placeholder="Ctrl+Shift+A"
+              value={shortcutDraft}
+              disabled={!service.desktop || !quickCaptureReady}
+              onChange={(event) => setShortcutDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  if (shortcutDraft.trim() && !shortcutUnchanged)
+                    saveShortcut();
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={
+                !service.desktop ||
+                !quickCaptureReady ||
+                !shortcutDraft.trim() ||
+                (shortcutUnchanged && !quickCapture.error)
+              }
+              onClick={saveShortcut}
+            >
+              保存快捷键
+            </button>
+          </div>
+        </div>
+        <div className="quick-capture-status">
+          {!service.desktop ? (
+            <p>
+              桌面端可用；浏览器预览不会注册全局快捷键，也不会打开捕获窗口。
+            </p>
+          ) : !quickCapture.enabled ? (
+            <p>快捷键已关闭；仍可从托盘菜单选择“快速添加待办”。</p>
+          ) : quickCapture.error ? (
+            <p className="error-text" role="alert">
+              {quickCapture.error}
+            </p>
+          ) : quickCapture.registered ? (
+            <p>已注册全局快捷键：{quickCapture.shortcut}</p>
+          ) : (
+            <p>正在注册全局快捷键…</p>
+          )}
         </div>
       </Panel>
     </>

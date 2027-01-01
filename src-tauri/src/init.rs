@@ -1,7 +1,8 @@
 use crate::desktop_actions::DesktopActions;
 use crate::placement::{MainPlacement, PanelPlacementState};
+use crate::quick_capture::{self, QuickCaptureState};
 use crate::reminders;
-use crate::state::{DesktopState, PendingSaveError, ToastStatus};
+use crate::state::{DesktopState, PendingReminderOpen, PendingSaveError, ToastStatus};
 use crate::toast_identity;
 use crate::tray;
 use crate::ui_events::UiEvents;
@@ -65,6 +66,7 @@ pub(crate) fn init_desktop(
     let meeting_file = rt.data_dir.join("meetings.json");
     let data_dir_for_reminders = rt.data_dir.clone();
     let data_dir_for_tray = rt.data_dir.clone();
+    let quick_capture_file = rt.data_dir.join(quick_capture::QUICK_CAPTURE_FILE);
     let rt_for_tray = rt.clone();
     handle.manage(DesktopState(
         rt,
@@ -81,6 +83,7 @@ pub(crate) fn init_desktop(
     handle.manage(UiEvents::default());
     handle.manage(DesktopActions::start(handle.clone()));
     handle.manage(ToastStatus::default());
+    handle.manage(PendingReminderOpen::default());
     handle.manage(PendingSaveError::default());
 
     // Desktop reminders. The loop is deadline-driven (it sleeps until the next
@@ -101,6 +104,7 @@ pub(crate) fn init_desktop(
     rt_for_tray.set_pause_observer(Arc::new(move |flags| {
         tray_status.update(flags);
     }));
+    handle.manage(QuickCaptureState::load(quick_capture_file));
     if resource_test {
         eprintln!("Resource test ready");
         let handle = handle.clone();

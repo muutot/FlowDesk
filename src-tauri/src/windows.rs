@@ -1,8 +1,8 @@
 use crate::desktop_actions::{dispatch, DesktopAction};
 use crate::placement::{
-    clamp_panel_rect, monitor_rects, plan_main_restore, plan_panel_dock,
-    record_main_placement, MainPlacement, PanelPlacementState, PhysicalRect,
-    PANEL_HEIGHT, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, PANEL_WIDTH,
+    clamp_panel_rect, monitor_rects, plan_capture_rect, plan_main_restore, plan_panel_dock,
+    record_main_placement, MainPlacement, PanelPlacementState, PhysicalRect, CAPTURE_HEIGHT,
+    CAPTURE_WIDTH, PANEL_HEIGHT, PANEL_MIN_HEIGHT, PANEL_MIN_WIDTH, PANEL_WIDTH,
 };
 use crate::state::DesktopState;
 use crate::ui_events::UiEvents;
@@ -223,7 +223,75 @@ pub(crate) fn show_overview_panel(app: &tauri::AppHandle) -> Result<(), String> 
     Ok(())
 }
 
+/// Open (or focus) the small quick-capture window without creating the main
+/// window. Closing it destroys the window and its WebView, so tray mode
+/// returns to zero WebViews.
+pub(crate) fn show_quick_capture(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("capture") {
+        window.show().map_err(|e| e.to_string())?;
+        window.unminimize().map_err(|e| e.to_string())?;
+        window.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    // Share WebView2's data directory with the other windows (different data
+    // directories are rejected with 0x800700AA).
+    let data_dir = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+    let builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "capture",
+        tauri::WebviewUrl::App("index.html#capture".into()),
+    )
+    .data_directory(data_dir)
+    .title("FlowDesk · 快速添加待办")
+    .inner_size(CAPTURE_WIDTH, CAPTURE_HEIGHT)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .background_color(tauri::utils::config::Color(0, 0, 0, 0))
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .focused(true)
+    .visible(false);
+    let window = builder.build().map_err(|e| e.to_string())?;
+    let monitors = monitor_rects(&window);
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let cursor = app.cursor_position().ok().map(|point| (point.x, point.y));
+    let primary_monitor = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|monitor| PhysicalRect::from_position_size(*monitor.position(), *monitor.size()));
+    if let Some(rect) = plan_capture_rect(cursor, primary_monitor, &monitors, scale) {
+        window
+            .set_position(rect.position())
+            .map_err(|e| e.to_string())?;
+        window.set_size(rect.size()).map_err(|e| e.to_string())?;
+    }
+    window.show().map_err(|e| e.to_string())?;
+    window.set_focus().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub(crate) fn handle_window_event(w: &tauri::Window, event: &tauri::WindowEvent) {
+    if w.label() == "capture" {
+        match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
+                dispatch(w.app_handle(), DesktopAction::CloseQuickCapture);
+            }
+            // Esc reaches the frontend, which calls hide_quick_capture; losing
+            // focus (for example clicking another app) closes the popup too.
+            // Hidden creation-time focus events are ignored.
+            tauri::WindowEvent::Focused(false)
+                if w.is_visible().unwrap_or(false) =>
+            {
+                dispatch(w.app_handle(), DesktopAction::CloseQuickCapture);
+            }
+            _ => {}
+        }
+        return;
+    }
     match event {
         tauri::WindowEvent::Focused(true) if w.label() == "main" => {
             dispatch(w.app_handle(), DesktopAction::MainFocused);

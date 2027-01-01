@@ -3,6 +3,7 @@ use crate::startup;
 use crate::toast_identity;
 use std::sync::Arc;
 
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct LaunchOptions {
     pub(crate) interactive: bool,
     pub(crate) resource_test: bool,
@@ -12,10 +13,18 @@ pub(crate) struct LaunchOptions {
 }
 
 pub(crate) fn parse_launch_options() -> LaunchOptions {
-    let interactive = std::env::args().any(|a| a == "--interaction-test");
-    let resource_test = std::env::args().any(|a| a == "--resource-test");
-    let tray_only = resource_test || std::env::args().any(|a| a == "--tray");
-    let smoke = interactive || std::env::args().any(|a| a == "--smoke-test");
+    parse_launch_args(&std::env::args().collect::<Vec<_>>())
+}
+
+/// Pure launch-flag parser. Unknown flags (including the reserved future
+/// `--mcp-stdio` mode) are ignored here instead of flipping an unrelated
+/// desktop mode, so adding that entry point cannot interfere with --tray,
+/// --smoke-test or single-instance routing.
+pub(crate) fn parse_launch_args(args: &[String]) -> LaunchOptions {
+    let interactive = args.iter().any(|a| a == "--interaction-test");
+    let resource_test = args.iter().any(|a| a == "--resource-test");
+    let tray_only = resource_test || args.iter().any(|a| a == "--tray");
+    let smoke = interactive || args.iter().any(|a| a == "--smoke-test");
     // Smoke/resource verification always runs under an isolated temp root and
     // ignores user config, cwd databases and WebView profile env overrides.
     let isolated_root = (smoke || resource_test)
@@ -26,6 +35,17 @@ pub(crate) fn parse_launch_options() -> LaunchOptions {
         tray_only,
         smoke,
         isolated_root,
+    }
+}
+
+/// What a second launch should do while an instance is already running.
+/// `--mcp-stdio` is reserved for a future standalone stdio entry point and
+/// must not pop the main window when forwarded by single-instance IPC.
+pub(crate) fn single_instance_action(args: &[String]) -> Option<crate::desktop_actions::DesktopAction> {
+    if args.iter().any(|arg| arg == "--mcp-stdio") {
+        None
+    } else {
+        Some(crate::desktop_actions::DesktopAction::ShowMain)
     }
 }
 
@@ -211,6 +231,51 @@ mod tests {
         assert!(reported[0].contains("启动 FlowDesk 失败：boom"));
         assert!(reported[0].contains("未删除或替换已有数据库"));
         assert_eq!(exited.into_inner(), vec![1]);
+    }
+
+    #[test]
+    fn launch_flags_keep_tray_and_reserved_mcp_stdio_independent() {
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let tray = parse_launch_args(&args(&["flowdesk-desktop.exe", "--tray"]));
+        assert!(tray.tray_only);
+        assert!(!tray.smoke);
+        assert!(!tray.resource_test);
+        assert!(!tray.interactive);
+        assert_eq!(tray.isolated_root, None);
+
+        let reserved = parse_launch_args(&args(&["flowdesk-desktop.exe", "--tray", "--mcp-stdio"]));
+        assert_eq!(reserved, tray, "--mcp-stdio must not change desktop launch modes");
+        let plain = parse_launch_args(&args(&["flowdesk-desktop.exe"]));
+        assert!(!plain.tray_only && !plain.smoke);
+
+        let smoke = parse_launch_args(&args(&["flowdesk-desktop.exe", "--smoke-test"]));
+        assert!(smoke.smoke && !smoke.tray_only);
+        assert!(smoke
+            .isolated_root
+            .as_ref()
+            .is_some_and(|path| path.to_string_lossy().contains("flowdesk-smoke-")));
+        let resource = parse_launch_args(&args(&["flowdesk-desktop.exe", "--resource-test"]));
+        assert!(resource.resource_test && resource.tray_only && resource.isolated_root.is_some());
+        let interactive = parse_launch_args(&args(&["flowdesk-desktop.exe", "--interaction-test"]));
+        assert!(interactive.interactive && interactive.smoke);
+    }
+
+    #[test]
+    fn single_instance_ignores_reserved_mcp_stdio_arguments() {
+        use crate::desktop_actions::DesktopAction;
+        let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            single_instance_action(&args(&["flowdesk-desktop.exe"])),
+            Some(DesktopAction::ShowMain)
+        );
+        assert_eq!(
+            single_instance_action(&args(&["flowdesk-desktop.exe", "--tray"])),
+            Some(DesktopAction::ShowMain)
+        );
+        assert_eq!(
+            single_instance_action(&args(&["flowdesk-desktop.exe", "--mcp-stdio"])),
+            None
+        );
     }
 
     #[test]

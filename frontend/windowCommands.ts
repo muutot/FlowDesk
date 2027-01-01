@@ -1,9 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import * as service from "./service";
+import type { ReminderOpenTarget } from "./types";
 
-export function openFloatingOverview(
-  onError: (message: string) => void,
-): void {
+export function openFloatingOverview(onError: (message: string) => void): void {
   if (service.desktop) {
     void invoke("open_overview_panel").catch((e) =>
       onError("无法打开悬浮总览：" + String(e)),
@@ -56,4 +55,21 @@ export function toggleMainWindow(): void {
 
 export function hideMainWindow(): void {
   if (service.desktop) void invoke("hide_main_window");
+}
+
+/** Close the small quick-capture window; the backend destroys its WebView so
+ * tray mode returns to zero WebViews. Browser preview just closes the tab. */
+export async function hideQuickCapture(): Promise<void> {
+  if (service.desktop) {
+    await invoke("hide_quick_capture");
+    return;
+  }
+  window.close();
+}
+
+/** Drain the pending reminder 打开/tap target once after the main window
+ * exists or receives the `reminder-open` event. */
+export async function takePendingReminderOpen(): Promise<ReminderOpenTarget | null> {
+  if (!service.desktop) return null;
+  return invoke<ReminderOpenTarget | null>("take_pending_reminder_open");
 }

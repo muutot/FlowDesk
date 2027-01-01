@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import * as service from "./service";
 
 type Act = (fn: () => Promise<unknown>, success?: string) => Promise<void>;
@@ -24,6 +25,12 @@ export function useDesktopSettings(act: Act): {
   panelHasSaved: boolean;
   setPanelHasSaved: (v: boolean) => void;
   panelReady: boolean;
+  quickCapture: service.QuickCaptureStatus;
+  quickCaptureReady: boolean;
+  commitQuickCapture: (
+    next: { enabled: boolean; shortcut: string },
+    success?: string,
+  ) => void;
 } {
   const [autostart, setAutostart] = useState(false);
   const [autostartReady, setAutostartReady] = useState(false);
@@ -46,6 +53,12 @@ export function useDesktopSettings(act: Act): {
   const [panelRemember, setPanelRemember] = useState(true);
   const [panelHasSaved, setPanelHasSaved] = useState(false);
   const [panelReady, setPanelReady] = useState(false);
+  const [quickCapture, setQuickCapture] = useState<service.QuickCaptureStatus>({
+    ...service.DEFAULT_QUICK_CAPTURE_SETTINGS,
+    registered: false,
+    error: null,
+  });
+  const [quickCaptureReady, setQuickCaptureReady] = useState(false);
   useEffect(() => {
     if (!service.desktop) return;
     let cancelled = false;
@@ -111,6 +124,57 @@ export function useDesktopSettings(act: Act): {
       cancelled = true;
     };
   }, []);
+  useEffect(() => {
+    if (!service.desktop) return;
+    let cancelled = false;
+    service
+      .getQuickCaptureStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setQuickCapture(status);
+          setQuickCaptureReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setQuickCaptureReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (!service.desktop) return;
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void listen<service.QuickCaptureStatus>(
+      service.QUICK_CAPTURE_STATUS_EVENT,
+      ({ payload }) => {
+        if (!disposed) setQuickCapture(payload);
+      },
+    )
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else off = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, []);
+  const commitQuickCapture = (
+    next: { enabled: boolean; shortcut: string },
+    success?: string,
+  ) => {
+    void act(async () => {
+      const updated = await service.setQuickCaptureSettings(
+        next.enabled,
+        next.shortcut,
+      );
+      setQuickCapture(updated);
+      setQuickCaptureReady(true);
+    }, success);
+  };
   const commitTraySettings = (next: service.TraySettings, success?: string) => {
     const saved = savedTraySettingsRef.current;
     if (
@@ -162,5 +226,8 @@ export function useDesktopSettings(act: Act): {
     panelHasSaved,
     setPanelHasSaved,
     panelReady,
+    quickCapture,
+    quickCaptureReady,
+    commitQuickCapture,
   };
 }
