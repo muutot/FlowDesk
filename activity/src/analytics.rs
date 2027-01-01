@@ -34,6 +34,7 @@ pub use model::{previous_period, MAX_COMPARE_DAYS};
 pub use model::merge_pending;
 pub use model::summarize;
 pub use model::ActivityBase;
+pub use model::ActivityArchiveSummary;
 pub use buffer::ActivityBuffer;
 pub use store::ActivityStore;
 pub use store::ActivitySnapshot;

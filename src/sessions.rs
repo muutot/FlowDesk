@@ -330,6 +330,21 @@ impl SessionStore {
         Self::from_connection(conn)
     }
 
+    /// Open an already-copied snapshot without mutating open sessions. The
+    /// desktop runtime turns `running`/`paused` rows into `interrupted`, which
+    /// would fabricate a stop at snapshot time; read-only MCP analysis instead
+    /// keeps the live session so elapsed time is computed against `now_ms`.
+    /// Never pass a live user database here: the caller must supply a temp copy.
+    pub fn open_snapshot(path: &Path) -> Result<Self, String> {
+        let conn = Connection::open(path).map_err(|error| error.to_string())?;
+        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
+        let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        conn.execute_batch("PRAGMA foreign_keys=ON;")
+            .map_err(|error| error.to_string())?;
+        init_schema(&conn)?;
+        Ok(Self { conn })
+    }
+
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory().map_err(|error| error.to_string())?;
         Self::from_connection(conn)

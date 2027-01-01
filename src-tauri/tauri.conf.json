@@ -33,6 +33,10 @@
     "targets": ["nsis"],
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/icon.ico"],
     "shortDescription": "私密的键鼠活动与输入洞察工作台",
-    "category": "Productivity"
+    "category": "Productivity",
+    "resources": {
+      "../mcp/SKILL.md": "mcp/SKILL.md",
+      "../mcp/config.example.json": "mcp/config.example.json"
+    }
   }
 }

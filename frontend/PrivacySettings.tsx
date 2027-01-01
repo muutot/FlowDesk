@@ -348,6 +348,79 @@ export default function PrivacySettings({
           </section>
         </div>
       </Panel>
+
+      <Panel
+        title="本地只读 MCP"
+        eyebrow="READ-ONLY MCP"
+        className="privacy-panel privacy-mcp-panel"
+      >
+        <div className="privacy-exclude-intro">
+          <span className="privacy-summary-icon" aria-hidden="true">
+            <ShieldCheck size={22} />
+          </span>
+          <div>
+            <h3>
+              FlowDesk 自身不联网，但 MCP 客户端可能把工具结果发给模型提供方。
+            </h3>
+            <p>
+              可通过 <code>flowdesk-desktop.exe --mcp-stdio</code>{" "}
+              启动独立的本地只读 MCP 入口（可选{" "}
+              <code>--data-dir &lt;数据目录&gt;</code>
+              ）：只通过标准输入输出按需读取数据并在 EOF
+              时退出，不监听端口、不创建
+              WebView、不常驻轮询、不访问网络，也不提供写入、改期、删除或自动排程工具。
+            </p>
+          </div>
+        </div>
+        <div className="privacy-exclude-rules">
+          <p>
+            <b>只读快照：</b>
+            工具读取临时快照与校验后的文档，不修改源数据库、WAL/SHM 或数据文件；
+            被忽略应用的记录不会出现在输出中。
+          </p>
+          <p>
+            <b>失败关闭：</b>
+            数据缺失、陈旧、损坏或版本过新时返回 <code>no_data</code>/
+            <code>partial</code>、<code>unknown_seconds</code> 或{" "}
+            <code>null</code>，不会把 0
+            当作结论；不返回原始数据库、逐键明细、窗口标题、路径、token、配置或网卡硬件信息。
+          </p>
+        </div>
+        <div className="privacy-mcp-tools">
+          <h3>工具与返回字段</h3>
+          <ul>
+            <li>
+              <code>get_day_summary(date, top_n?)</code>
+              ：输入总量/活跃秒、应用 Top N
+              与分类、前台时长、网络上下行、计划/完成待办计数与会议计数。
+            </li>
+            <li>
+              <code>get_range_summary(start, end, top_n?)</code>
+              ：区间合计、各口径覆盖与缺失日期、未知秒、与上一等长周期的对比及增量。
+            </li>
+            <li>
+              <code>get_timeline_summary(date, top_n?)</code>
+              ：24 小时输入与前台聚合、应用与分类；不返回窗口标题（
+              <code>window_titles_included: false</code>）。
+            </li>
+            <li>
+              <code>get_todo_review_context(date?)</code>
+              ：周回顾完成/逾期/计划/收件箱/未动/重点计数与负荷分钟；不返回待办标题、备注、标签或进展内容。
+            </li>
+            <li>
+              <code>get_data_inventory()</code>
+              ：可用日期、schema
+              版本、陈旧状态、暂停/忽略/归档导致的缺口及隐私标记。
+            </li>
+          </ul>
+          <p>
+            只读限制：单次区间最多 92 天，<code>top_n</code> 为
+            1–20，单个结果上限 64 KiB。随包提供 <code>mcp/SKILL.md</code> 与{" "}
+            <code>mcp/config.example.json</code>，含「今日简报 / 本周回顾 /
+            对比上周」提示词模板。
+          </p>
+        </div>
+      </Panel>
     </>
   );
 }

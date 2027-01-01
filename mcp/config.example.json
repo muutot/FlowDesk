@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "flowdesk": {
+      "command": "C:\\Path\\To\\flowdesk-desktop.exe",
+      "args": ["--mcp-stdio"]
+    }
+  }
+}

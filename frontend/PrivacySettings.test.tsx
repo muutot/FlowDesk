@@ -52,6 +52,21 @@ describe("PrivacySettings", () => {
     expect(html).toContain("不按应用区分");
     expect(html).toContain("privacy-settings.json");
     expect(html).toContain("浏览器预览仅可查看隐私说明");
+    expect(html).toContain("本地只读 MCP");
+    expect(html).toContain(
+      "FlowDesk 自身不联网，但 MCP 客户端可能把工具结果发给模型提供方。",
+    );
+    for (const name of [
+      "get_day_summary",
+      "get_range_summary",
+      "get_timeline_summary",
+      "get_todo_review_context",
+      "get_data_inventory",
+    ]) {
+      expect(html).toContain(name);
+    }
+    expect(html).toContain("不返回待办标题、备注、标签或进展内容");
+    expect(html).toContain("mcp/SKILL.md");
     expect(html).not.toContain("undefined");
   });
 

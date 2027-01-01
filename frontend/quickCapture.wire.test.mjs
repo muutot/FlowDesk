@@ -227,16 +227,12 @@ describe("通知动作与全局快速捕获接线", () => {
     );
   });
 
-  it("单实例与 --tray、未来 --mcp-stdio 参数互不干扰", () => {
+  it("单实例与 --tray、--mcp-stdio 参数互不干扰", () => {
     expect(cliRs).toContain("pub(crate) fn parse_launch_args");
     expect(cliRs).toContain("pub(crate) fn single_instance_action");
     expect(cliRs).toContain('if args.iter().any(|arg| arg == "--mcp-stdio")');
-    expect(cliRs).toContain(
-      "launch_flags_keep_tray_and_reserved_mcp_stdio_independent",
-    );
-    expect(cliRs).toContain(
-      "single_instance_ignores_reserved_mcp_stdio_arguments",
-    );
+    expect(cliRs).toContain("launch_flags_keep_tray_and_mcp_stdio_independent");
+    expect(cliRs).toContain("single_instance_ignores_mcp_stdio_arguments");
     expect(appRs).toContain("cli::single_instance_action(&args)");
     expect(cliRs).toContain('"--tray"');
   });

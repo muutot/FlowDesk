@@ -243,6 +243,39 @@ impl ActivityStore {
         }
         Ok(outcome)
     }
+
+    /// Validated metadata for the optional `activity_archive` table. A missing
+    /// table is reported as zero archived days; malformed headers/versions fail
+    /// closed here so read-only consumers never trust a damaged archive.
+    pub fn archive_summary(&self) -> Result<ActivityArchiveSummary, String> {
+        if !crate::activity_archive::table_exists(&self.conn)? {
+            return Ok(ActivityArchiveSummary::default());
+        }
+        let (_, headers) = crate::activity_archive::validate_archive_headers(&self.conn)?;
+        let mut summary = ActivityArchiveSummary {
+            archived_days: headers.len(),
+            min_date: None,
+            max_date: None,
+        };
+        for header in &headers {
+            if summary
+                .min_date
+                .as_ref()
+                .is_none_or(|date| header.min_date < *date)
+            {
+                summary.min_date = Some(header.min_date.clone());
+            }
+            if summary
+                .max_date
+                .as_ref()
+                .is_none_or(|date| header.max_date > *date)
+            {
+                summary.max_date = Some(header.max_date.clone());
+            }
+        }
+        Ok(summary)
+    }
+
     pub fn range(&self, start: &str, end: &str) -> Result<Vec<Bucket>, String> {
         let mut rows = Vec::new();
         self.visit_range(start, end, &BTreeMap::new(), |row| {

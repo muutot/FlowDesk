@@ -16,10 +16,10 @@ pub(crate) fn parse_launch_options() -> LaunchOptions {
     parse_launch_args(&std::env::args().collect::<Vec<_>>())
 }
 
-/// Pure launch-flag parser. Unknown flags (including the reserved future
-/// `--mcp-stdio` mode) are ignored here instead of flipping an unrelated
-/// desktop mode, so adding that entry point cannot interfere with --tray,
-/// --smoke-test or single-instance routing.
+/// Pure launch-flag parser. Unknown flags (including `--mcp-stdio`, which is
+/// routed in `main()` before Tauri starts) are ignored here instead of
+/// flipping an unrelated desktop mode, so the stdio MCP entry point cannot
+/// interfere with --tray, --smoke-test or single-instance routing.
 pub(crate) fn parse_launch_args(args: &[String]) -> LaunchOptions {
     let interactive = args.iter().any(|a| a == "--interaction-test");
     let resource_test = args.iter().any(|a| a == "--resource-test");
@@ -39,8 +39,9 @@ pub(crate) fn parse_launch_args(args: &[String]) -> LaunchOptions {
 }
 
 /// What a second launch should do while an instance is already running.
-/// `--mcp-stdio` is reserved for a future standalone stdio entry point and
-/// must not pop the main window when forwarded by single-instance IPC.
+/// `--mcp-stdio` is a standalone stdio entry point (handled before Tauri in
+/// `main()`) and must not pop the main window if forwarded by single-instance
+/// IPC.
 pub(crate) fn single_instance_action(args: &[String]) -> Option<crate::desktop_actions::DesktopAction> {
     if args.iter().any(|arg| arg == "--mcp-stdio") {
         None
@@ -234,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_flags_keep_tray_and_reserved_mcp_stdio_independent() {
+    fn launch_flags_keep_tray_and_mcp_stdio_independent() {
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         let tray = parse_launch_args(&args(&["flowdesk-desktop.exe", "--tray"]));
         assert!(tray.tray_only);
@@ -261,7 +262,7 @@ mod tests {
     }
 
     #[test]
-    fn single_instance_ignores_reserved_mcp_stdio_arguments() {
+    fn single_instance_ignores_mcp_stdio_arguments() {
         use crate::desktop_actions::DesktopAction;
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(

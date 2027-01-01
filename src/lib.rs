@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod config;
+pub mod mcp;
 pub mod runtime;
 pub mod sessions;
 pub mod security;

@@ -61,6 +61,16 @@ pub struct ActivityReport {
     pub coverage_start: Option<String>,
 }
 
+/// Validated metadata for lossless UTC-day archives stored alongside raw
+/// minute rows. Read-only consumers use it to report gaps and archive coverage
+/// without exposing archive payloads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActivityArchiveSummary {
+    pub archived_days: usize,
+    pub min_date: Option<String>,
+    pub max_date: Option<String>,
+}
+
 /// Parse and validate an inclusive `YYYY-MM-DD` range (years 0001–9999) with
 /// `start <= end`. Any span is accepted.
 pub fn validate_range(start: &str, end: &str) -> Result<(NaiveDate, NaiveDate), String> {
