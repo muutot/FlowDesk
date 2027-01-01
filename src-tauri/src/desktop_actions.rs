@@ -1,4 +1,4 @@
-use crate::state::PendingReminderOpen;
+use crate::state::{PendingReminderOpen, PendingUpdateCheck};
 use std::sync::mpsc;
 use tauri::{Emitter, Manager};
 use tokio::sync::oneshot;
@@ -16,6 +16,7 @@ pub(crate) enum DesktopAction {
     ToggleMaximizeMain,
     HideMain,
     TogglePaused,
+    CheckUpdates,
     Quit,
 }
 
@@ -26,6 +27,7 @@ impl DesktopAction {
             "overview" => Some(Self::OpenOverview),
             "quick-capture" => Some(Self::OpenQuickCapture),
             "pause" => Some(Self::TogglePaused),
+            "check-updates" => Some(Self::CheckUpdates),
             "quit" => Some(Self::Quit),
             _ => None,
         }
@@ -141,7 +143,20 @@ fn execute(app: &tauri::AppHandle, action: DesktopAction) -> Result<(), String> 
                     }
                 }
             }
+            if let Some(pending) = app.try_state::<PendingUpdateCheck>() {
+                if pending.peek() {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.emit("update-check-requested", ());
+                    }
+                }
+            }
             Ok(())
+        }
+        DesktopAction::CheckUpdates => {
+            if let Some(pending) = app.try_state::<PendingUpdateCheck>() {
+                pending.store();
+            }
+            execute(app, DesktopAction::ShowMain)
         }
         DesktopAction::OpenOverview => super::show_overview_panel(app),
         DesktopAction::CloseOverview => super::destroy_ui(app, "overview-panel"),
@@ -186,6 +201,7 @@ mod tests {
             ("overview", DesktopAction::OpenOverview),
             ("quick-capture", DesktopAction::OpenQuickCapture),
             ("pause", DesktopAction::TogglePaused),
+            ("check-updates", DesktopAction::CheckUpdates),
             ("quit", DesktopAction::Quit),
         ] {
             assert_eq!(DesktopAction::from_menu_id(id), Some(action));

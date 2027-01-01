@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import * as service from "./service";
 import { Note, Panel } from "./components";
 import BreakReminderSettings from "./BreakReminderSettings";
+import UpdateSettings from "./UpdateSettings";
+import type { UpdateBusy } from "./useUpdateSettings";
 
 export type StartupSettingsProps = {
   autostart: boolean;
@@ -31,6 +33,14 @@ export type StartupSettingsProps = {
   endBreakRest: () => void;
   snoozeBreakReminder: (minutes: number) => void;
   skipBreakReminder: () => void;
+  updateStatus: service.UpdateStatus;
+  updateReady: boolean;
+  updateBusy: UpdateBusy;
+  updateError: string;
+  checkUpdates: () => void;
+  downloadUpdate: () => void;
+  installUpdate: () => void;
+  setUpdateAutoCheck: (enabled: boolean) => void;
   act: (fn: () => Promise<unknown>, success?: string) => Promise<void>;
 };
 
@@ -56,6 +66,14 @@ export default function StartupSettings({
   endBreakRest,
   snoozeBreakReminder,
   skipBreakReminder,
+  updateStatus,
+  updateReady,
+  updateBusy,
+  updateError,
+  checkUpdates,
+  downloadUpdate,
+  installUpdate,
+  setUpdateAutoCheck,
   act,
 }: StartupSettingsProps) {
   const [shortcutDraft, setShortcutDraft] = useState(quickCapture.shortcut);
@@ -237,6 +255,16 @@ export default function StartupSettings({
         onEndRest={endBreakRest}
         onSnooze={snoozeBreakReminder}
         onSkip={skipBreakReminder}
+      />
+      <UpdateSettings
+        status={updateStatus}
+        ready={updateReady}
+        busy={updateBusy}
+        error={updateError}
+        onCheck={checkUpdates}
+        onDownload={downloadUpdate}
+        onInstall={installUpdate}
+        onAutoCheckChange={setUpdateAutoCheck}
       />
       <Panel title="全局快速捕获" eyebrow="QUICK CAPTURE">
         <div className="setting-row">

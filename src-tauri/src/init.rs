@@ -2,10 +2,14 @@ use crate::desktop_actions::DesktopActions;
 use crate::placement::{MainPlacement, PanelPlacementState};
 use crate::quick_capture::{self, QuickCaptureState};
 use crate::reminders;
-use crate::state::{DesktopState, PendingReminderOpen, PendingSaveError, ToastStatus};
+use crate::state::{
+    DesktopState, PendingReminderOpen, PendingSaveError, PendingUpdateCheck, ToastStatus,
+};
 use crate::toast_identity;
 use crate::tray;
 use crate::ui_events::UiEvents;
+use crate::update_http::WinHttpFetcher;
+use crate::update_manager::UpdateManager;
 use crate::windows::show;
 use flowdesk::meeting::MeetingStore;
 use flowdesk::runtime::{Runtime, RuntimeMode};
@@ -84,6 +88,7 @@ pub(crate) fn init_desktop(
     handle.manage(DesktopActions::start(handle.clone()));
     handle.manage(ToastStatus::default());
     handle.manage(PendingReminderOpen::default());
+    handle.manage(PendingUpdateCheck::default());
     handle.manage(PendingSaveError::default());
 
     // Desktop reminders. The loop is deadline-driven (it sleeps until the next
@@ -126,6 +131,39 @@ pub(crate) fn init_desktop(
             crate::network_budget::deliver_event_notifications(&budget_handle, &event);
         }));
     handle.manage(QuickCaptureState::load(quick_capture_file));
+
+    // Signed-update state is installed after the tray exists so the tray row
+    // can show a verified available version. Nothing here polls: the optional
+    // daily check is one delayed shot on startup when the opt-in setting is on
+    // and today's date has not been checked yet.
+    let update_manager = UpdateManager::new(
+        rt_for_tray.data_dir.clone(),
+        env!("CARGO_PKG_VERSION").to_string(),
+        flowdesk::update::UPDATE_PUBLIC_KEY_B64.to_string(),
+        Some(Arc::clone(&tray_status)),
+    );
+    handle.manage(update_manager.clone());
+    if !smoke && !resource_test && !interactive {
+        let (today, _) = flowdesk::update::local_update_clock();
+        if update_manager.auto_check_due(&today) {
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    let mut fetcher = WinHttpFetcher::new();
+                    let (today, now) = flowdesk::update::local_update_clock();
+                    update_manager.run_check(&mut fetcher, &today, &now)
+                })
+                .await;
+                if let Err(error) = result {
+                    flowdesk::log::log_warn(
+                        "update",
+                        &format!("自动检查更新任务失败：{error}"),
+                    );
+                }
+            });
+        }
+    }
+
     if resource_test {
         eprintln!("Resource test ready");
         let handle = handle.clone();

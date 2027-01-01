@@ -73,3 +73,10 @@ export async function takePendingReminderOpen(): Promise<ReminderOpenTarget | nu
   if (!service.desktop) return null;
   return invoke<ReminderOpenTarget | null>("take_pending_reminder_open");
 }
+
+/** Drain the tray "检查更新" request, which is stored before the main window
+ * exists so a fresh window and an already-open window both trigger one check. */
+export async function takePendingUpdateCheck(): Promise<boolean> {
+  if (!service.desktop) return false;
+  return invoke<boolean>("take_pending_update_check");
+}

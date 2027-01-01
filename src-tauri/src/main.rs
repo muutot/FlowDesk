@@ -19,6 +19,8 @@ mod stats_events;
 mod toast_identity;
 mod tray;
 mod ui_events;
+mod update_http;
+mod update_manager;
 mod windows;
 
 // Existing sibling modules (`desktop_actions.rs`, `ui_events.rs`) reach these

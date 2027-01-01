@@ -171,6 +171,26 @@ jobs:
       - name: Generate checksums
         run: node scripts/release-guard.mjs checksums
 
+      - name: Sign update manifest
+        env:
+          FLOWDESK_UPDATE_SIGNING_KEY: ${{ secrets.FLOWDESK_UPDATE_SIGNING_KEY }}
+        shell: pwsh
+        run: |
+          $version = "${{ needs.resolve.outputs.version }}"
+          $installer = Get-ChildItem 'target/release/bundle/nsis/*.exe' | Select-Object -First 1
+          if (-not $installer) { throw 'NSIS installer not found' }
+          node scripts/update-manifest.mjs sign `
+            --version $version `
+            --tag "v$version" `
+            --notes-file release_notes.md `
+            --checksums sha256sums.txt `
+            --installer $installer.FullName `
+            --portable target/release/flowdesk-desktop.exe `
+            --output-dir target/release/update
+          if ($LASTEXITCODE -ne 0) { throw 'Update manifest signing failed' }
+          if (-not (Test-Path -LiteralPath 'target/release/update/latest.json')) { throw 'latest.json missing' }
+          if (-not (Test-Path -LiteralPath 'target/release/update/latest.json.sig')) { throw 'latest.json.sig missing' }
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -180,6 +200,8 @@ jobs:
             target/release/bundle/nsis/*.exe
             sha256sums.txt
             release_notes.md
+            target/release/update/latest.json
+            target/release/update/latest.json.sig
           if-no-files-found: error
 
   release:
@@ -207,6 +229,8 @@ jobs:
           test -s target/release/flowdesk-desktop.exe
           test -s sha256sums.txt
           test -s release_notes.md
+          test -s target/release/update/latest.json
+          test -s target/release/update/latest.json.sig
           shopt -s nullglob
           installers=(target/release/bundle/nsis/*.exe)
           if [ "${#installers[@]}" -ne 1 ]; then
@@ -234,6 +258,8 @@ jobs:
             target/release/flowdesk-desktop.exe
             target/release/bundle/nsis/FlowDesk_${{ needs.resolve.outputs.version }}_x64-setup.exe
             sha256sums.txt
+            target/release/update/latest.json
+            target/release/update/latest.json.sig
 
   publish:
     name: Publish release
@@ -258,7 +284,7 @@ jobs:
         run: |
           set -euo pipefail
           assets="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
-          for expected in flowdesk-desktop.exe "FlowDesk_${RELEASE_VERSION}_x64-setup.exe" sha256sums.txt; do
+          for expected in flowdesk-desktop.exe "FlowDesk_${RELEASE_VERSION}_x64-setup.exe" sha256sums.txt latest.json latest.json.sig; do
             if ! grep -Fxq "$expected" <<<"$assets"; then
               echo "::error::draft release is missing asset: $expected"
               exit 1

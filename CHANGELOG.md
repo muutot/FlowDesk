@@ -1,5 +1,10 @@
 ## [Unreleased]
 
+- (updates) 偏好设置 → 启动与系统新增「应用更新」面板与托盘「检查更新」入口：读取 GitHub Release 的签名清单与更新说明，先验证 Ed25519 签名再解析，校验 `sha256sums.txt`、版本、大小与 SHA-256，拒绝验签失败、版本不匹配、降级包、超大包与校验失败；下载暂存后安装前再次复验，显式二次确认后暂停采集并 flush 再静默安装，失败保留旧版本与数据；自动检查默认关闭且每天最多一次，离线/失败静默。
+- (updates) 新增核心模块 `src/update.rs`（无网络代码：SemVer、签名清单、暂存复验、校验和与每日一次设置）及桌面 WinHTTP HTTPS 抓取/状态机/安装预检（`update_http.rs`、`update_manager.rs`、`commands/update.rs`）；NSIS 固定 `installMode: currentUser`，不自动提权。
+- (desktop) 新增 `get_update_status`、`set_update_auto_check`、`check_for_update`、`download_update`、`install_update`、`take_pending_update_check` IPC 命令；托盘菜单新增「检查更新」并在发现验证通过的新版本时显示版本号，托盘模式不新增轮询或常驻 WebView。
+- (release) 发布流程新增 `scripts/update-manifest.mjs`（`keygen`/`sign`）与 `FLOWDESK_UPDATE_SIGNING_KEY` secret，生成并签名 `latest.json`/`latest.json.sig` 并随 Release 上传校验；`update-public-key.txt` 跟踪 32 字节 Ed25519 公钥；文档如实说明更新签名不等同于 Authenticode，SmartScreen 仍可能提示未知发布者。
+- (ui) 应用更新面板提供当前版本、最近检查时间、自动检查开关、新版本说明与下载/校验进度、待安装包信息、安装二次确认及错误/离线静默状态；`UpdateSettings.test.tsx` 与 `update.wire.test.mjs` 覆盖静态渲染与接线，桌面冒烟覆盖更新状态/自动检查设置往返与无暂存包安装拒绝。
 - (reports) 新增「周/月报」页面与按需快照：打开时生成并冻结周/月报告（不启用后台任务、轮询或定时器），周报门槛为至少 3 个活跃日、月报至少 10 个活跃日，不足时只保留短笺；冻结当时的应用名称/分类与统计口径 v1，重复打开返回同一快照，手动重新生成创建新版本并保留旧快照（单周期上限 20 份、总计 200 份）；进行中周期仅与已结束的等长日期范围比较；提供指标对比（独立口径、不合成生产力评分）、应用/分类/每日摘要、历史快照选择、打印友好视图以及 Markdown/纯文本导出。
 - (reports) 五步周回顾决定持久化到独立本地存储 `reports.json`（schema v1，不写入 `todos.json`、不自动改写待办），记录目标待办标题快照、决定、备注与时间；周报页与数据并排展示，保存串行且失败有错误提示；桌面端通过保存对话框导出，浏览器演示模式以内存示例与下载方式运行。
 - (desktop) 新增 `open_period_report`、`get_weekly_review`、`save_weekly_review` IPC 命令（`spawn_blocking` 薄封装，复用核心运行时与本地时钟辅助）。

@@ -96,6 +96,21 @@ export {
   getConfig,
   saveConfig,
 } from "./service/settings";
+export type {
+  UpdatePhase,
+  UpdateRelease,
+  StagedUpdateInfo,
+  UpdateStatus,
+} from "./service/update";
+export {
+  DEFAULT_UPDATE_STATUS,
+  getUpdateStatus,
+  setUpdateAutoCheck,
+  checkForUpdate,
+  downloadUpdate,
+  installUpdate,
+  takePendingUpdateCheck,
+} from "./service/update";
 export { demoMyDayState, demoSavedFilters } from "./service/demo/todoFixtures";
 export {
   listTodos,

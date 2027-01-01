@@ -86,12 +86,14 @@ fn budget_menu_label(budget: Option<&NetworkBudgetStatus>) -> String {
 struct TrayViewState {
     flags: PauseFlags,
     budget: Option<NetworkBudgetStatus>,
+    update_version: Option<String>,
 }
 
 pub(crate) struct TrayStatus {
     app: tauri::AppHandle,
     pause_item: MenuItem<tauri::Wry>,
     budget_item: MenuItem<tauri::Wry>,
+    update_item: MenuItem<tauri::Wry>,
     state: Mutex<TrayViewState>,
 }
 
@@ -115,6 +117,19 @@ impl TrayStatus {
         self.apply(&state);
     }
 
+    /// Update the tray menu row when a verified update is available or staged.
+    pub(crate) fn update_available(&self, version: Option<String>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.update_version == version {
+            return;
+        }
+        state.update_version = version;
+        self.apply(&state);
+    }
+
     fn apply(&self, state: &TrayViewState) {
         let tooltip = tray_tooltip_with_budget(state.flags, state.budget.as_ref());
         if let Some(tray) = self.app.tray_by_id("flowdesk-main-tray") {
@@ -133,6 +148,19 @@ impl TrayStatus {
         if let Err(error) = self.budget_item.set_text(&budget_label) {
             flowdesk::log::log_warn("tray", &format!("更新托盘菜单失败：{error}"));
         }
+        let update_label = update_menu_label(state.update_version.as_deref());
+        if let Err(error) = self.update_item.set_text(&update_label) {
+            flowdesk::log::log_warn("tray", &format!("更新托盘菜单失败：{error}"));
+        }
+    }
+}
+
+/// Label for the tray update action; a verified newer version is appended
+/// without any background polling.
+fn update_menu_label(available_version: Option<&str>) -> String {
+    match available_version {
+        Some(version) if !version.is_empty() => format!("检查更新（发现 v{version}）"),
+        _ => "检查更新".to_string(),
     }
 }
 
@@ -462,12 +490,17 @@ pub(crate) fn setup(
         None::<&str>,
     )
     .map_err(|e| e.to_string())?;
+    let update = MenuItem::with_id(handle, "check-updates", "检查更新", true, None::<&str>)
+        .map_err(|e| e.to_string())?;
     let pause = MenuItem::with_id(handle, "pause", "暂停 / 继续采集", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(handle, "quit", "保存并退出", true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let menu = Menu::with_items(handle, &[&open, &overview, &quick, &budget, &pause, &quit])
-        .map_err(|e| e.to_string())?;
+    let menu = Menu::with_items(
+        handle,
+        &[&open, &overview, &quick, &budget, &update, &pause, &quit],
+    )
+    .map_err(|e| e.to_string())?;
     let tray = TrayIconBuilder::with_id("flowdesk-main-tray")
         .icon(tauri::include_image!("icons/32x32.png"))
         .tooltip("FlowDesk · 键鼠输入洞察")
@@ -491,9 +524,11 @@ pub(crate) fn setup(
         app: handle.clone(),
         pause_item: pause,
         budget_item: budget,
+        update_item: update,
         state: Mutex::new(TrayViewState {
             flags: PauseFlags::default(),
             budget: None,
+            update_version: None,
         }),
     }))
 }
@@ -903,6 +938,8 @@ mod tests {
             tray_tooltip_with_budget(running, Some(&disabled)),
             "FlowDesk · 键鼠输入洞察"
         );
+        assert_eq!(update_menu_label(None), "检查更新");
+        assert_eq!(update_menu_label(Some("4.2.0")), "检查更新（发现 v4.2.0）");
         assert_eq!(budget_menu_label(None), "月度流量预算：未启用");
         assert_eq!(budget_menu_label(Some(&disabled)), "月度流量预算：未启用");
 

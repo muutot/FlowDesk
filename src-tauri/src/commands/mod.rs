@@ -10,4 +10,5 @@ pub(crate) mod sessions;
 pub(crate) mod settings;
 pub(crate) mod timeline;
 pub(crate) mod todos;
+pub(crate) mod update;
 pub(crate) mod windows;

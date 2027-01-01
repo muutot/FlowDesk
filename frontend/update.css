@@ -1,0 +1,92 @@
+/* Settings → 启动: signed update check, staging and explicit install. */
+.update-status {
+  position: relative;
+  z-index: 2;
+  padding: 2px 0 6px;
+}
+.update-status-text {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.55;
+}
+.update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 0 10px;
+}
+.update-actions .secondary-button,
+.update-actions .primary-button {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: var(--font-caption);
+}
+.update-release,
+.update-staged {
+  position: relative;
+  z-index: 2;
+  margin: 6px 0 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--glass-soft);
+}
+.update-release-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.update-release-head span {
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.update-asset-name {
+  margin: 4px 0 8px;
+}
+.update-notes {
+  max-height: 180px;
+  overflow: auto;
+  margin: 0 0 4px;
+  padding: 9px 10px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: rgba(0, 0, 0, 0.14);
+  font-size: var(--font-caption);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.update-staged b {
+  display: block;
+}
+.update-staged p {
+  margin: 4px 0 8px;
+}
+.update-confirm {
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--selected-edge);
+  border-radius: var(--radius-sm);
+  background: rgba(56, 189, 248, 0.08);
+}
+.update-confirm p {
+  margin: 0 0 4px;
+  color: var(--text);
+  font-size: var(--font-caption);
+  line-height: 1.55;
+}
+.update-smartscreen-note {
+  position: relative;
+  z-index: 2;
+  margin: 4px 0 8px;
+}
+@media (max-width: 720px) {
+  .update-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

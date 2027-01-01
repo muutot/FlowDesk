@@ -739,6 +739,32 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       ) &&
       !sessionsListed.some((session) => session.id === sessionTemp.id);
 
+    // Signed update status/settings round trip over real IPC: default off,
+    // no staged installer, and an explicit install without staging is
+    // rejected without exiting or touching user data; settings are restored.
+    const updateBefore = await service.getUpdateStatus();
+    const updateAutoSaved = await service.setUpdateAutoCheck(true);
+    let updateInstallRejected = false;
+    try {
+      await service.installUpdate();
+    } catch {
+      updateInstallRejected = true;
+    }
+    const updateAfterRejected = await service.getUpdateStatus();
+    const updateRestored = await service.setUpdateAutoCheck(
+      updateBefore.autoCheck,
+    );
+    const updateSmokeOk =
+      updateBefore.phase === "idle" &&
+      updateBefore.autoCheck === false &&
+      updateBefore.currentVersion.length > 0 &&
+      updateBefore.staged === null &&
+      updateAutoSaved.autoCheck === true &&
+      updateInstallRejected &&
+      updateAfterRejected.phase === "error" &&
+      updateAfterRejected.errorCode === "install_failed" &&
+      updateAfterRejected.staged === null &&
+      updateRestored.autoCheck === false;
     // Period report snapshots + weekly review decisions over real IPC: opening
     // freezes a snapshot, repeated open returns it unchanged, regeneration
     // keeps the old revision, and review decisions persist in reports.json.
@@ -909,6 +935,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           privacyOk &&
           sessionSmokeOk &&
           archiveSmokeOk &&
+          updateSmokeOk &&
           periodSmokeOk &&
           timelineSmokeOk &&
           Array.isArray(archive.network) &&
@@ -991,6 +1018,14 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           undo: archiveUndo,
           restorePointCount: restorePoints.length,
           ok: archiveSmokeOk,
+        },
+        update: {
+          before: updateBefore,
+          autoSaved: updateAutoSaved,
+          afterRejected: updateAfterRejected,
+          restored: updateRestored,
+          installRejected: updateInstallRejected,
+          ok: updateSmokeOk,
         },
         periodReport: {
           first: periodReportFirst.current,

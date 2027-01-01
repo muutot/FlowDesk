@@ -108,6 +108,26 @@ impl PendingReminderOpen {
     }
 }
 
+/// Set by the tray "检查更新" action before the main window is requested. An
+/// already-loaded page drains the emitted event; a freshly created page reads
+/// it through `take_pending_update_check` on mount, mirroring reminders.
+#[derive(Default)]
+pub(crate) struct PendingUpdateCheck(AtomicBool);
+
+impl PendingUpdateCheck {
+    pub(crate) fn store(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn peek(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    pub(crate) fn take(&self) -> bool {
+        self.0.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// Exit-save failure that may have been emitted before the main window (and
 /// its frontend listener) existed. Drained by `take_pending_save_error`.
 #[derive(Default)]
@@ -132,6 +152,18 @@ impl PendingSaveError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_update_check_takes_once() {
+        let pending = PendingUpdateCheck::default();
+        assert!(!pending.peek());
+        assert!(!pending.take());
+        pending.store();
+        assert!(pending.peek());
+        assert!(pending.take());
+        assert!(!pending.peek());
+        assert!(!pending.take());
+    }
 
     #[test]
     fn pending_save_error_take_returns_once_and_latest_write_wins() {

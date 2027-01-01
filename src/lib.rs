@@ -10,6 +10,7 @@ pub mod break_reminder;
 pub mod config;
 pub mod mcp;
 pub mod period_report;
+pub mod update;
 pub mod runtime;
 pub mod sessions;
 pub mod security;

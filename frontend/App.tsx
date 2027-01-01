@@ -45,6 +45,7 @@ import { useReportAnalytics } from "./useReportAnalytics";
 import { averageSessionSeconds as computeAverageSessionSeconds } from "./lib";
 import { useAppsView } from "./useAppsView";
 import { useDesktopSettings } from "./useDesktopSettings";
+import { useUpdateSettings } from "./useUpdateSettings";
 import { useConfigSettings } from "./useConfigSettings";
 import { useDesktopErrorEvents } from "./useDesktopErrorEvents";
 import { runDesktopSmokeTest } from "./smokeTest";
@@ -56,6 +57,7 @@ import {
   openFloatingOverview as openFloatingOverviewWindow,
   showMainWindow,
   takePendingReminderOpen,
+  takePendingUpdateCheck,
   toggleMainWindow,
 } from "./windowCommands";
 
@@ -237,6 +239,7 @@ export default function App() {
     snoozeBreakReminder,
     skipBreakReminder,
   } = useDesktopSettings(act);
+  const updateSettings = useUpdateSettings();
   const configSettings = useConfigSettings(!panelMode);
   useDesktopErrorEvents(setToast);
   const [reminderOpenTarget, setReminderOpenTarget] =
@@ -263,6 +266,37 @@ export default function App() {
     };
     drain();
     void listen("reminder-open", () => {
+      if (!disposed) drain();
+    })
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else off = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, [panelMode]);
+  // Tray "检查更新" opens the startup settings tab and starts one manual
+  // check. Drain the stored flag on mount (fresh window) and on the live
+  // event (already-open window) so neither ordering can drop the request.
+  useEffect(() => {
+    if (!service.desktop || panelMode) return;
+    let disposed = false;
+    let off: (() => void) | undefined;
+    const drain = () => {
+      void takePendingUpdateCheck()
+        .then((pending) => {
+          if (disposed || !pending) return;
+          setPage("settings");
+          setSettingsTab("startup");
+          updateSettings.check();
+        })
+        .catch(() => {});
+    };
+    drain();
+    void listen("update-check-requested", () => {
       if (!disposed) drain();
     })
       .then((unlisten) => {
@@ -591,6 +625,14 @@ export default function App() {
                 endBreakRest,
                 snoozeBreakReminder,
                 skipBreakReminder,
+                updateStatus: updateSettings.status,
+                updateReady: updateSettings.ready,
+                updateBusy: updateSettings.busy,
+                updateError: updateSettings.error,
+                checkUpdates: updateSettings.check,
+                downloadUpdate: updateSettings.download,
+                installUpdate: updateSettings.install,
+                setUpdateAutoCheck: updateSettings.setAutoCheck,
                 act,
               }}
               storage={{ status, demo, busy, act }}

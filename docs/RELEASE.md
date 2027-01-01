@@ -17,6 +17,7 @@
 | Node.js | `24.19.0`（`.nvmrc`） | `scripts/toolchain-pin.test.mjs` 校验 CI 与本地 pin 一致 |
 | Rust | `1.101.0`（`rust-toolchain.toml`） | 同上，CI 的 `dtolnay/rust-toolchain` 必须匹配 |
 | Git hooks | `npm run hooks:install` | `npm install` 的 `prepare` 也会调用；`CI=true` 时自动跳过 |
+| 更新签名密钥 | GitHub Actions secret `FLOWDESK_UPDATE_SIGNING_KEY` | 更新清单 Ed25519 私钥（base64 PKCS8 DER 或 32 字节 seed）。用 `node scripts/update-manifest.mjs keygen --write-public-key update-public-key.txt` 生成并替换仓库公钥（32 字节 base64）后写入 secret；私钥不入库 |
 
 `scripts/install-git-hooks.mjs` 将仓库级 `core.hooksPath` 指向 `.githooks`。不希望在本地启用时设置 `FLOWDESK_DOC_GATE=none` 可只豁免文档门槛，提交信息与发布文件白名单检查仍生效。
 
@@ -145,9 +146,9 @@ git push origin refs/tags/v3.9.0
 1. **resolve**（ubuntu）：`node scripts/validate-release-version.mjs --resolve` 解析并锁定 `release_sha`，校验 tag 身份、版本锚点、`RELEASE.md` 正文与链接、`Cargo.lock` 根包版本、发布提交主题与 12 文件白名单、非合并提交；输出 `release_tag`、`release_sha`、`version`、`prerelease`。手动触发时以输入版本解析已有 tag，不会移动或新建 tag；若 tag 指向的提交与输入版本不符则失败。
 2. **verify-frontend**（windows）：检出同一 `release_sha`，`npm ci` 后运行 `npm run check`。
 3. **verify-rust**（windows）：检出同一 `release_sha`，`cargo test --workspace --locked` 并检查 `cargo metadata --locked`。
-4. **build**（windows）：检出同一 `release_sha`，运行 `check-release-version.mjs` 与 `--notes-file release_notes.md`，`npm run dist` 生成 exe 与 NSIS 安装包；保留原有的 `dumpbin` AVX-512 守卫、带 `FLOWDESK_REQUIRE_TRAY_VISIBLE=1` 的 IPC 冒烟测试和 `release-guard.mjs checksums` 生成 `sha256sums.txt`，上传临时 artifact。
-5. **release**（ubuntu）：下载 artifact，核对文件存在且恰有一个名为 `FlowDesk_<version>_x64-setup.exe` 的安装包，用 `softprops/action-gh-release` 创建 **draft** Release（`name: Release v<version>`、`body_path: release_notes.md`、预发布时 `prerelease: true`）并上传 `flowdesk-desktop.exe`、安装包与 `sha256sums.txt`。
-6. **publish**（ubuntu）：仅当 resolve、verify-frontend、verify-rust、build、release 全部成功时执行；先用 `gh release view --json assets` 确认三个预期产物全部存在，再 `gh release edit --draft=false` 公开；正式版本带 `--latest`，预发布版本不带。
+4. **build**（windows）：检出同一 `release_sha`，运行 `check-release-version.mjs` 与 `--notes-file release_notes.md`，`npm run dist` 生成 exe 与 NSIS 安装包；保留原有的 `dumpbin` AVX-512 守卫、带 `FLOWDESK_REQUIRE_TRAY_VISIBLE=1` 的 IPC 冒烟测试和 `release-guard.mjs checksums` 生成 `sha256sums.txt`。随后用 secret `FLOWDESK_UPDATE_SIGNING_KEY` 运行 `scripts/update-manifest.mjs sign`，校验私钥与仓库 `update-public-key.txt` 匹配，生成并签名 `target/release/update/latest.json` 与 `latest.json.sig`；缺少 secret 或密钥不匹配时构建失败。上传 exe、NSIS 安装包、`sha256sums.txt`、`release_notes.md`、`latest.json`、`latest.json.sig` 临时 artifact。
+5. **release**（ubuntu）：下载 artifact，核对文件存在且恰有一个名为 `FlowDesk_<version>_x64-setup.exe` 的安装包，以及 `latest.json` / `latest.json.sig` 非空，用 `softprops/action-gh-release` 创建 **draft** Release（`name: Release v<version>`、`body_path: release_notes.md`、预发布时 `prerelease: true`）并上传 `flowdesk-desktop.exe`、安装包、`sha256sums.txt`、`latest.json` 与 `latest.json.sig`。
+6. **publish**（ubuntu）：仅当 resolve、verify-frontend、verify-rust、build、release 全部成功时执行；先用 `gh release view --json assets` 确认五个预期产物（exe、NSIS 安装包、`sha256sums.txt`、`latest.json`、`latest.json.sig`）全部存在，再 `gh release edit --draft=false` 公开；正式版本带 `--latest`，预发布版本不带。
 
 任一校验、测试或构建失败时不会进入 `publish`，Release 保持 draft 或未创建。
 
@@ -175,10 +176,19 @@ git push origin refs/tags/v3.9.0
 
 `CI=true` 时安装脚本自动跳过，不改写 CI 的 `core.hooksPath`。
 
-## 11. 代码签名说明
+## 11. 更新清单签名与密钥
 
-当前发布产物未做 Authenticode 代码签名，Windows SmartScreen 可能对首次下载的 `FlowDesk_X.Y.Z_x64-setup.exe` 提示未知发布者。若后续引入签名证书，应在签名后的构建产物上生成 `sha256sums.txt` 并保持 `RELEASE.md` 的产物文件名不变；现有校验脚本不依赖签名状态。
+应用内更新只信任仓库跟踪的 Ed25519 公钥 `update-public-key.txt`（32 字节原始公钥的 base64），并在解析 JSON 之前验证 `latest.json` 原始字节的 `latest.json.sig` 签名。清单包含版本、tag、发布时间、更新说明以及 NSIS/便携产物的 URL、大小与 SHA-256；`sha256sums.txt` 必须与清单中的安装包哈希一致。下载后的暂存安装包与元数据在安装前会再次按同一公钥复验，因此签名密钥只用于防篡改与防降级，不代表 Windows 发布者身份。
 
-## 12. 范围说明
+- 生成密钥对并替换仓库公钥：`node scripts/update-manifest.mjs keygen --write-public-key update-public-key.txt`。命令会把私钥打印到终端（base64 PKCS8 DER），请只把它保存到 GitHub Actions secret `FLOWDESK_UPDATE_SIGNING_KEY`，不要提交到仓库、issue 或日志。
+- 签名由发布工作流 build 任务执行：`node scripts/update-manifest.mjs sign --version <X.Y.Z> --tag v<X.Y.Z> --notes-file release_notes.md --checksums sha256sums.txt --installer <安装包> --portable target/release/flowdesk-desktop.exe --output-dir target/release/update`。脚本会拒绝版本/tag 不一致、安装包命名不符、校验和不匹配、缺失 secret 或与 `update-public-key.txt` 不匹配的私钥；输出 `latest.json` 与 `latest.json.sig` 必须随 Release 一起上传。
+- 轮换密钥：重新运行 `keygen` 更新 `update-public-key.txt` 与 secret，提交并发布一个包含新公钥的版本；旧版本内置旧公钥，无法验证新密钥签名的清单，因此轮换需要过渡版本或接受旧版本检查更新失败。
+- 本地或 fork 的普通构建不签名清单；只有发布 tag 触发的 release 工作流需要该 secret。
+
+## 12. 代码签名说明
+
+当前发布产物未做 Authenticode 代码签名，Windows SmartScreen 可能对首次下载的 `FlowDesk_X.Y.Z_x64-setup.exe` 提示未知发布者。应用内更新清单的 Ed25519 签名只防篡改/防降级，不等于 Authenticode 代码签名，也不会消除 SmartScreen 提示；是否购买代码签名证书是单独的成本/身份决策。若后续引入 Authenticode 签名证书，应在签名后的构建产物上生成 `sha256sums.txt` 并保持 `RELEASE.md` 的产物文件名不变；现有校验脚本与更新清单签名流程不依赖 Authenticode 签名状态。
+
+## 13. 范围说明
 
 本流程不包含 GitCode 或其他镜像平台的同步、自动发布或 tag 推送；如需这类镜像，应作为独立工作流接入，不能修改本仓库的发布提交白名单或 `RELEASE.md` 校验规则。

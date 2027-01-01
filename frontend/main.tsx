@@ -8,6 +8,7 @@ import "./timeline.css";
 import "./reports.css";
 import "./quickCapture.css";
 import "./breakReminder.css";
+import "./update.css";
 import QuickCapturePage from "./QuickCapturePage";
 import { isTauri } from "@tauri-apps/api/core";
 
