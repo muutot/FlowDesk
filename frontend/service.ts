@@ -68,6 +68,7 @@ export type {
   PanelPlacement,
   TraySettings,
   QuickCaptureStatus,
+  OnboardingStatus,
 } from "./service/settings";
 export {
   getTraySettings,
@@ -90,6 +91,9 @@ export {
   defaultBreakReminderStatus,
   getAutostart,
   setAutostart,
+  getOnboardingStatus,
+  takePendingOnboarding,
+  completeOnboarding,
   getPanelPlacement,
   setPanelRemember,
   resetPanelPlacement,

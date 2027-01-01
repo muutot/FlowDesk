@@ -74,8 +74,9 @@ export default function StartupSettings({
   downloadUpdate,
   installUpdate,
   setUpdateAutoCheck,
+  onReplayOnboarding,
   act,
-}: StartupSettingsProps) {
+}: StartupSettingsProps & { onReplayOnboarding: () => void }) {
   const [shortcutDraft, setShortcutDraft] = useState(quickCapture.shortcut);
   useEffect(() => {
     setShortcutDraft(quickCapture.shortcut);
@@ -178,6 +179,23 @@ export default function StartupSettings({
           >
             <i />
           </button>
+        </div>
+        <div className="setting-row">
+          <div>
+            <b>新手引导</b>
+            <p>
+              重新查看隐私边界、暂停/忽略入口、统计口径、托盘与开机自启选择，以及常用入口说明。引导只在手动首次启动或主动重放时出现，自启动不会弹出。
+            </p>
+          </div>
+          <div className="setting-row-side">
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={onReplayOnboarding}
+            >
+              重新查看引导
+            </button>
+          </div>
         </div>
         {!service.desktop && (
           <Note>桌面端可用；浏览器预览无法修改系统启动项与托盘点击行为。</Note>

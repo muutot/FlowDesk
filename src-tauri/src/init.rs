@@ -89,6 +89,19 @@ pub(crate) fn init_desktop(
     handle.manage(ToastStatus::default());
     handle.manage(PendingReminderOpen::default());
     handle.manage(PendingUpdateCheck::default());
+    // The first-run guide is offered once per local record and only on a
+    // normal manual launch; `--tray` (used by autostart) and verification
+    // modes never mark it pending or create a window for it.
+    let manual_launch = crate::onboarding::manual_launch_eligible(
+        tray_only,
+        smoke,
+        resource_test,
+        interactive,
+    );
+    handle.manage(crate::onboarding::OnboardingStore::load(
+        &rt_for_tray.data_dir,
+        manual_launch,
+    ));
     handle.manage(PendingSaveError::default());
 
     // Desktop reminders. The loop is deadline-driven (it sleeps until the next

@@ -15,6 +15,7 @@ import type {
 import * as service from "./service";
 import ArchiveDialogs from "./ArchiveDialogs";
 import FloatingOverview from "./FloatingOverview";
+import OnboardingGuide from "./OnboardingGuide";
 import TodoPage from "./TodoPage";
 import DayTimelinePage from "./DayTimelinePage";
 import PeriodReportPage from "./PeriodReportPage";
@@ -76,6 +77,7 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<AppModal | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [custom, setCustom] = useState({ start: range.start, end: range.end });
   const [todoExportRange, setTodoExportRange] = useState({
     start: range.start,
@@ -278,6 +280,24 @@ export default function App() {
       off?.();
     };
   }, [panelMode]);
+  // First-run guide: the backend only marks it pending for an ordinary manual
+  // launch on a fresh local record (`--tray`/autostart and verification modes
+  // never create it). Taking is one-shot; no disposed guard so StrictMode's
+  // mount/unmount replay cannot drop the pending flag, and the local record is
+  // written immediately so closing the window still counts as shown once.
+  useEffect(() => {
+    if (!service.desktop || panelMode) return;
+    void service
+      .takePendingOnboarding()
+      .then((pending) => {
+        if (!pending) return;
+        setOnboardingOpen(true);
+        void service.completeOnboarding().catch(() => {});
+      })
+      .catch(() => {});
+  }, [panelMode]);
+  const closeOnboarding = useCallback(() => setOnboardingOpen(false), []);
+  const openOnboarding = useCallback(() => setOnboardingOpen(true), []);
   // Tray "检查更新" opens the startup settings tab and starts one manual
   // check. Drain the stored flag on mount (fresh window) and on the live
   // event (already-open window) so neither ordering can drop the request.
@@ -581,6 +601,7 @@ export default function App() {
             <SettingsPage
               tab={settingsTab}
               onTabChange={setSettingsTab}
+              onReplayOnboarding={openOnboarding}
               appearance={{
                 theme,
                 setTheme,
@@ -843,6 +864,19 @@ export default function App() {
         onConfirmRestore={confirmRestoreArchive}
         onConfirmRestorePoint={confirmRestorePoint}
       />
+      {onboardingOpen && (
+        <OnboardingGuide
+          autostart={autostart}
+          autostartReady={autostartReady}
+          setAutostart={setAutostart}
+          traySettings={traySettings}
+          traySettingsReady={traySettingsReady}
+          commitTraySettings={commitTraySettings}
+          act={act}
+          onNavigate={setPage}
+          onClose={closeOnboarding}
+        />
+      )}
     </WindowDragRegion>
   );
 }

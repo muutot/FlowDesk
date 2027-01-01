@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- (ui) 新增 3 步轻量首启引导（本地隐私边界、暂停与采集排除入口、release 计数与三种独立口径；托盘左键行为与开机自启；总览（今天）/待办清单/一日时间线入口），仅普通手动首次启动显示且可跳过，偏好设置 → 启动与系统「新手引导」可随时重放；复用共享模态焦点契约支持键盘操作（初始聚焦标题、Tab 循环、Esc/跳过关闭、关闭后焦点恢复），无营销/社群内容、不驻留 WebView、不引入轮询/定时器/常驻动画，不改变采集逻辑。
+- (desktop) 新增 `onboarding.json`（schema v1）本地完成记录与 `get_onboarding_status`、`take_pending_onboarding`、`complete_onboarding` IPC 命令；`--tray`（含开机自启）与验证模式不弹出，普通手动首次启动只待处理一次并原子记录完成；桌面冒烟覆盖本地记录 IPC 往返。
 - (updates) 偏好设置 → 启动与系统新增「应用更新」面板与托盘「检查更新」入口：读取 GitHub Release 的签名清单与更新说明，先验证 Ed25519 签名再解析，校验 `sha256sums.txt`、版本、大小与 SHA-256，拒绝验签失败、版本不匹配、降级包、超大包与校验失败；下载暂存后安装前再次复验，显式二次确认后暂停采集并 flush 再静默安装，失败保留旧版本与数据；自动检查默认关闭且每天最多一次，离线/失败静默。
 - (updates) 新增核心模块 `src/update.rs`（无网络代码：SemVer、签名清单、暂存复验、校验和与每日一次设置）及桌面 WinHTTP HTTPS 抓取/状态机/安装预检（`update_http.rs`、`update_manager.rs`、`commands/update.rs`）；NSIS 固定 `installMode: currentUser`，不自动提权。
 - (desktop) 新增 `get_update_status`、`set_update_auto_check`、`check_for_update`、`download_update`、`install_update`、`take_pending_update_check` IPC 命令；托盘菜单新增「检查更新」并在发现验证通过的新版本时显示版本号，托盘模式不新增轮询或常驻 WebView。

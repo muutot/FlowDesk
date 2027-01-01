@@ -7,6 +7,7 @@ mod commands;
 mod desktop_actions;
 mod init;
 mod network_budget;
+mod onboarding;
 mod paths;
 mod placement;
 mod quick_capture;

@@ -4,12 +4,8 @@ import CategorySettings from "./CategorySettings";
 import AppearanceSettings, {
   type AppearanceSettingsProps,
 } from "./AppearanceSettings";
-import StartupSettings, {
-  type StartupSettingsProps,
-} from "./StartupSettings";
-import StorageSettings, {
-  type StorageSettingsProps,
-} from "./StorageSettings";
+import StartupSettings, { type StartupSettingsProps } from "./StartupSettings";
+import StorageSettings, { type StorageSettingsProps } from "./StorageSettings";
 import BackupSettings, { type BackupSettingsProps } from "./BackupSettings";
 import PrivacySettings, { type PrivacySettingsProps } from "./PrivacySettings";
 import ConfigSettings, { type ConfigSettingsProps } from "./ConfigSettings";
@@ -31,6 +27,7 @@ const EMPTY_ASSIGNMENTS: { app: string; category: string }[] = [];
 export interface SettingsPageProps {
   tab: SettingsTab;
   onTabChange: (tab: SettingsTab) => void;
+  onReplayOnboarding: () => void;
   appearance: AppearanceSettingsProps;
   startup: StartupSettingsProps;
   storage: StorageSettingsProps;
@@ -45,6 +42,7 @@ export interface SettingsPageProps {
 export default function SettingsPage({
   tab: settingsTab,
   onTabChange,
+  onReplayOnboarding,
   appearance,
   startup,
   storage,
@@ -57,11 +55,7 @@ export default function SettingsPage({
 }: SettingsPageProps) {
   return (
     <>
-      <div
-        className="settings-tabs"
-        role="tablist"
-        aria-label="偏好设置分组"
-      >
+      <div className="settings-tabs" role="tablist" aria-label="偏好设置分组">
         {settingsTabs.map((tab) => (
           <button
             key={tab.key}
@@ -77,21 +71,21 @@ export default function SettingsPage({
       </div>
       <div className="settings-tab-panel" role="tabpanel">
         {settingsTab === "appearance" && (
+          // 外观设置
           <AppearanceSettings {...appearance} />
         )}
         {settingsTab === "startup" && (
-          <StartupSettings {...startup} />
+          // 启动与系统（含新手引导重放入口）
+          <StartupSettings
+            {...startup}
+            onReplayOnboarding={onReplayOnboarding}
+          />
         )}
-        {settingsTab === "storage" && (
-          <StorageSettings {...storage} />
-        )}
-        {settingsTab === "backup" && (
-          <BackupSettings {...backup} />
-        )}
-        {settingsTab === "privacy" && (
-          <PrivacySettings {...privacy} />
-        )}
+        {settingsTab === "storage" && <StorageSettings {...storage} />}
+        {settingsTab === "backup" && <BackupSettings {...backup} />}
+        {settingsTab === "privacy" && <PrivacySettings {...privacy} />}
         {settingsTab === "advanced" && (
+          // 高级配置
           <ConfigSettings {...config} />
         )}
         {settingsTab === "categories" && (

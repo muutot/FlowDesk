@@ -1,0 +1,182 @@
+/* First-run guide: static modal layer, no animations or timers. */
+.onboarding-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(6, 6, 6, 0.58);
+  backdrop-filter: blur(calc(var(--glass-blur) * 0.3125)) saturate(115%);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) * 0.3125)) saturate(115%);
+}
+:root[data-theme="light"] .onboarding-backdrop {
+  background: rgba(120, 128, 136, 0.35);
+}
+.onboarding-dialog {
+  width: min(660px, 100%);
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
+  padding: 22px;
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-xl);
+  background: rgb(24 33 40 / 0.97);
+  box-shadow: 0 34px 90px rgba(0, 0, 0, 0.46);
+}
+:root[data-theme="light"] .onboarding-dialog {
+  background: rgba(246, 251, 249, 0.98);
+}
+.onboarding-dialog:focus {
+  outline: none;
+}
+.onboarding-progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 14px;
+}
+.onboarding-progress-dots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.onboarding-progress-dots span {
+  width: 22px;
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.14);
+}
+.onboarding-progress-dots span.done {
+  background: var(--mint);
+}
+.onboarding-progress-dots span.active {
+  background: var(--gold);
+}
+:root[data-theme="light"] .onboarding-progress-dots span {
+  background: rgba(34, 61, 59, 0.14);
+}
+:root[data-theme="light"] .onboarding-progress-dots span.done {
+  background: var(--mint);
+}
+:root[data-theme="light"] .onboarding-progress-dots span.active {
+  background: var(--gold);
+}
+.onboarding-step-count {
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.onboarding-step h2 {
+  margin-top: 4px;
+  font-size: 21px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  line-height: 1.35;
+}
+.onboarding-step h2:focus {
+  outline: none;
+}
+.onboarding-lead {
+  margin: 8px 0 14px;
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.65;
+}
+.onboarding-points,
+.onboarding-options,
+.onboarding-destinations {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.onboarding-points {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.onboarding-points li {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--glass-soft);
+}
+.onboarding-points svg,
+.onboarding-destination > svg {
+  margin-top: 2px;
+  color: var(--gold-text);
+}
+.onboarding-points b,
+.onboarding-option b,
+.onboarding-destination b {
+  display: block;
+  font-size: var(--font-body);
+  font-weight: 600;
+}
+.onboarding-points p,
+.onboarding-option p,
+.onboarding-destination p {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.6;
+}
+.onboarding-option,
+.onboarding-destination {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--glass-soft);
+}
+.onboarding-option > div,
+.onboarding-destination > div {
+  flex: 1;
+  min-width: 0;
+}
+.onboarding-destination .secondary-button {
+  flex: 0 0 auto;
+  min-height: 34px;
+  padding: 0 11px;
+}
+.onboarding-note {
+  margin: 11px 0 0;
+  color: var(--faint);
+  font-size: var(--font-caption);
+  line-height: 1.55;
+}
+.onboarding-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+.onboarding-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 560px) {
+  .onboarding-backdrop {
+    padding: 12px;
+  }
+  .onboarding-dialog {
+    padding: 17px;
+    max-height: calc(100vh - 24px);
+  }
+  .onboarding-option,
+  .onboarding-destination {
+    flex-wrap: wrap;
+  }
+  .onboarding-destination .secondary-button {
+    margin-left: 30px;
+  }
+}

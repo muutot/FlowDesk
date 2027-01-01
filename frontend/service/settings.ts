@@ -81,6 +81,19 @@ export async function setAutostart(enabled: boolean): Promise<boolean> {
   if (!desktop) return false;
   return invoke<boolean>("set_autostart", { enabled });
 }
+export type OnboardingStatus = { completed: boolean };
+export async function getOnboardingStatus(): Promise<OnboardingStatus> {
+  if (!desktop) return { completed: true };
+  return invoke<OnboardingStatus>("get_onboarding_status");
+}
+export async function takePendingOnboarding(): Promise<boolean> {
+  if (!desktop) return false;
+  return invoke<boolean>("take_pending_onboarding");
+}
+export async function completeOnboarding(): Promise<OnboardingStatus> {
+  if (!desktop) return { completed: true };
+  return invoke<OnboardingStatus>("complete_onboarding");
+}
 
 export type BreakReminderSettings = {
   enabled: boolean;

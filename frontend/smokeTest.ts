@@ -765,6 +765,20 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       updateAfterRejected.errorCode === "install_failed" &&
       updateAfterRejected.staged === null &&
       updateRestored.autoCheck === false;
+    // First-run guide local record over real IPC: the smoke launch is not
+    // eligible for the automatic guide, completion persists in the isolated
+    // data directory, and no capture state is involved.
+    const onboardingBefore = await service.getOnboardingStatus();
+    const onboardingPending = await service.takePendingOnboarding();
+    const onboardingCompleted = await service.completeOnboarding();
+    const onboardingAfter = await service.getOnboardingStatus();
+    const onboardingPendingAfter = await service.takePendingOnboarding();
+    const onboardingSmokeOk =
+      onboardingBefore.completed === false &&
+      onboardingPending === false &&
+      onboardingCompleted.completed === true &&
+      onboardingAfter.completed === true &&
+      onboardingPendingAfter === false;
     // Period report snapshots + weekly review decisions over real IPC: opening
     // freezes a snapshot, repeated open returns it unchanged, regeneration
     // keeps the old revision, and review decisions persist in reports.json.
@@ -936,6 +950,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           sessionSmokeOk &&
           archiveSmokeOk &&
           updateSmokeOk &&
+          onboardingSmokeOk &&
           periodSmokeOk &&
           timelineSmokeOk &&
           Array.isArray(archive.network) &&
@@ -1026,6 +1041,14 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           restored: updateRestored,
           installRejected: updateInstallRejected,
           ok: updateSmokeOk,
+        },
+        onboarding: {
+          before: onboardingBefore,
+          pending: onboardingPending,
+          completed: onboardingCompleted,
+          after: onboardingAfter,
+          pendingAfter: onboardingPendingAfter,
+          ok: onboardingSmokeOk,
         },
         periodReport: {
           first: periodReportFirst.current,
