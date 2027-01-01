@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import TodoDetail from "./TodoDetail";
-import { buildTodoPatch, leadDraftFor, type TodoDetailDraft } from "./todos";
+import { buildTodoPatch, draftFromTodo, type TodoDetailDraft } from "./todos";
 import type { TodoItem } from "./types";
 
 const todo = (id: string, extra: Partial<TodoItem> = {}): TodoItem => ({
@@ -90,17 +90,7 @@ describe("详情页稀疏补丁", () => {
     item: TodoItem,
     extra: Partial<TodoDetailDraft> = {},
   ): TodoDetailDraft => ({
-    title: item.title,
-    parent_id: item.parent_id ?? "",
-    notes: item.notes,
-    due_date: item.due_date ?? "",
-    due_time: item.due_time ?? "",
-    repeat_rule: item.repeat_rule ?? "",
-    duration_minutes: item.duration_minutes?.toString() ?? "",
-    ...leadDraftFor(item.reminder_lead_seconds),
-    priority: item.priority,
-    tags: item.tags.join(", "),
-    manual_complete: item.manual_complete === true,
+    ...draftFromTodo(item),
     ...extra,
   });
 

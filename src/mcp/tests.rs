@@ -818,7 +818,7 @@ fn golden_data_inventory() {
             "foreground": {"status": "ok", "day_count": 2, "first_date": "2026-12-29", "last_date": "2026-12-30"},
             "network": {"status": "ok", "day_count": 2, "first_date": "2026-12-29", "last_date": "2026-12-30"},
             "sessions": {"status": "ok", "session_count": 1},
-            "todos": {"status": "ok", "item_count": 10, "active_count": 8, "archived_count": 1, "file_version": 10, "supported_version": 10},
+            "todos": {"status": "ok", "item_count": 10, "active_count": 8, "archived_count": 1, "file_version": 11, "supported_version": 11},
             "meetings": {"status": "ok", "item_count": 2, "file_version": 4, "supported_version": 4},
         },
         "schemas": {
@@ -827,7 +827,7 @@ fn golden_data_inventory() {
             "foreground": {"status": "ok", "user_version": 0},
             "network": {"status": "ok", "user_version": 0},
             "sessions": {"status": "ok", "user_version": 0},
-            "todos": {"status": "ok", "format": "json", "file_version": 10, "supported_version": 10},
+            "todos": {"status": "ok", "format": "json", "file_version": 11, "supported_version": 11},
             "meetings": {"status": "ok", "format": "json", "file_version": 4, "supported_version": 4},
         },
         "gaps": {
@@ -1052,7 +1052,7 @@ fn schema_too_new_and_corrupt_files_fail_closed() {
     // JSON schema versions newer than supported.
     let temp = TempDir::new("too-new-todos");
     write_fixture(temp.path());
-    fs::write(temp.path().join("todos.json"), r#"{"version":11,"items":[]}"#).unwrap();
+    fs::write(temp.path().join("todos.json"), r#"{"version":12,"items":[]}"#).unwrap();
     assert_eq!(
         tool_err("get_day_summary", json!({"date": "2026-12-30"}), temp.path(), clock).code,
         "schema_too_new"

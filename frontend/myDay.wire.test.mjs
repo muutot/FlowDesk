@@ -31,7 +31,7 @@ const appRs = fs.readFileSync(
 
 describe("我的今天接线", () => {
   it("加入今天写入条目的 planned_date：Rust 模型、IPC 命令与前端 service 一致", () => {
-    expect(todoRs).toContain("pub const TODO_SCHEMA_VERSION: u32 = 10;");
+    expect(todoRs).toContain("pub const TODO_SCHEMA_VERSION: u32 = 11;");
     expect(todoRs).toContain("pub planned_date: Option<String>,");
     expect(todoRs).toContain("pub planned_date: Option<Option<String>>,");
     expect(todoRs).toContain("pub fn list_planned(&self) -> Vec<TodoItem>");

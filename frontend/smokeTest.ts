@@ -436,6 +436,109 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       afterArchiveRestore.some(
         (item) => item.id === archiveCandidate.id && item.archived,
       );
+    // v11 recurrence round trip over IPC: create carries rule/template fields,
+    // completing generates one next occurrence, reopening and re-completing is
+    // idempotent, a "this only" edit preserves the series template, and
+    // last-day monthly rules store no day anchor.
+    const smokeToday = new Date();
+    const dayKey = (date: Date) =>
+      `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(
+        date.getDate(),
+      ).padStart(2, "0")}`;
+    const recurrenceStart = dayKey(smokeToday);
+    const recurrenceNext = dayKey(
+      new Date(
+        smokeToday.getFullYear(),
+        smokeToday.getMonth(),
+        smokeToday.getDate() + 1,
+      ),
+    );
+    const recurrenceUntil = dayKey(
+      new Date(
+        smokeToday.getFullYear(),
+        smokeToday.getMonth(),
+        smokeToday.getDate() + 2,
+      ),
+    );
+    const recurring = await service.createTodo({
+      title: "重复冒烟",
+      notes: "模板备注",
+      due_date: recurrenceStart,
+      repeat_rule: "daily",
+      repeat_basis: "due",
+      repeat_catch_up: "keep_all",
+      repeat_until: recurrenceUntil,
+      repeat_count: 3,
+      duration_minutes: 15,
+      reminder_lead_seconds: 300,
+      priority: 2,
+      tags: ["重复"],
+    });
+    const recurrenceDone = await service.setTodoDone(recurring.id, true);
+    const seriesAfterFirst = (await service.listAllTodos()).filter(
+      (item) => item.recurrence_series_id === recurring.recurrence_series_id,
+    );
+    const generatedNext = seriesAfterFirst.find(
+      (item) => item.recurrence_index === 2,
+    );
+    const reopened = await service.setTodoDone(recurring.id, false);
+    const recompleted = await service.setTodoDone(recurring.id, true);
+    const seriesAfterRepeat = (await service.listAllTodos()).filter(
+      (item) => item.recurrence_series_id === recurring.recurrence_series_id,
+    );
+    const nextCopies = seriesAfterRepeat.filter(
+      (item) => item.recurrence_index === 2,
+    );
+    const scopedEdit = generatedNext
+      ? await service.updateTodo(generatedNext.id, {
+          title: "仅本次",
+          recurrence_scope: "this",
+        })
+      : null;
+    const monthlyLast = await service.createTodo({
+      title: "月末重复冒烟",
+      due_date: "2026-01-31",
+      repeat_rule: "monthly",
+      repeat_month_mode: "last_day",
+      repeat_catch_up: "wait_done",
+      repeat_paused: true,
+    });
+    const monthlyLastOk =
+      monthlyLast.repeat_month_mode === "last_day" &&
+      monthlyLast.recurrence_anchor_day === null &&
+      monthlyLast.repeat_interval === 1 &&
+      monthlyLast.repeat_catch_up === "wait_done" &&
+      monthlyLast.repeat_paused === true;
+    for (const item of seriesAfterRepeat) await service.deleteTodo(item.id);
+    await service.deleteTodo(monthlyLast.id);
+    const recurrenceRemaining = (await service.listAllTodos()).filter(
+      (item) => item.recurrence_series_id === recurring.recurrence_series_id,
+    ).length;
+    const recurrenceOk =
+      recurring.repeat_rule === "daily" &&
+      recurring.repeat_interval === 1 &&
+      recurring.repeat_basis === null &&
+      recurring.repeat_catch_up === null &&
+      recurring.repeat_until === recurrenceUntil &&
+      recurring.repeat_count === 3 &&
+      recurring.recurrence_series_id === recurring.id &&
+      recurring.recurrence_index === 1 &&
+      recurring.recurrence_cursor_date === recurrenceStart &&
+      recurring.recurrence_template?.title === "重复冒烟" &&
+      recurring.recurrence_template?.notes === "模板备注" &&
+      recurrenceDone.item.done &&
+      generatedNext?.due_date === recurrenceNext &&
+      generatedNext?.recurrence_index === 2 &&
+      generatedNext?.recurrence_series_id === recurring.recurrence_series_id &&
+      generatedNext?.recurrence_template?.title === "重复冒烟" &&
+      reopened.item.done === false &&
+      recompleted.item.done === true &&
+      nextCopies.length === 1 &&
+      seriesAfterRepeat.length === 2 &&
+      scopedEdit?.title === "仅本次" &&
+      scopedEdit?.recurrence_template?.title === "重复冒烟" &&
+      monthlyLastOk &&
+      recurrenceRemaining === 0;
     const todos = {
       ok:
         createdFirst.title === "写周报" &&
@@ -521,7 +624,8 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
         reorderOk &&
         reparentOk &&
         importOk &&
-        archiveSnapshotOk,
+        archiveSnapshotOk &&
+        recurrenceOk,
       created: [createdFirst, createdSecond],
       patched,
       plannedAfterSet: plannedAfterSet.length,
@@ -566,6 +670,13 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       importedTodoCount,
       restoredImportCount,
       importOk,
+      recurrenceOk,
+      recurrence: {
+        generatedDue: generatedNext?.due_date ?? null,
+        nextCopies: nextCopies.length,
+        scopedTemplateTitle: scopedEdit?.recurrence_template?.title ?? null,
+        monthlyLastMode: monthlyLast.repeat_month_mode ?? null,
+      },
       archiveSnapshotCount,
       clearedArchivedWithSnapshot,
       restoredArchiveCount,

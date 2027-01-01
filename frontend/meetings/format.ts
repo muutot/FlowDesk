@@ -1,10 +1,8 @@
 import { dateKey, isValidDateKey, shiftDate } from "../lib";
 import type { MeetingItem } from "../types";
+import { defaultRecurrenceRule, describeRecurrence } from "../recurrence";
 import { meetingWeekdayLabel, pad } from "./dates";
-import {
-  MEETING_WEEKDAYS,
-  type MeetingRepeatSpec,
-} from "./model";
+import type { MeetingRepeatSpec } from "./model";
 
 /** Title of one occurrence: one-off meetings keep their plain title. */
 export function meetingOccurrenceLabel(
@@ -53,44 +51,17 @@ export function meetingDurationLabel(minutes: number): string {
   return `${minutes} 分钟`;
 }
 
-function weekdayListLabel(weekdays: number[]): string {
-  const labels = Array.from(new Set(weekdays))
-    .filter((day) => Number.isInteger(day) && day >= 1 && day <= 7)
-    .sort((a, b) => a - b)
-    .map((day) => MEETING_WEEKDAYS[day - 1].label);
-  return labels.length ? labels.join("、") : "未选择日期";
-}
-
-/** Human summary of the repeat rule, including its end date when set. */
+/** Human summary of the repeat rule via the shared recurrence copy helper. */
 export function meetingRepeatLabel(spec: MeetingRepeatSpec): string {
-  let text: string;
-  switch (spec.repeat) {
-    case "daily":
-      text =
-        spec.repeat_interval === 1 ? "每天" : `每 ${spec.repeat_interval} 天`;
-      break;
-    case "weekly":
-      text =
-        spec.repeat_interval === 1
-          ? `每${weekdayListLabel(spec.repeat_weekdays)}`
-          : `每 ${spec.repeat_interval} 周 · ${weekdayListLabel(spec.repeat_weekdays)}`;
-      break;
-    case "monthly": {
-      const day = isValidDateKey(spec.date)
-        ? Number(spec.date.slice(8, 10))
-        : 1;
-      text =
-        spec.repeat_interval === 1
-          ? `每月 ${day} 日`
-          : `每 ${spec.repeat_interval} 个月 · 每月 ${day} 日`;
-      break;
-    }
-    default:
-      return "单次会议";
-  }
-  if (spec.repeat_until)
-    return `${text} · 至 ${spec.repeat_until.replaceAll("-", ".")}`;
-  return text;
+  if (spec.repeat === "none") return "单次会议";
+  const rule = defaultRecurrenceRule(spec.repeat);
+  rule.interval = spec.repeat_interval;
+  rule.weekdays = [...spec.repeat_weekdays];
+  rule.anchorDay = isValidDateKey(spec.date)
+    ? Number(spec.date.slice(8, 10))
+    : 1;
+  rule.until = spec.repeat_until || null;
+  return describeRecurrence(rule, { style: "meeting" });
 }
 
 function localDateParts(date: string): { y: number; m: number; d: number } {

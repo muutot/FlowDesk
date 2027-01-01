@@ -117,36 +117,42 @@ pub(super) fn set_done(store: &TodoStore, id: &str, done: bool) -> Result<TodoDo
             Vec::new()
         };
         let mut generated_occurrence = false;
+        let generation_now = Local::now();
+        let today = generation_now.date_naive();
         for root in completed_roots {
-            let (Some(rule), Some(date)) = (root.repeat_rule.as_deref(), root.due_date.as_deref()) else {
+            if root.repeat_rule.is_none() {
+                continue;
+            }
+            let next_index = root
+                .recurrence_index
+                .unwrap_or(1)
+                .max(1)
+                .saturating_add(1);
+            let series_id = root
+                .recurrence_series_id
+                .clone()
+                .unwrap_or_else(|| root.id.clone());
+            // Stable series identity + occurrence index is the idempotency key:
+            // reopening and re-completing an occurrence must not open another
+            // copy of the same next cycle.
+            if next.iter().any(|item| {
+                item.recurrence_series_id.as_deref() == Some(series_id.as_str())
+                    && item.recurrence_index == Some(next_index)
+            }) {
+                continue;
+            }
+            let Some(next_date) = next_due_for_item(&root, today) else {
                 continue;
             };
-            let anchor_day = if rule == "monthly" {
-                root.recurrence_anchor_day.or_else(|| {
-                    NaiveDate::parse_from_str(date, "%Y-%m-%d")
-                        .ok()
-                        .map(|d| d.day())
-                })
-            } else {
-                None
-            };
-            let Some(next_date) = next_occurrence(date, rule, anchor_day) else {
-                continue;
-            };
+            let next_date = next_date.format("%Y-%m-%d").to_string();
             let seq = store.seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            let mut occurrence = root.clone();
-            occurrence.id = format!("t{}-{}", Local::now().timestamp_millis(), seq);
-            occurrence.done = false;
-            occurrence.archived = false;
-            occurrence.done_at = None;
-            occurrence.created_at = Local::now().to_rfc3339();
-            occurrence.due_date = Some(next_date);
-            occurrence.recurrence_anchor_day = anchor_day;
-            // The finished occurrence keeps its planned day so that day's plan
-            // still shows it; the next cycle starts unplanned until the user
-            // adds it to a day.
-            occurrence.planned_date = None;
-            occurrence.progress = Vec::new();
+            let occurrence = build_generated_occurrence(
+                &root,
+                &next_date,
+                next_index,
+                format!("t{}-{}", generation_now.timestamp_millis(), seq),
+                &now,
+            );
             next.push(occurrence);
             generated_occurrence = true;
         }

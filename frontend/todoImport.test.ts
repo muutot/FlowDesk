@@ -105,8 +105,14 @@ describe("待办导入预览", () => {
     expect(() => previewTodoImportText('{"version":1.5,"items":[]}')).toThrow(
       "版本不支持",
     );
-    expect(() => previewTodoImportText('{"version":11,"items":[]}')).toThrow(
+    expect(() => previewTodoImportText('{"version":12,"items":[]}')).toThrow(
       "版本不支持",
     );
+    expect(previewTodoImportText('{"version":11,"items":[]}')).toEqual({
+      version: 11,
+      top_level: 0,
+      children: 0,
+      total: 0,
+    });
   });
 });

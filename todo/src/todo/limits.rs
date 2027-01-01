@@ -27,7 +27,12 @@ pub const MAX_PROGRESS_ENTRIES: usize = 200;
 pub const MAX_PROGRESS_CHARS: usize = 500;
 
 /// Highest stamp any released build has written (the 3.4.0 export used 5).
-pub(super) const MAX_KNOWN_TODO_VERSION: u32 = 10;
+pub(super) const MAX_KNOWN_TODO_VERSION: u32 = 11;
+
+/// Same bounds as `flowdesk_common::recurrence`; kept here for error text and
+/// validation without exposing the common module through the public API.
+pub(super) const MAX_REPEAT_INTERVAL: u32 = 99;
+pub(super) const MAX_REPEAT_COUNT: u32 = 999;
 
 /// Largest per-task early reminder, in seconds (one day). Shared by input
 /// validation and by the repair of values an earlier build corrupted.

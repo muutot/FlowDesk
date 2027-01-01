@@ -2,12 +2,14 @@ import type { TodoItem } from "../../types";
 import { dateKey } from "../../lib";
 import {
   compareTodoBySavedOrder,
+  todoRecurrenceRule,
   validateDueDate,
   validateDueTime,
   validatePlannedDate,
   validateTags,
   validateTodoRepeat,
 } from "../../todos";
+import { nextRecurrenceDate } from "../../recurrence";
 import type { MyDayState } from "../../myDay";
 import type { TodoSavedFilter } from "../../savedFilters";
 
@@ -109,55 +111,19 @@ export function cleanDemoRepeat(
   return rule;
 }
 
-function shiftDemoIsoDate(date: string, days: number): string | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  if (!match) return null;
-  const probe = new Date(0);
-  probe.setUTCFullYear(
-    Number(match[1]),
-    Number(match[2]) - 1,
-    Number(match[3]) + days,
-  );
-  const year = probe.getUTCFullYear();
-  if (year < 1 || year > 9999) return null;
-  return `${String(year).padStart(4, "0")}-${String(
-    probe.getUTCMonth() + 1,
-  ).padStart(2, "0")}-${String(probe.getUTCDate()).padStart(2, "0")}`;
-}
-
-function demoDaysInMonth(year: number, month: number): number {
-  if (month === 2) {
-    const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
-    return leap ? 29 : 28;
-  }
-  return [31, 0, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-}
-
-/** Next due date for a completed recurring root, mirroring `next_occurrence`
- *  in src/todo.rs (monthly uses the stored anchor day when available). */
+/** Legacy next-date helper, now backed by the shared recurrence engine. */
 export function nextDemoOccurrenceDate(
   date: string,
   rule: string,
   anchorDay: number | null,
 ): string | null {
-  if (rule === "daily") return shiftDemoIsoDate(date, 1);
-  if (rule === "weekly") return shiftDemoIsoDate(date, 7);
-  if (rule !== "monthly") return null;
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = Number(match[3]);
-  const nextYear = month === 12 ? year + 1 : year;
-  const nextMonth = month === 12 ? 1 : month + 1;
-  if (nextYear > 9999) return null;
-  const anchor =
-    anchorDay !== null && anchorDay >= 1 && anchorDay <= 31 ? anchorDay : day;
-  const nextDay = Math.min(anchor, demoDaysInMonth(nextYear, nextMonth));
-  return `${String(nextYear).padStart(4, "0")}-${String(nextMonth).padStart(
-    2,
-    "0",
-  )}-${String(nextDay).padStart(2, "0")}`;
+  const shared = todoRecurrenceRule({
+    repeat_rule: rule,
+    due_date: date,
+    recurrence_anchor_day: anchorDay,
+  });
+  if (!shared) return null;
+  return nextRecurrenceDate(shared, date, date, 1, date);
 }
 
 export function demoItem(
@@ -177,6 +143,20 @@ export function demoItem(
     due_time: null,
     planned_date: null,
     repeat_rule: null,
+    repeat_interval: 1,
+    repeat_weekdays: [],
+    repeat_month_mode: null,
+    repeat_month_nth: null,
+    repeat_month_weekday: null,
+    repeat_basis: null,
+    repeat_catch_up: null,
+    repeat_until: null,
+    repeat_count: null,
+    repeat_paused: false,
+    recurrence_series_id: null,
+    recurrence_index: null,
+    recurrence_cursor_date: null,
+    recurrence_template: null,
     duration_minutes: null,
     reminder_lead_seconds: null,
     priority: 0,

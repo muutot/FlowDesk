@@ -38,13 +38,13 @@ export async function exportTodosMarkdown(
 }
 
 /** Export the whole todo list to a user-chosen JSON file (desktop) or a
- * browser download. The text uses the same v10 file format as todos.json. */
+ * browser download. The text uses the same v11 file format as todos.json. */
 export async function exportTodosFile(): Promise<boolean> {
   const name =
     "flowdesk-todos-" + new Date().toISOString().slice(0, 10) + ".json";
   const text = desktop
     ? await invoke<string>("export_todos")
-    : JSON.stringify({ version: 10, items: await listAllTodos() }, null, 2);
+    : JSON.stringify({ version: 11, items: await listAllTodos() }, null, 2);
   if (!desktop) {
     download(text, name, "application/json");
     return true;

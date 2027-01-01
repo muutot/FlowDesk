@@ -146,14 +146,7 @@ pub(super) fn validate_import_items(items: &mut [TodoItem]) -> Result<(), String
             item.parent_id.is_some(),
         )?;
         item.due_time = clean_due_time(item.due_time.as_deref(), item.due_date.as_deref())?;
-        if let Some(day) = item.recurrence_anchor_day {
-            if !(1..=31).contains(&day) {
-                return Err("重复锚点日期无效".to_string());
-            }
-            if item.repeat_rule.as_deref() != Some("monthly") || item.due_date.is_none() {
-                return Err("重复锚点只能用于有截止日期的每月重复待办".to_string());
-            }
-        }
+        clean_recurrence_fields(item)?;
         if item.progress.len() > MAX_PROGRESS_ENTRIES {
             return Err(ERR_TOO_MANY_PROGRESS.to_string());
         }
@@ -236,7 +229,8 @@ pub(super) fn check_limits(items: &[TodoItem]) -> Result<(), String> {
 /// layout (identical apart from fields that gained defaults); v5 was stamped
 /// only by the 3.4.0 export and has that same layout. v6 adds `sort_order`,
 /// v7 adds `recurrence_anchor_day`, v8 adds `manual_complete`, v9 adds
-/// `archived`, v10 adds `planned_date`. Anything above is a file from a build
+/// `archived`, v10 adds `planned_date`, v11 adds the recurrence upgrade fields.
+/// Anything above is a file from a build
 /// that knows more than this one.
 pub(super) fn version_supported(version: u32) -> bool {
     (1..=MAX_KNOWN_TODO_VERSION).contains(&version)
@@ -285,9 +279,27 @@ pub(super) fn repair_loaded_items(items: &mut [TodoItem]) {
         if item.recurrence_anchor_day.is_none()
             && item.repeat_rule.as_deref() == Some("monthly")
             && item.due_date.is_some()
+            && !matches!(
+                item.repeat_month_mode.as_deref().map(str::trim),
+                Some("nth_weekday" | "last_day")
+            )
         {
             item.recurrence_anchor_day =
                 monthly_anchor(&item.repeat_rule, item.due_date.as_deref());
+        }
+        if item.repeat_rule.is_some() {
+            if item.recurrence_series_id.is_none() {
+                item.recurrence_series_id = Some(item.id.clone());
+            }
+            if item.recurrence_index.is_none() {
+                item.recurrence_index = Some(1);
+            }
+            if item.recurrence_cursor_date.is_none() {
+                item.recurrence_cursor_date = item.due_date.clone();
+            }
+            if item.recurrence_template.is_none() {
+                item.recurrence_template = Some(TodoRecurrenceTemplate::from_item(item));
+            }
         }
     }
 }

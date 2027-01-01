@@ -6,11 +6,13 @@ import type {
   TodoSummary,
 } from "../../types";
 import {
+  cleanTodoRecurrenceItem,
   reparentTodoError,
   todoStats,
   validateTodoDuration,
   validateTodoNotes,
   validateTodoProgress,
+  validateTodoRecurrenceOptions,
   validateTodoRepeat,
   validateTodoTitle,
 } from "../../todos";
@@ -24,8 +26,13 @@ import {
   demoFixtures,
   demoItem,
   localStamp,
-  nextDemoOccurrenceDate,
 } from "./todoFixtures";
+import {
+  applyDemoRecurrenceUpdate,
+  demoRecurrenceScope,
+  demoRulePatchPresent,
+  generateDemoNextOccurrence,
+} from "./todoRecurrence";
 
 export function demoListTodos(): TodoItem[] {
   return demoActiveOrder(
@@ -135,6 +142,11 @@ export function demoCreateTodo(input: TodoInput): TodoItem {
     due.due_date,
     parentId !== null,
   );
+  const recurrenceError = validateTodoRecurrenceOptions(
+    { ...input, repeat_rule: repeatRule },
+    due.due_date,
+  );
+  if (recurrenceError) throw new Error(recurrenceError);
   const tags = cleanDemoTags(input.tags ?? []);
   const store = demoFixtures();
   // Several in-memory creates can land in the same millisecond; keep their
@@ -152,10 +164,16 @@ export function demoCreateTodo(input: TodoInput): TodoItem {
     due_time: due.due_time,
     planned_date: cleanDemoPlanned(input.planned_date),
     repeat_rule: repeatRule,
-    recurrence_anchor_day:
-      repeatRule === "monthly" && due.due_date
-        ? Number(due.due_date.slice(8, 10))
-        : null,
+    repeat_interval: input.repeat_interval ?? 1,
+    repeat_weekdays: input.repeat_weekdays ?? [],
+    repeat_month_mode: input.repeat_month_mode ?? null,
+    repeat_month_nth: input.repeat_month_nth ?? null,
+    repeat_month_weekday: input.repeat_month_weekday ?? null,
+    repeat_basis: input.repeat_basis ?? null,
+    repeat_catch_up: input.repeat_catch_up ?? null,
+    repeat_until: input.repeat_until ?? null,
+    repeat_count: input.repeat_count ?? null,
+    repeat_paused: input.repeat_paused ?? false,
     duration_minutes: input.duration_minutes ?? null,
     reminder_lead_seconds: input.reminder_lead_seconds ?? null,
     priority: input.priority ?? 0,
@@ -164,6 +182,7 @@ export function demoCreateTodo(input: TodoInput): TodoItem {
     // New items require manual completion by default, matching the Rust store.
     manual_complete: input.manual_complete ?? true,
   });
+  cleanTodoRecurrenceItem(item);
   if (item.parent_id) {
     // New sub-items go to the top of their sibling group, mirroring the
     // Rust store: existing siblings shift down one slot.
@@ -186,33 +205,50 @@ export function demoUpdateTodo(id: string, patch: TodoPatch): TodoItem {
   const store = demoFixtures();
   const item = store.find((i) => i.id === id);
   if (!item) throw new Error("待办不存在");
+  const scope = demoRecurrenceScope(patch.recurrence_scope);
+  if (scope === "this" && demoRulePatchPresent(patch)) {
+    throw new Error("仅本次编辑不能修改重复规则，请选择本次及以后");
+  }
+  const current: TodoItem = {
+    ...item,
+    tags: [...item.tags],
+    repeat_weekdays: [...(item.repeat_weekdays ?? [])],
+    recurrence_template: item.recurrence_template
+      ? {
+          ...item.recurrence_template,
+          tags: [...item.recurrence_template.tags],
+          repeat_weekdays: [...item.recurrence_template.repeat_weekdays],
+        }
+      : null,
+  };
   const parentPatch = patch.parent_id;
   const nextParent =
     typeof parentPatch === "string" && parentPatch.trim()
       ? parentPatch.trim()
       : parentPatch === undefined
-        ? item.parent_id
+        ? current.parent_id
         : null;
-  const title = patch.title === undefined ? item.title : patch.title.trim();
+  const title = patch.title === undefined ? current.title : patch.title.trim();
   if (patch.title !== undefined) {
     const error = validateTodoTitle(title);
     if (error) throw new Error(error);
   }
-  const notes = patch.notes === undefined ? item.notes : patch.notes.trim();
+  const notes = patch.notes === undefined ? current.notes : patch.notes.trim();
   if (patch.notes !== undefined) {
     const error = validateTodoNotes(notes);
     if (error) throw new Error(error);
   }
-  const tags = patch.tags === undefined ? item.tags : cleanDemoTags(patch.tags);
+  const tags =
+    patch.tags === undefined ? current.tags : cleanDemoTags(patch.tags);
   const due = cleanDemoDue(
     patch.due_date,
     patch.due_time,
-    item.due_date,
-    item.due_time,
+    current.due_date,
+    current.due_time,
   );
   const nextRepeat =
     patch.repeat_rule === undefined
-      ? item.repeat_rule
+      ? current.repeat_rule
       : cleanDemoRepeat(patch.repeat_rule, due.due_date, nextParent !== null);
   const repeatError = validateTodoRepeat(
     nextRepeat,
@@ -220,13 +256,53 @@ export function demoUpdateTodo(id: string, patch: TodoPatch): TodoItem {
     nextParent !== null,
   );
   if (repeatError) throw new Error(repeatError);
-  if (nextParent !== item.parent_id) {
+  if (nextParent !== current.parent_id) {
     const bad = reparentTodoError(store, id, nextParent, nextRepeat);
     if (bad) throw new Error(bad);
   }
-  const scheduleChanged =
-    due.due_date !== item.due_date || nextRepeat !== item.repeat_rule;
-  if (nextParent !== item.parent_id) {
+  const updated: TodoItem = {
+    ...current,
+    tags: [...current.tags],
+    repeat_weekdays: [...(current.repeat_weekdays ?? [])],
+    recurrence_template: current.recurrence_template
+      ? {
+          ...current.recurrence_template,
+          tags: [...current.recurrence_template.tags],
+          repeat_weekdays: [...current.recurrence_template.repeat_weekdays],
+        }
+      : null,
+  };
+  updated.title = title;
+  updated.notes = notes;
+  updated.tags = tags;
+  updated.due_date = due.due_date;
+  updated.due_time = due.due_time;
+  if (patch.priority !== undefined) updated.priority = patch.priority;
+  if (patch.duration_minutes !== undefined) {
+    if (patch.duration_minutes !== null) {
+      const error = validateTodoDuration(String(patch.duration_minutes));
+      if (error) throw new Error(error);
+    }
+    updated.duration_minutes = patch.duration_minutes;
+  }
+  if (patch.reminder_lead_seconds !== undefined)
+    updated.reminder_lead_seconds = patch.reminder_lead_seconds;
+  if (patch.manual_complete !== undefined)
+    updated.manual_complete = patch.manual_complete;
+  if (patch.planned_date !== undefined)
+    updated.planned_date = cleanDemoPlanned(patch.planned_date);
+
+  const removed = applyDemoRecurrenceUpdate({
+    items: store,
+    current,
+    updated,
+    patch,
+    dueDate: due.due_date,
+    isChild: nextParent !== null,
+    scope,
+  });
+
+  if (nextParent !== current.parent_id) {
     if (nextParent) {
       // Same rule as the Rust store and createTodo: the moved row takes slot
       // 0 and existing siblings shift down one slot.
@@ -239,43 +315,20 @@ export function demoUpdateTodo(id: string, patch: TodoPatch): TodoItem {
           };
         }
       }
-      item.parent_id = nextParent;
-      item.sort_order = 0;
+      updated.parent_id = nextParent;
+      updated.sort_order = 0;
     } else {
-      item.parent_id = null;
-      item.sort_order = null;
+      updated.parent_id = null;
+      updated.sort_order = null;
     }
   }
-  item.title = title;
-  item.notes = notes;
-  item.tags = tags;
-  item.due_date = due.due_date;
-  item.due_time = due.due_time;
-  item.repeat_rule = nextRepeat;
-  if (
-    scheduleChanged ||
-    item.recurrence_anchor_day == null ||
-    nextRepeat !== "monthly"
-  )
-    item.recurrence_anchor_day =
-      nextRepeat === "monthly" && due.due_date
-        ? Number(due.due_date.slice(8, 10))
-        : null;
-  if (patch.priority !== undefined) item.priority = patch.priority;
-  if (patch.duration_minutes !== undefined) {
-    if (patch.duration_minutes !== null) {
-      const error = validateTodoDuration(String(patch.duration_minutes));
-      if (error) throw new Error(error);
-    }
-    item.duration_minutes = patch.duration_minutes;
+  const position = store.indexOf(item);
+  if (position >= 0) store[position] = updated;
+  if (removed.size > 0) {
+    const next = store.filter((entry) => !removed.has(entry.id));
+    store.splice(0, store.length, ...next);
   }
-  if (patch.reminder_lead_seconds !== undefined)
-    item.reminder_lead_seconds = patch.reminder_lead_seconds;
-  if (patch.manual_complete !== undefined)
-    item.manual_complete = patch.manual_complete;
-  if (patch.planned_date !== undefined)
-    item.planned_date = cleanDemoPlanned(patch.planned_date);
-  return item;
+  return updated;
 }
 
 export function demoSetTodoDone(id: string, done: boolean): TodoDoneResult {
@@ -336,39 +389,7 @@ export function demoSetTodoDone(id: string, done: boolean): TodoDoneResult {
         !entry.parent_id && entry.done && rootWasDone.get(entry.id) === false,
     );
     for (const root of completedRoots) {
-      if (!root.repeat_rule || !root.due_date) continue;
-      const anchorDay =
-        root.repeat_rule === "monthly"
-          ? (root.recurrence_anchor_day ?? Number(root.due_date.slice(8, 10)))
-          : null;
-      const nextDate = nextDemoOccurrenceDate(
-        root.due_date,
-        root.repeat_rule,
-        anchorDay,
-      );
-      if (!nextDate) continue;
-      const idBase = "demo-" + now.getTime();
-      let nextId = idBase;
-      let suffix = 0;
-      while (items.some((entry) => entry.id === nextId)) {
-        suffix += 1;
-        nextId = `${idBase}-${suffix}`;
-      }
-      items.push({
-        ...root,
-        id: nextId,
-        done: false,
-        archived: false,
-        done_at: null,
-        created_at: localStamp(now),
-        due_date: nextDate,
-        // The finished occurrence keeps its planned day; the next cycle
-        // starts unplanned like the Rust store.
-        planned_date: null,
-        recurrence_anchor_day: anchorDay,
-        progress: [],
-        tags: [...root.tags],
-      });
+      generateDemoNextOccurrence(items, root, now);
     }
   }
   return { item, cascaded };

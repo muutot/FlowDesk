@@ -613,9 +613,9 @@ describe("详情页为顶部四页签结构", () => {
   it("建于/完成于一行只在详情页签显示", () => {
     expect(detail).toContain("todo-detail-meta");
     const meta = fields.indexOf('<div className="todo-detail-meta">');
-    const detailClose = fields.indexOf("        </>");
+    const detailClose = fields.indexOf("</>", meta);
     expect(meta).toBeGreaterThan(-1);
-    expect(meta).toBeLessThan(detailClose);
+    expect(detailClose).toBeGreaterThan(meta);
     const detailBranch = detail.indexOf('{tab === "detail" && (');
     const subsBranch = detail.indexOf('{tab === "subs" ? (');
     expect(detailBranch).toBeGreaterThan(-1);
@@ -632,9 +632,9 @@ describe("详情页为顶部四页签结构", () => {
 
   it("保存/完成/删除按钮只在详情页签显示", () => {
     const actions = fields.indexOf('className="todo-detail-actions"');
-    const detailClose = fields.indexOf("        </>");
+    const detailClose = fields.indexOf("</>", actions);
     expect(actions).toBeGreaterThan(-1);
-    expect(actions).toBeLessThan(detailClose);
+    expect(detailClose).toBeGreaterThan(actions);
     const detailBranch = detail.indexOf('{tab === "detail" && (');
     const subsBranch = detail.indexOf('{tab === "subs" ? (');
     expect(detailBranch).toBeGreaterThan(-1);

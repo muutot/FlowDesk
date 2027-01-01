@@ -473,7 +473,30 @@ export type Page =
   | "settings";
 /** One appended progress note on a todo. */
 export type TodoProgress = { at: string; text: string };
-/** One local todo. Mirrors the Rust `todo::TodoItem` wire shape (v10). */
+/** Series-level content and rule snapshot copied into generated occurrences. */
+export type TodoRecurrenceTemplate = {
+  title: string;
+  notes: string;
+  due_time: string | null;
+  duration_minutes: number | null;
+  reminder_lead_seconds: number | null;
+  priority: number;
+  tags: string[];
+  manual_complete: boolean;
+  repeat_rule: string | null;
+  repeat_interval: number;
+  repeat_weekdays: number[];
+  recurrence_anchor_day: number | null;
+  repeat_month_mode: string | null;
+  repeat_month_nth: number | null;
+  repeat_month_weekday: number | null;
+  repeat_basis: string | null;
+  repeat_catch_up: string | null;
+  repeat_until: string | null;
+  repeat_count: number | null;
+  repeat_paused: boolean;
+};
+/** One local todo. Mirrors the Rust `todo::TodoItem` wire shape (v11). */
 export type TodoItem = {
   id: string;
   title: string;
@@ -489,6 +512,34 @@ export type TodoItem = {
    *  Completed rows keep it so that day's plan can still show them. */
   planned_date?: string | null;
   repeat_rule: string | null;
+  /** Every N days/weeks/months (1–99); older rows default to 1. */
+  repeat_interval?: number;
+  /** Monday=1 … Sunday=7; only for weekly rules, empty keeps the anchor day. */
+  repeat_weekdays?: number[];
+  /** "day" | "nth_weekday" | "last_day"; null/absent means day. */
+  repeat_month_mode?: string | null;
+  /** 1–5; 5 uses the last matching weekday when a month has only four. */
+  repeat_month_nth?: number | null;
+  /** Monday=1 … Sunday=7 for nth_weekday. */
+  repeat_month_weekday?: number | null;
+  /** "due" | "completion"; null/absent means due. */
+  repeat_basis?: string | null;
+  /** "keep_all" | "latest_only" | "wait_done"; null/absent means keep_all. */
+  repeat_catch_up?: string | null;
+  /** Inclusive final schedule date (YYYY-MM-DD), or null for no date end. */
+  repeat_until?: string | null;
+  /** Total occurrences including the first (1–999), or null for endless. */
+  repeat_count?: number | null;
+  /** Paused series stay visible but stop generating next occurrences. */
+  repeat_paused?: boolean;
+  /** Stable id shared by every occurrence of one series. */
+  recurrence_series_id?: string | null;
+  /** 1-based occurrence index within the series. */
+  recurrence_index?: number | null;
+  /** Scheduled date this occurrence occupies before a this-only due override. */
+  recurrence_cursor_date?: string | null;
+  /** Series-level content/rule snapshot used when generating the next cycle. */
+  recurrence_template?: TodoRecurrenceTemplate | null;
   /** Day of month (1–31) kept by monthly series across short months. */
   recurrence_anchor_day?: number | null;
   /** Planned duration in minutes; null means a single point in time. */
@@ -532,6 +583,16 @@ export type TodoInput = {
   due_time?: string | null;
   planned_date?: string | null;
   repeat_rule?: string | null;
+  repeat_interval?: number;
+  repeat_weekdays?: number[];
+  repeat_month_mode?: string | null;
+  repeat_month_nth?: number | null;
+  repeat_month_weekday?: number | null;
+  repeat_basis?: string | null;
+  repeat_catch_up?: string | null;
+  repeat_until?: string | null;
+  repeat_count?: number | null;
+  repeat_paused?: boolean;
   duration_minutes?: number | null;
   reminder_lead_seconds?: number | null;
   priority?: number;
@@ -549,6 +610,18 @@ export type TodoPatch = {
   /** `null` clears the planned day (移出今天); omitted leaves it alone. */
   planned_date?: string | null;
   repeat_rule?: string | null;
+  repeat_interval?: number;
+  repeat_weekdays?: number[];
+  repeat_month_mode?: string | null;
+  repeat_month_nth?: number | null;
+  repeat_month_weekday?: number | null;
+  repeat_basis?: string | null;
+  repeat_catch_up?: string | null;
+  repeat_until?: string | null;
+  repeat_count?: number | null;
+  repeat_paused?: boolean;
+  /** "this" edits only this occurrence; omitted/"future" edits the series. */
+  recurrence_scope?: "this" | "future";
   duration_minutes?: number | null;
   reminder_lead_seconds?: number | null;
   priority?: number;

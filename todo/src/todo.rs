@@ -84,10 +84,14 @@ pub use limits::{
 /// v9 adds `archived` so completed rows stay separate from rows the user has
 /// explicitly archived (older completed rows load as completed, not archived);
 /// v10 adds `planned_date` so 加入今天 records the planned calendar day on the
-/// item itself (older files load without a planned date).
+/// item itself (older files load without a planned date); v11 adds the
+/// recurrence upgrade fields (interval, weekly weekday mask, monthly layout,
+/// completion basis, catch-up policy, end conditions, pause, stable series
+/// identity and the series template) so a single occurrence can be edited
+/// without changing the rest of the series.
 /// `reminder_lead_seconds` has always been seconds — an earlier build wrongly
 /// treated v4 as minutes and scaled it.
-pub const TODO_SCHEMA_VERSION: u32 = 10;
+pub const TODO_SCHEMA_VERSION: u32 = 11;
 
 /// One appended progress note. `at` is an RFC 3339 local timestamp.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +131,52 @@ pub struct TodoItem {
     /// Derived from the first due date and preserved across generated cycles.
     #[serde(default)]
     pub recurrence_anchor_day: Option<u32>,
+    /// Every N days/weeks/months (1–99); defaults to 1 for legacy files.
+    #[serde(default = "default_repeat_interval")]
+    pub repeat_interval: u32,
+    /// Monday=1 … Sunday=7 for weekly multi-select. Empty keeps the anchor
+    /// weekday for legacy weekly rows.
+    #[serde(default)]
+    pub repeat_weekdays: Vec<u8>,
+    /// "day" (default) | "nth_weekday" | "last_day".
+    #[serde(default)]
+    pub repeat_month_mode: Option<String>,
+    /// Nth weekday of the month (1–5; 5 falls back to the last occurrence).
+    #[serde(default)]
+    pub repeat_month_nth: Option<u8>,
+    /// Monday=1 … Sunday=7 for `nth_weekday`.
+    #[serde(default)]
+    pub repeat_month_weekday: Option<u8>,
+    /// "due" (default) | "completion".
+    #[serde(default)]
+    pub repeat_basis: Option<String>,
+    /// "keep_all" (default) | "latest_only" | "wait_done".
+    #[serde(default)]
+    pub repeat_catch_up: Option<String>,
+    /// Inclusive last scheduled date (`YYYY-MM-DD`).
+    #[serde(default)]
+    pub repeat_until: Option<String>,
+    /// Total occurrences including the first (1–999).
+    #[serde(default)]
+    pub repeat_count: Option<u32>,
+    /// Paused series stay on the item but stop generating next occurrences.
+    #[serde(default)]
+    pub repeat_paused: bool,
+    /// Stable id shared by every occurrence in a series.
+    #[serde(default)]
+    pub recurrence_series_id: Option<String>,
+    /// 1-based occurrence number within the series.
+    #[serde(default)]
+    pub recurrence_index: Option<u32>,
+    /// Scheduled date this occurrence occupies in the series. A "this only"
+    /// due-date override changes `due_date` while this keeps the next
+    /// occurrence on the original schedule.
+    #[serde(default)]
+    pub recurrence_cursor_date: Option<String>,
+    /// Series-level content and rule defaults used when generating the next
+    /// occurrence, so a "this only" edit does not leak into future cycles.
+    #[serde(default)]
+    pub recurrence_template: Option<TodoRecurrenceTemplate>,
     /// Planned duration in minutes. None means a single point in time.
     #[serde(default)]
     pub duration_minutes: Option<u32>,
@@ -156,6 +206,57 @@ pub struct TodoItem {
     pub progress: Vec<ProgressEntry>,
 }
 
+/// Series-level fields copied to each generated occurrence. The item itself
+/// stays self-contained for display and legacy consumers; this snapshot is
+/// what a "only this occurrence" edit leaves untouched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TodoRecurrenceTemplate {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub notes: String,
+    #[serde(default)]
+    pub due_time: Option<String>,
+    #[serde(default)]
+    pub duration_minutes: Option<u32>,
+    #[serde(default)]
+    pub reminder_lead_seconds: Option<u32>,
+    #[serde(default)]
+    pub priority: u8,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub manual_complete: bool,
+    #[serde(default)]
+    pub repeat_rule: Option<String>,
+    #[serde(default = "default_repeat_interval")]
+    pub repeat_interval: u32,
+    #[serde(default)]
+    pub repeat_weekdays: Vec<u8>,
+    #[serde(default)]
+    pub recurrence_anchor_day: Option<u32>,
+    #[serde(default)]
+    pub repeat_month_mode: Option<String>,
+    #[serde(default)]
+    pub repeat_month_nth: Option<u8>,
+    #[serde(default)]
+    pub repeat_month_weekday: Option<u8>,
+    #[serde(default)]
+    pub repeat_basis: Option<String>,
+    #[serde(default)]
+    pub repeat_catch_up: Option<String>,
+    #[serde(default)]
+    pub repeat_until: Option<String>,
+    #[serde(default)]
+    pub repeat_count: Option<u32>,
+    #[serde(default)]
+    pub repeat_paused: bool,
+}
+
+pub(super) fn default_repeat_interval() -> u32 {
+    1
+}
+
 impl TodoItem {
     fn is_child(&self) -> bool {
         self.parent_id.is_some()
@@ -177,6 +278,26 @@ pub struct TodoInput {
     pub planned_date: Option<String>,
     #[serde(default)]
     pub repeat_rule: Option<String>,
+    #[serde(default)]
+    pub repeat_interval: Option<u32>,
+    #[serde(default)]
+    pub repeat_weekdays: Option<Vec<u8>>,
+    #[serde(default)]
+    pub repeat_month_mode: Option<String>,
+    #[serde(default)]
+    pub repeat_month_nth: Option<u8>,
+    #[serde(default)]
+    pub repeat_month_weekday: Option<u8>,
+    #[serde(default)]
+    pub repeat_basis: Option<String>,
+    #[serde(default)]
+    pub repeat_catch_up: Option<String>,
+    #[serde(default)]
+    pub repeat_until: Option<String>,
+    #[serde(default)]
+    pub repeat_count: Option<u32>,
+    #[serde(default)]
+    pub repeat_paused: Option<bool>,
     #[serde(default)]
     pub duration_minutes: Option<u32>,
     #[serde(default)]
@@ -218,6 +339,30 @@ pub struct TodoPatch {
     pub planned_date: Option<Option<String>>,
     #[serde(default, deserialize_with = "double_option")]
     pub repeat_rule: Option<Option<String>>,
+    #[serde(default)]
+    pub repeat_interval: Option<u32>,
+    #[serde(default)]
+    pub repeat_weekdays: Option<Vec<u8>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub repeat_month_mode: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub repeat_month_nth: Option<Option<u8>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub repeat_month_weekday: Option<Option<u8>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub repeat_basis: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub repeat_catch_up: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub repeat_until: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub repeat_count: Option<Option<u32>>,
+    #[serde(default)]
+    pub repeat_paused: Option<bool>,
+    /// "this" limits the edit to this occurrence; "future" (default) also
+    /// propagates series fields and rule changes to pending later occurrences.
+    #[serde(default)]
+    pub recurrence_scope: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     pub duration_minutes: Option<Option<u32>>,
     #[serde(default, deserialize_with = "double_option")]

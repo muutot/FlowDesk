@@ -29,6 +29,7 @@ export {
   normalizeDueDraft,
   validateTodoDuration,
   validateTodoRepeat,
+  validateTodoRecurrenceOptions,
   validateDueDate,
   validatePlannedDate,
   parseTags,
@@ -106,6 +107,7 @@ export {
   formatTodoTime,
   formatDueLabel,
 } from "./todos/format";
+export type { TodoRecurrenceOptionInput } from "./todos/validation";
 export type { LeadUnit, TodoDetailDraft } from "./todos/draft";
 export {
   LEAD_UNIT_SECONDS,
@@ -114,7 +116,30 @@ export {
   leadToSeconds,
   validateLeadDraft,
   buildTodoPatch,
+  draftFromTodo,
+  draftTouchesRecurrenceRule,
 } from "./todos/draft";
+export type {
+  TodoRecurrenceDraft,
+  TodoRecurrenceInput,
+  TodoRecurrencePreview,
+} from "./todos/recurrence";
+export {
+  RECURRENCE_RULE_PATCH_KEYS,
+  cleanTodoRecurrenceItem,
+  draftRecurrenceRule,
+  isRecurringTodo,
+  normalizeBasis,
+  normalizeCatchUp,
+  normalizeMonthMode,
+  normalizeWeekdays,
+  patchTouchesRecurrenceRule,
+  syncTodoRecurrenceTemplateRule,
+  todoRecurrencePreview,
+  todoRecurrenceRule,
+  todoRecurrenceRuleFromItem,
+  todoRecurrenceTemplateFromItem,
+} from "./todos/recurrence";
 export type { WeeklyListKind } from "./todos/weekly";
 export {
   TODO_INDENT_MIN,

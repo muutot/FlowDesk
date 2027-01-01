@@ -516,6 +516,177 @@ fn older_todo_schema_is_upgraded_on_restore() {
 }
 
 #[test]
+fn archive_roundtrip_preserves_v11_recurrence_series_fields() {
+    let src_dir = config_test_dir("archive-rec-src");
+    let store = TodoStore::load(src_dir.join("todos.json"));
+    let weekly = store
+        .create(TodoInput {
+            title: "每周复盘".into(),
+            notes: Some("保留模板备注".into()),
+            due_date: Some("2026-01-05".into()),
+            due_time: Some("09:30".into()),
+            planned_date: Some("2026-01-05".into()),
+            repeat_rule: Some("weekly".into()),
+            repeat_interval: Some(2),
+            repeat_weekdays: Some(vec![5, 1, 3]),
+            repeat_basis: Some("completion".into()),
+            repeat_catch_up: Some("wait_done".into()),
+            repeat_until: Some("2026-12-31".into()),
+            repeat_count: Some(8),
+            repeat_paused: Some(true),
+            duration_minutes: Some(45),
+            reminder_lead_seconds: Some(600),
+            priority: 2,
+            tags: vec!["工作".into()],
+            manual_complete: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+    let monthly = store
+        .create(TodoInput {
+            title: "月末结算".into(),
+            due_date: Some("2026-01-31".into()),
+            repeat_rule: Some("monthly".into()),
+            repeat_month_mode: Some("last_day".into()),
+            repeat_catch_up: Some("latest_only".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    let src = runtime_at(&src_dir);
+    let bytes = src.export_archive().unwrap();
+    let preview = preview_archive(&bytes).unwrap();
+    assert!(preview.compatible, "{:?}", preview.blocked_reason);
+    let todos_preview = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "todos")
+        .unwrap();
+    assert_eq!(todos_preview.count, Some(2));
+    assert_eq!(todos_preview.schema_version, Some(TODO_SCHEMA_VERSION));
+
+    let dst_dir = config_test_dir("archive-rec-dst");
+    let dst = runtime_at(&dst_dir);
+    let report = dst.restore_archive_bytes(&bytes).unwrap();
+    assert_eq!(report.failed_count, 0, "{:?}", report.modules);
+    assert_eq!(normalized_todos(&dst_dir), normalized_todos(&src_dir));
+
+    let restored: Value = serde_json::from_str(&read_text(&dst_dir, "todos.json")).unwrap();
+    assert_eq!(restored["version"], json!(TODO_SCHEMA_VERSION));
+    let items = restored["items"].as_array().unwrap();
+    let weekly_json = items
+        .iter()
+        .find(|item| item["id"] == json!(weekly.id))
+        .unwrap();
+    assert_eq!(weekly_json["repeat_rule"], json!("weekly"));
+    assert_eq!(weekly_json["repeat_interval"], json!(2));
+    assert_eq!(weekly_json["repeat_weekdays"], json!([1, 3, 5]));
+    assert_eq!(weekly_json["repeat_basis"], json!("completion"));
+    assert_eq!(weekly_json["repeat_catch_up"], json!("wait_done"));
+    assert_eq!(weekly_json["repeat_until"], json!("2026-12-31"));
+    assert_eq!(weekly_json["repeat_count"], json!(8));
+    assert_eq!(weekly_json["repeat_paused"], json!(true));
+    assert_eq!(weekly_json["recurrence_series_id"], json!(weekly.id));
+    assert_eq!(weekly_json["recurrence_index"], json!(1));
+    assert_eq!(weekly_json["recurrence_cursor_date"], json!("2026-01-05"));
+    let template = &weekly_json["recurrence_template"];
+    assert_eq!(template["title"], json!("每周复盘"));
+    assert_eq!(template["notes"], json!("保留模板备注"));
+    assert_eq!(template["repeat_rule"], json!("weekly"));
+    assert_eq!(template["repeat_interval"], json!(2));
+    assert_eq!(template["repeat_weekdays"], json!([1, 3, 5]));
+    assert_eq!(template["repeat_basis"], json!("completion"));
+    assert_eq!(template["repeat_catch_up"], json!("wait_done"));
+    assert_eq!(template["repeat_until"], json!("2026-12-31"));
+    assert_eq!(template["repeat_count"], json!(8));
+    assert_eq!(template["repeat_paused"], json!(true));
+    assert_eq!(template["duration_minutes"], json!(45));
+    assert_eq!(template["reminder_lead_seconds"], json!(600));
+    assert_eq!(template["priority"], json!(2));
+    assert_eq!(template["tags"], json!(["工作"]));
+    assert_eq!(template["manual_complete"], json!(true));
+
+    let monthly_json = items
+        .iter()
+        .find(|item| item["id"] == json!(monthly.id))
+        .unwrap();
+    assert_eq!(monthly_json["repeat_month_mode"], json!("last_day"));
+    assert_eq!(monthly_json["repeat_catch_up"], json!("latest_only"));
+    // A last-day rule stores no day-of-month anchor.
+    assert_eq!(monthly_json["recurrence_anchor_day"], Value::Null);
+    assert_eq!(monthly_json["recurrence_series_id"], json!(monthly.id));
+    assert_eq!(monthly_json["recurrence_index"], json!(1));
+}
+
+#[test]
+fn older_archive_seeds_v11_series_metadata_from_legacy_repeat() {
+    let src_dir = config_test_dir("archive-rec-old-src");
+    let src = seed_fixture(&src_dir);
+    let bytes = src.export_archive().unwrap();
+    let (mut manifest, mut files) = archive_parts(&bytes);
+
+    let todos_path = manifest.modules["todos"].file.clone();
+    let mut todo_value: Value = serde_json::from_slice(&files[&todos_path]).unwrap();
+    todo_value["version"] = json!(10);
+    let items = todo_value["items"].as_array_mut().unwrap();
+    let item = items[0].as_object_mut().unwrap();
+    item.insert("repeat_rule".into(), json!("weekly"));
+    for key in [
+        "recurrence_anchor_day",
+        "repeat_interval",
+        "repeat_weekdays",
+        "repeat_month_mode",
+        "repeat_month_nth",
+        "repeat_month_weekday",
+        "repeat_basis",
+        "repeat_catch_up",
+        "repeat_until",
+        "repeat_count",
+        "repeat_paused",
+        "recurrence_series_id",
+        "recurrence_index",
+        "recurrence_cursor_date",
+        "recurrence_template",
+    ] {
+        item.remove(key);
+    }
+    let item_id = item["id"].as_str().unwrap().to_string();
+    files.insert(
+        todos_path.clone(),
+        serde_json::to_vec_pretty(&todo_value).unwrap(),
+    );
+    manifest.modules.get_mut("todos").unwrap().schema_version = 10;
+    let old_bytes = refreshed_archive(&manifest, &files);
+
+    let preview = preview_archive(&old_bytes).unwrap();
+    assert!(preview.compatible, "{:?}", preview.blocked_reason);
+    let todos_preview = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "todos")
+        .unwrap();
+    assert_eq!(todos_preview.status, "ok");
+    assert_eq!(todos_preview.schema_version, Some(10));
+
+    let dst_dir = config_test_dir("archive-rec-old-dst");
+    let dst = runtime_at(&dst_dir);
+    let report = dst.restore_archive_bytes(&old_bytes).unwrap();
+    assert_eq!(report.failed_count, 0, "{:?}", report.modules);
+    let restored: Value = serde_json::from_str(&read_text(&dst_dir, "todos.json")).unwrap();
+    assert_eq!(restored["version"], json!(TODO_SCHEMA_VERSION));
+    let item = &restored["items"][0];
+    assert_eq!(item["repeat_rule"], json!("weekly"));
+    assert_eq!(item["repeat_interval"], json!(1));
+    assert_eq!(item["recurrence_series_id"], json!(item_id));
+    assert_eq!(item["recurrence_index"], json!(1));
+    assert_eq!(item["recurrence_cursor_date"], json!("2026-12-01"));
+    let template = &item["recurrence_template"];
+    assert_eq!(template["title"], json!("归档待办"));
+    assert_eq!(template["repeat_rule"], json!("weekly"));
+    assert_eq!(template["repeat_interval"], json!(1));
+    assert_eq!(template["repeat_weekdays"], json!([]));
+}
+
+#[test]
 fn newer_schema_is_rejected_without_touching_data() {
     let src_dir = config_test_dir("archive-newer-src");
     let dst_dir = config_test_dir("archive-newer-dst");

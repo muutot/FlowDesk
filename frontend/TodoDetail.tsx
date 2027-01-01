@@ -18,7 +18,12 @@ import type { MeetingItem, TodoChildStat, TodoItem, TodoPatch } from "./types";
 import {
   buildTodoPatch,
   compareTodoBySavedOrder,
+  draftTouchesRecurrenceRule,
   leadDraftFor,
+  normalizeBasis,
+  normalizeCatchUp,
+  normalizeMonthMode,
+  normalizeWeekdays,
   validateLeadDraft,
   reparentTodoError,
   todoParentTopBlockedReason,
@@ -29,6 +34,7 @@ import {
   validateTags,
   validateTodoDuration,
   validateTodoNotes,
+  validateTodoRecurrenceOptions,
   validateTodoRepeat,
   validateTodoTitle,
   type TodoDetailDraft,
@@ -141,6 +147,20 @@ export default function TodoDetail({
       due_date: item.due_date ?? "",
       due_time: item.due_time ?? "",
       repeat_rule: item.repeat_rule ?? "",
+      repeat_interval: item.repeat_interval?.toString() ?? "1",
+      repeat_weekdays: normalizeWeekdays(item.repeat_weekdays),
+      repeat_month_mode: normalizeMonthMode(
+        item.repeat_month_mode,
+        item.repeat_rule,
+      ),
+      repeat_month_nth: item.repeat_month_nth?.toString() ?? "",
+      repeat_month_weekday: item.repeat_month_weekday?.toString() ?? "",
+      repeat_basis: normalizeBasis(item.repeat_basis),
+      repeat_catch_up: normalizeCatchUp(item.repeat_catch_up),
+      repeat_until: item.repeat_until ?? "",
+      repeat_count: item.repeat_count?.toString() ?? "",
+      repeat_paused: item.repeat_paused === true,
+      recurrence_scope: "future",
       duration_minutes: item.duration_minutes?.toString() ?? "",
       lead: leadDraft.lead,
       lead_unit: leadDraft.lead_unit,
@@ -541,6 +561,14 @@ export default function TodoDetail({
       nextParentId !== null,
     );
     if (repeatError) return repeatError;
+    const recurrenceError = validateTodoRecurrenceOptions(
+      draft,
+      draft.due_date,
+    );
+    if (recurrenceError) return recurrenceError;
+    if (draftTouchesRecurrenceRule(item, draft)) {
+      return "仅本次编辑不能修改重复规则，请选择本次及以后";
+    }
     const durationError = validateTodoDuration(draft.duration_minutes);
     if (durationError) return durationError;
     const leadError = validateLeadDraft(draft.lead, draft.lead_unit);

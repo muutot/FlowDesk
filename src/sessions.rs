@@ -1,5 +1,5 @@
 //! Task session timing stored in its own small SQLite database
-//! (`db/sessions.sqlite`). `todos.json` keeps schema v10; estimates stay on
+//! (`db/sessions.sqlite`). `todos.json` schema v11; estimates stay on
 //! the todo and actual time lives here.
 //!
 //! Only one active session (running, paused or interrupted) may exist. Open

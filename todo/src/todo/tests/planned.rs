@@ -318,7 +318,7 @@ fn import_validates_planned_date_and_legacy_v9_files_load_unplanned() {
     assert!(blank.planned_date.is_none());
 
     // A v9 file has no planned_date: rows load unplanned and the next save
-    // stamps v10.
+    // stamps the current schema.
     let legacy_dir = TempDir::new("planned-legacy-v9");
     let legacy = r#"{"version":9,"items":[{"id":"t1-1","title":"旧计划","done":false,"created_at":"2026-12-01T09:00:00+08:00"}]}"#;
     fs::write(legacy_dir.file(), legacy).unwrap();

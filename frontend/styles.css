@@ -5006,6 +5006,32 @@ textarea { font-size: inherit; }
 .todo-manual-row b { display: block; color: var(--text); font-size: var(--font-small); font-weight: 500; }
 .todo-manual-row p { margin: 3px 0 0; color: var(--faint); font-size: var(--font-caption); line-height: 1.45; }
 .todo-manual-row .switch { flex-shrink: 0; }
+.todo-recurrence-card { display: flex; flex-direction: column; gap: 10px; margin: 4px 0 12px; padding: 12px; border: 1px solid var(--glass-edge); border-radius: var(--radius-sm); background: rgba(255,255,255,.025); }
+.todo-recurrence-scope { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+.todo-recurrence-scope > div:first-child { min-width: 0; }
+.todo-recurrence-scope b { display: block; color: var(--text); font-size: var(--font-small); font-weight: 500; }
+.todo-recurrence-scope p { margin: 3px 0 0; color: var(--faint); font-size: var(--font-caption); line-height: 1.45; }
+.todo-recurrence-scope-options, .todo-recurrence-weekdays { display: flex; flex-wrap: wrap; gap: 6px; }
+.todo-recurrence-scope-options { flex: 0 0 auto; }
+.todo-recurrence-choice { min-height: 30px; padding: 0 10px; border: 1px solid var(--glass-edge); border-radius: var(--radius-sm); background: transparent; color: var(--muted); font-size: var(--font-caption); cursor: pointer; }
+.todo-recurrence-choice:hover:not(:disabled) { color: var(--text); background: rgba(255,255,255,.055); }
+.todo-recurrence-choice.selected { color: var(--text); border-color: var(--accent-blue); background: rgba(96,165,250,.12); }
+.todo-recurrence-choice:disabled { opacity: .45; cursor: not-allowed; }
+.todo-recurrence-controls { display: flex; flex-direction: column; gap: 2px; }
+.todo-recurrence-controls > .todo-field-row:last-of-type { margin-bottom: 0; }
+.todo-recurrence-interval { display: flex; align-items: center; gap: 7px; min-height: 36px; color: var(--muted); font-size: var(--font-small); }
+.todo-recurrence-interval input { width: 56px; text-align: center; }
+.todo-recurrence-inline-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.todo-recurrence-pause { margin: 0; border-top: 0; padding-top: 0; }
+.todo-recurrence-locked { margin: 0; }
+.todo-recurrence-preview { display: flex; flex-direction: column; gap: 7px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,.07); }
+.todo-recurrence-preview-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.todo-recurrence-preview-head b { color: var(--text); font-size: var(--font-small); font-weight: 500; }
+.todo-recurrence-preview-head small { color: var(--faint); font-size: var(--font-caption); }
+.todo-recurrence-preview-dates { display: flex; flex-wrap: wrap; gap: 6px; }
+.todo-recurrence-preview-date { padding: 4px 8px; border-radius: var(--radius-sm); background: rgba(255,255,255,.06); color: var(--text); font-size: var(--font-caption); }
+.todo-recurrence-preview p { margin: 0; }
+:root[data-theme="dark"] .todo-recurrence-card { background: rgba(255,255,255,.035); }
 .todo-detail-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; margin: 14px 0 4px; }
 .todo-detail-actions .primary-button, .todo-detail-actions .secondary-button, .todo-detail-actions .danger-button {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;

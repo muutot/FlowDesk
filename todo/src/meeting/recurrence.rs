@@ -39,83 +39,30 @@ pub(super) fn first_occurrence_date(clean: &CleanMeeting) -> Result<String, Stri
     clean_date(&format_date(first), ERR_EMPTY_SERIES)
 }
 
-pub(super) fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    match NaiveDate::from_ymd_opt(next_year, next_month, 1) {
-        Some(first_next) => (first_next - Duration::days(1)).day(),
-        None => 31,
-    }
-}
-
-pub(super) fn ceil_div(value: i64, divisor: i64) -> i64 {
-    if value <= 0 {
-        0
-    } else {
-        (value + divisor - 1) / divisor
-    }
+/// Shared rule model for meeting recurrence: weekly weekday masks and monthly
+/// day anchors use the same engine as todo recurrence and future ICS export.
+fn shared_rule(clean: &CleanMeeting) -> Option<flowdesk_common::recurrence::RecurrenceRule> {
+    use flowdesk_common::recurrence::{RecurrenceFrequency, RecurrenceRule};
+    let frequency = RecurrenceFrequency::parse(&clean.repeat)?;
+    let anchor = parse_date(&clean.date).ok()?;
+    let mut rule = RecurrenceRule::new(frequency);
+    rule.interval = clean.repeat_interval;
+    rule.weekdays = clean.repeat_weekdays.clone();
+    rule.anchor_day = Some(anchor.day());
+    rule.until = clean.repeat_until.clone();
+    Some(rule)
 }
 
 /// First occurrence of the series on or after `from`, ignoring `repeat_until`.
 pub(super) fn first_occurrence_on_or_after(clean: &CleanMeeting, from: NaiveDate) -> Option<NaiveDate> {
     let anchor = parse_date(&clean.date).ok()?;
-    let interval = clean.repeat_interval as i64;
-    match clean.repeat.as_str() {
-        "none" => Some(anchor),
-        "daily" => {
-            let lower = if from > anchor { from } else { anchor };
-            let k = ceil_div((lower - anchor).num_days(), interval);
-            anchor.checked_add_signed(Duration::days(k * interval))
-        }
-        "weekly" => {
-            let days = &clean.repeat_weekdays;
-            if days.is_empty() {
-                return None;
-            }
-            let lower = if from > anchor { from } else { anchor };
-            let anchor_monday =
-                anchor - Duration::days(anchor.weekday().num_days_from_monday() as i64);
-            let lower_monday =
-                lower - Duration::days(lower.weekday().num_days_from_monday() as i64);
-            let week_diff = (lower_monday - anchor_monday).num_days() / 7;
-            let mut k = ceil_div(week_diff, interval);
-            for _ in 0..3 {
-                let monday = anchor_monday.checked_add_signed(Duration::days(k * interval * 7))?;
-                for day in days {
-                    let candidate = monday + Duration::days((*day - 1) as i64);
-                    if candidate >= lower {
-                        return Some(candidate);
-                    }
-                }
-                k += 1;
-            }
-            None
-        }
-        "monthly" => {
-            let anchor_index = anchor.year() as i64 * 12 + anchor.month() as i64 - 1;
-            let lower = if from > anchor { from } else { anchor };
-            let lower_index = lower.year() as i64 * 12 + lower.month() as i64 - 1;
-            let mut k = ceil_div(lower_index - anchor_index, interval);
-            let anchor_day = anchor.day();
-            for _ in 0..3 {
-                let index = anchor_index + k * interval;
-                let year = index.div_euclid(12) as i32;
-                let month = (index.rem_euclid(12) + 1) as u32;
-                let day = anchor_day.min(days_in_month(year, month));
-                if let Some(candidate) = NaiveDate::from_ymd_opt(year, month, day) {
-                    if candidate >= lower {
-                        return Some(candidate);
-                    }
-                }
-                k += 1;
-            }
-            None
-        }
-        _ => None,
+    if clean.repeat == "none" {
+        return Some(anchor);
     }
+    if clean.repeat == "weekly" && clean.repeat_weekdays.is_empty() {
+        return None;
+    }
+    shared_rule(clean)?.occurrence_on_or_after(anchor, from)
 }
 
 /// Validated schedule view of a stored meeting used by the desktop reminder
@@ -195,70 +142,13 @@ pub(super) fn last_occurrence_on_or_before(clean: &CleanMeeting, limit: NaiveDat
     if limit < anchor {
         return None;
     }
-    let interval = clean.repeat_interval as i64;
-    match clean.repeat.as_str() {
-        "none" => Some(anchor),
-        "daily" => {
-            let k = (limit - anchor).num_days() / interval;
-            anchor.checked_add_signed(Duration::days(k * interval))
-        }
-        "weekly" => {
-            let days = &clean.repeat_weekdays;
-            if days.is_empty() {
-                return None;
-            }
-            let anchor_monday =
-                anchor - Duration::days(anchor.weekday().num_days_from_monday() as i64);
-            let limit_monday =
-                limit - Duration::days(limit.weekday().num_days_from_monday() as i64);
-            let week_diff = (limit_monday - anchor_monday).num_days() / 7;
-            if week_diff < 0 {
-                return None;
-            }
-            let mut k = week_diff / interval;
-            for _ in 0..3 {
-                if k < 0 {
-                    return None;
-                }
-                let monday = anchor_monday.checked_add_signed(Duration::days(k * interval * 7))?;
-                for day in days.iter().rev() {
-                    let candidate = monday + Duration::days((*day - 1) as i64);
-                    if candidate <= limit && candidate >= anchor {
-                        return Some(candidate);
-                    }
-                }
-                k -= 1;
-            }
-            None
-        }
-        "monthly" => {
-            let anchor_index = anchor.year() as i64 * 12 + anchor.month() as i64 - 1;
-            let limit_index = limit.year() as i64 * 12 + limit.month() as i64 - 1;
-            let diff = limit_index - anchor_index;
-            if diff < 0 {
-                return None;
-            }
-            let mut k = diff / interval;
-            let anchor_day = anchor.day();
-            for _ in 0..3 {
-                if k < 0 {
-                    return None;
-                }
-                let index = anchor_index + k * interval;
-                let year = index.div_euclid(12) as i32;
-                let month = (index.rem_euclid(12) + 1) as u32;
-                let day = anchor_day.min(days_in_month(year, month));
-                if let Some(candidate) = NaiveDate::from_ymd_opt(year, month, day) {
-                    if candidate <= limit && candidate >= anchor {
-                        return Some(candidate);
-                    }
-                }
-                k -= 1;
-            }
-            None
-        }
-        _ => None,
+    if clean.repeat == "none" {
+        return Some(anchor);
     }
+    if clean.repeat == "weekly" && clean.repeat_weekdays.is_empty() {
+        return None;
+    }
+    shared_rule(clean)?.last_occurrence_on_or_before(anchor, limit)
 }
 
 /// Whether `date` is one of the dates the series produces (respecting

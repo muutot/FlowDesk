@@ -78,7 +78,7 @@ describe("任务会话计时接线", () => {
       expect(store).toContain(`"${status}"`);
     }
     // Todos schema version is untouched by N3.
-    expect(todoRs).toContain("TODO_SCHEMA_VERSION: u32 = 10");
+    expect(todoRs).toContain("TODO_SCHEMA_VERSION: u32 = 11");
     expect(store).not.toContain("TODO_SCHEMA_VERSION");
   });
 
