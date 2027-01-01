@@ -3,7 +3,7 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct DayMetadata {
     pub(super) date: String,
     pub(super) peak_kps: u64,
@@ -24,6 +24,13 @@ impl Runtime {
     }
 pub(super)     fn snapshot_backup(&self, save_error: Option<String>) -> Result<String, String> {
         let _operation = self.operation.lock();
+        self.snapshot_backup_unlocked(save_error)
+    }
+    /// Caller already holds the `operation` lock (archive restore points and
+    /// complete archive export run under it). Read-only snapshot of the live
+    /// counters, day database, activity (including gzip archives), foreground
+    /// daily rows and network rows.
+pub(super)     fn snapshot_backup_unlocked(&self, save_error: Option<String>) -> Result<String, String> {
         // Freeze the live part at one instant while excluding saves/imports.
         // Release the data lock before DB queries so capture is not blocked.
         let (days, pending, unflushed) = {

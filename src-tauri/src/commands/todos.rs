@@ -142,38 +142,62 @@ pub(crate) async fn delete_todo(state: tauri::State<'_, Arc<TodoStore>>, id: Str
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub(crate) async fn clear_done_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, String> {
+pub(crate) async fn clear_done_todos(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    desktop: tauri::State<'_, crate::state::DesktopState>,
+) -> Result<u32, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.clear_done())
-        .await
-        .map_err(|e| e.to_string())?
+    let rt = desktop.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.create_restore_point("todo-clear-done")?;
+        store.clear_done()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 /// Clear completed (not archived) todos after writing the same recovery
 /// snapshot used before imports. A snapshot failure aborts the clear in core.
 #[tauri::command]
 pub(crate) async fn clear_done_todos_with_snapshot(
     state: tauri::State<'_, Arc<TodoStore>>,
+    desktop: tauri::State<'_, crate::state::DesktopState>,
 ) -> Result<u32, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.clear_done_with_snapshot())
-        .await
-        .map_err(|e| e.to_string())?
+    let rt = desktop.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.create_restore_point("todo-clear-done")?;
+        store.clear_done_with_snapshot()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub(crate) async fn clear_archived_todos(state: tauri::State<'_, Arc<TodoStore>>) -> Result<u32, String> {
+pub(crate) async fn clear_archived_todos(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    desktop: tauri::State<'_, crate::state::DesktopState>,
+) -> Result<u32, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.clear_archived())
-        .await
-        .map_err(|e| e.to_string())?
+    let rt = desktop.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.create_restore_point("todo-clear-archived")?;
+        store.clear_archived()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub(crate) async fn clear_archived_todos_with_snapshot(
     state: tauri::State<'_, Arc<TodoStore>>,
+    desktop: tauri::State<'_, crate::state::DesktopState>,
 ) -> Result<u32, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.clear_archived_with_snapshot())
-        .await
-        .map_err(|e| e.to_string())?
+    let rt = desktop.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.create_restore_point("todo-clear-archived")?;
+        store.clear_archived_with_snapshot()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub(crate) async fn reorder_todo_children(
@@ -219,20 +243,32 @@ pub(crate) async fn preview_todo_import(
 #[tauri::command]
 pub(crate) async fn import_todos(
     state: tauri::State<'_, Arc<TodoStore>>,
+    desktop: tauri::State<'_, crate::state::DesktopState>,
     text: String,
 ) -> Result<usize, String> {
     check_todo_import_size(&text)?;
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.import_json_with_snapshot(&text))
-        .await
-        .map_err(|e| e.to_string())?
+    let rt = desktop.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.create_restore_point("todo-import")?;
+        store.import_json_with_snapshot(&text)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub(crate) async fn restore_todos_snapshot(state: tauri::State<'_, Arc<TodoStore>>) -> Result<usize, String> {
+pub(crate) async fn restore_todos_snapshot(
+    state: tauri::State<'_, Arc<TodoStore>>,
+    desktop: tauri::State<'_, crate::state::DesktopState>,
+) -> Result<usize, String> {
     let store = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.restore_todos_snapshot())
-        .await
-        .map_err(|e| e.to_string())?
+    let rt = desktop.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.create_restore_point("todo-restore-snapshot")?;
+        store.restore_todos_snapshot()
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub(crate) async fn add_todo_progress(

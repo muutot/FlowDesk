@@ -3,11 +3,15 @@ import { ArrowRight, Info, Keyboard, RefreshCw, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { installTip } from "./tip";
 import type {
+  ArchivePreview,
+  ArchiveRestoreResult,
   NetworkTrafficExportFormat,
   Page,
+  RestorePointInfo,
   TrafficMonitorImportSummary,
 } from "./types";
 import * as service from "./service";
+import ArchiveDialogs from "./ArchiveDialogs";
 import FloatingOverview from "./FloatingOverview";
 import TodoPage from "./TodoPage";
 import NetworkPage from "./NetworkPage";
@@ -78,6 +82,19 @@ export default function App() {
     text: string;
     preview: TrafficMonitorImportSummary;
   } | null>(null);
+  const [archiveDraft, setArchiveDraft] = useState<{
+    path: string;
+    preview: ArchivePreview;
+  } | null>(null);
+  const [archiveResult, setArchiveResult] =
+    useState<ArchiveRestoreResult | null>(null);
+  const [pendingRestorePoint, setPendingRestorePoint] =
+    useState<RestorePointInfo | null>(null);
+  const [archiveError, setArchiveError] = useState("");
+  const [restorePointError, setRestorePointError] = useState("");
+  const [restorePoints, setRestorePoints] = useState<RestorePointInfo[]>([]);
+  const [restorePointsLoading, setRestorePointsLoading] = useState(false);
+  const [restorePointsError, setRestorePointsError] = useState("");
   const [importText, setImportText] = useState("");
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("appearance");
   const {
@@ -152,6 +169,29 @@ export default function App() {
     refreshData();
     refreshNetwork();
   };
+  const loadRestorePoints = async () => {
+    if (!service.desktop) {
+      setRestorePoints([]);
+      setRestorePointsError("");
+      return;
+    }
+    setRestorePointsLoading(true);
+    try {
+      setRestorePoints(await service.listRestorePoints());
+      setRestorePointsError("");
+    } catch (e) {
+      setRestorePointsError(`读取恢复点失败：${String(e)}`);
+    } finally {
+      setRestorePointsLoading(false);
+    }
+  };
+  // Load restore points only when the backup settings tab becomes visible;
+  // there is no background polling while the page or window is hidden.
+  useEffect(() => {
+    if (page !== "settings" || settingsTab !== "backup" || !service.desktop)
+      return;
+    void loadRestorePoints();
+  }, [page, settingsTab]);
   const act = async (fn: () => Promise<unknown>, success?: string) => {
     setBusy(true);
     try {
@@ -273,6 +313,84 @@ export default function App() {
       `已导入 ${summary.days} 天 TrafficMonitor 历史流量（${summary.first_date} — ${summary.last_date}）`,
     );
     refreshAll();
+  };
+  const exportArchive = () =>
+    void act(() => service.exportArchive(), "完整归档已导出");
+  const openArchiveImport = () =>
+    void (async () => {
+      setBusy(true);
+      setArchiveError("");
+      try {
+        const draft = await service.chooseArchivePreview();
+        if (!draft) return;
+        setArchiveDraft(draft);
+        setArchiveResult(null);
+        setModal("archive-preview");
+      } catch (e) {
+        setToast("读取完整归档失败：" + String(e));
+      } finally {
+        setBusy(false);
+      }
+    })();
+  const confirmRestoreArchive = () => {
+    if (!archiveDraft) return;
+    const path = archiveDraft.path;
+    void (async () => {
+      setBusy(true);
+      setArchiveError("");
+      try {
+        const result = await service.restoreArchiveFile(path);
+        setArchiveDraft(null);
+        setArchiveResult(result);
+        setModal("archive-result");
+        setToast(
+          result.failedCount === 0
+            ? "完整归档已恢复"
+            : "归档已恢复，部分模块失败",
+        );
+        refreshAll();
+        void loadRestorePoints();
+      } catch (e) {
+        setArchiveError(String(e));
+      } finally {
+        setBusy(false);
+      }
+    })();
+  };
+  const openRestorePoint = (point: RestorePointInfo) => {
+    setPendingRestorePoint(point);
+    setRestorePointError("");
+    setArchiveResult(null);
+    setModal("restore-point");
+  };
+  const confirmRestorePoint = () => {
+    if (!pendingRestorePoint) return;
+    const id = pendingRestorePoint.id;
+    void (async () => {
+      setBusy(true);
+      setRestorePointError("");
+      try {
+        const result = await service.restoreRestorePoint(id);
+        setPendingRestorePoint(null);
+        setArchiveResult(result);
+        setModal("archive-result");
+        setToast("恢复点已恢复");
+        refreshAll();
+        void loadRestorePoints();
+      } catch (e) {
+        setRestorePointError(String(e));
+      } finally {
+        setBusy(false);
+      }
+    })();
+  };
+  const closeArchiveDialog = () => {
+    setArchiveDraft(null);
+    setArchiveResult(null);
+    setPendingRestorePoint(null);
+    setArchiveError("");
+    setRestorePointError("");
+    setModal(null);
   };
   if (panelMode)
     return (
@@ -409,6 +527,17 @@ export default function App() {
                 onOpenTodoRestore: () => setModal("todos-restore"),
                 onOpenTrafficImport: openTrafficImport,
                 onExportNetworkTraffic: exportNetworkTraffic,
+                archive: {
+                  desktop: service.desktop,
+                  busy,
+                  restorePoints,
+                  restorePointsLoading,
+                  restorePointsError,
+                  onExportArchive: exportArchive,
+                  onChooseArchive: openArchiveImport,
+                  onRestorePoint: openRestorePoint,
+                  onRefreshRestorePoints: () => void loadRestorePoints(),
+                },
               }}
               privacy={{
                 status,
@@ -578,6 +707,18 @@ export default function App() {
         setTrafficImportDraft={setTrafficImportDraft}
         onTrafficImported={trafficImported}
         importText={importText}
+      />
+      <ArchiveDialogs
+        modal={modal}
+        draft={archiveDraft}
+        result={archiveResult}
+        pendingRestorePoint={pendingRestorePoint}
+        busy={busy}
+        previewError={archiveError}
+        restorePointError={restorePointError}
+        onClose={closeArchiveDialog}
+        onConfirmRestore={confirmRestoreArchive}
+        onConfirmRestorePoint={confirmRestorePoint}
       />
     </WindowDragRegion>
   );

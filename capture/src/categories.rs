@@ -415,6 +415,104 @@ impl CategoryStore {
         Ok(())
     }
 
+    /// Validate and normalize custom categories and assignments without
+    /// touching the store. Complete-archive preview uses this before any
+    /// maintenance or restore point starts.
+    pub fn validate_replace_all(
+        categories: &[CategoryDef],
+        assignments: &[AppAssignment],
+    ) -> Result<(Vec<CategoryDef>, Vec<AppAssignment>), String> {
+        let mut clean_categories: Vec<CategoryDef> = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        for category in categories {
+            let id = category.id.trim().to_ascii_lowercase();
+            if id.is_empty()
+                || id.len() > 32
+                || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                return Err("分类 ID 只能含字母、数字、下划线或连字符（1-32 位）".into());
+            }
+            if BUILTIN_CATEGORIES.iter().any(|(builtin, _, _)| *builtin == id) {
+                return Err("内置分类不能作为自定义分类恢复".into());
+            }
+            let name = category.name.trim();
+            if name.is_empty() || name.chars().count() > 16 {
+                return Err("分类名称需为 1-16 个字符".into());
+            }
+            let color = normalize_color(&category.color)?;
+            if !seen_ids.insert(id.clone()) {
+                return Err("分类 ID 重复".into());
+            }
+            clean_categories.push(CategoryDef {
+                id,
+                name: name.to_string(),
+                color,
+                sort_order: category.sort_order,
+                builtin: false,
+            });
+        }
+        let mut clean_assignments: Vec<AppAssignment> = Vec::new();
+        let mut seen_apps = std::collections::HashSet::new();
+        for assignment in assignments {
+            let app = normalize_app(&assignment.process_name)?;
+            let category_id = assignment.category_id.trim();
+            let builtin = BUILTIN_CATEGORIES
+                .iter()
+                .any(|(id, _, _)| *id == category_id);
+            if !builtin && !seen_ids.contains(category_id) {
+                return Err("分类分配引用了不存在的分类".into());
+            }
+            if !seen_apps.insert(app.clone()) {
+                return Err("分类分配存在重复应用".into());
+            }
+            clean_assignments.push(AppAssignment {
+                process_name: app,
+                category_id: category_id.to_string(),
+            });
+        }
+        Ok((clean_categories, clean_assignments))
+    }
+
+    /// Replace all custom category definitions and app assignments in one
+    /// transaction, then refresh the in-memory lookup index. Used by complete
+    /// local archive restore so categories travel with foreground history.
+    pub fn replace_all(
+        &self,
+        categories: &[CategoryDef],
+        assignments: &[AppAssignment],
+    ) -> Result<(), String> {
+        let (clean_categories, clean_assignments) =
+            Self::validate_replace_all(categories, assignments)?;
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM custom_categories", [])
+            .map_err(|e| e.to_string())?;
+        tx.execute("DELETE FROM app_category", [])
+            .map_err(|e| e.to_string())?;
+        for (index, category) in clean_categories.iter().enumerate() {
+            let order = if category.sort_order == 0 && index > 0 {
+                index as i64
+            } else {
+                category.sort_order
+            };
+            tx.execute(
+                "INSERT INTO custom_categories(id, name, color, sort_order) VALUES(?1,?2,?3,?4)",
+                params![category.id, category.name, category.color, order],
+            )
+            .map_err(|e| format!("恢复分类失败：{e}"))?;
+        }
+        for assignment in &clean_assignments {
+            tx.execute(
+                "INSERT INTO app_category(process_name, category_id) VALUES(?1,?2)",
+                params![assignment.process_name, assignment.category_id],
+            )
+            .map_err(|e| format!("恢复分类分配失败：{e}"))?;
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        self.reload_mut()
+    }
+
     pub fn list_assignments(&self) -> Result<Vec<AppAssignment>, String> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn

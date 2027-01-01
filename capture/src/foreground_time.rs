@@ -57,6 +57,7 @@ pub use model::CategoryRow;
 pub use model::DayUsage;
 pub use model::HourBucket;
 pub use model::UsageBackupRow;
+pub use model::HourlyBackupRow;
 pub use time::now_secs;
 #[cfg(windows)]
 pub use time::idle_seconds;

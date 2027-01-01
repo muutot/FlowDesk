@@ -329,3 +329,32 @@ impl MeetingStore {
         Ok(())
     }
 }
+
+
+/// Re-read `meetings.json` after an external atomic restore. Invalid content
+/// leaves the live schedule untouched instead of quarantining a fresh file.
+pub(super) fn reload_from_disk(store: &MeetingStore) -> Result<(), String> {
+    let text = match fs::read_to_string(&store.file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let header: MeetingFileHeader = serde_json::from_str(&text)
+        .map_err(|_| "会议文件格式不正确".to_string())?;
+    if !(1..=MEETING_SCHEMA_VERSION).contains(&header.version) {
+        return Err(format!(
+            "会议文件版本 {} 不受支持（本程序支持 1–{}）",
+            header.version, MEETING_SCHEMA_VERSION
+        ));
+    }
+    let parsed: MeetingFileIn =
+        serde_json::from_str(&text).map_err(|_| "会议文件格式不正确".to_string())?;
+    let next = normalize_stored_items(&parsed.items, parsed.version, Local::now().date_naive())?;
+    let mut items = store.items.lock();
+    *items = next;
+    store.read_only.store(false, Ordering::SeqCst);
+    *store.load_error.lock() = None;
+    *store.quarantined_to.lock() = None;
+    store.changed.send_modify(|revision| *revision += 1);
+    Ok(())
+}

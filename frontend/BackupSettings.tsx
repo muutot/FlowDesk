@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import * as service from "./service";
 import { Panel } from "./components";
+import ArchiveSettings, { type ArchiveSettingsProps } from "./ArchiveSettings";
 import type { NetworkTrafficExportFormat, Report } from "./types";
 
 export type BackupSettingsProps = {
@@ -22,6 +23,7 @@ export type BackupSettingsProps = {
   onOpenTodoRestore: () => void;
   onOpenTrafficImport: () => void;
   onExportNetworkTraffic: (format: NetworkTrafficExportFormat) => void;
+  archive?: ArchiveSettingsProps;
 };
 
 export default function BackupSettings({
@@ -36,6 +38,7 @@ export default function BackupSettings({
   onOpenTodoRestore,
   onOpenTrafficImport,
   onExportNetworkTraffic,
+  archive,
 }: BackupSettingsProps) {
   return (
     <Panel
@@ -58,9 +61,7 @@ export default function BackupSettings({
           <div className="backup-card-actions">
             <button
               className="secondary-button"
-              disabled={
-                !report || busy || (!service.desktop && !demo)
-              }
+              disabled={!report || busy || (!service.desktop && !demo)}
               onClick={onOpenExportBackup}
             >
               <Download size={15} />
@@ -83,13 +84,10 @@ export default function BackupSettings({
           </h3>
           <p className="backup-card-copy">
             Markdown 按时间范围导出为可读清单；JSON
-            导出完整待办数据，导入前先预览条数，确认后整体替换。桌面端导入或“清空已完成”前会保存同一份本地快照，可用“恢复清单快照”撤销最后一次操作。
+            导出完整待办数据，导入前先预览条数，确认后整体替换。桌面端导入或“清空已完成”前会保存同一份本地快照，可用“恢复清单快照”撤销最后一次操作；覆盖前也会在下方本地恢复点中自动保存完整状态。
           </p>
           <div className="backup-card-actions">
-            <button
-              className="secondary-button"
-              onClick={onOpenTodoExport}
-            >
+            <button className="secondary-button" onClick={onOpenTodoExport}>
               <Download size={15} />
               导出 Markdown
             </button>
@@ -123,8 +121,8 @@ export default function BackupSettings({
           <p className="backup-card-copy">
             导入 TrafficMonitor 的 history_traffic.dat
             前先预览天数、日期范围与上下行合计，确认后只替换文件中出现日期的每日流量。导出为
-            TrafficMonitor 兼容的 history_traffic.dat（KB
-            向下取整，不含不足 1 KB 的日期），或导出包含精确字节数的 CSV 表格。
+            TrafficMonitor 兼容的 history_traffic.dat（KB 向下取整，不含不足 1
+            KB 的日期），或导出包含精确字节数的 CSV 表格。
           </p>
           <div className="backup-card-actions">
             <button
@@ -153,6 +151,7 @@ export default function BackupSettings({
             </button>
           </div>
         </div>
+        <ArchiveSettings {...archive} />
       </div>
     </Panel>
   );

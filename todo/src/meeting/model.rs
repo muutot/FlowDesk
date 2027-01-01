@@ -181,3 +181,30 @@ pub(super) fn sort_items(items: &mut [MeetingItem]) {
             .then_with(|| a.id.cmp(&b.id))
     });
 }
+
+/// Validate an archive text and return (source schema version, item count,
+/// normalized current-schema JSON). Legacy schemas 1/2 are upgraded in memory
+/// with the same migration rules used when loading `meetings.json`.
+pub fn normalize_archive_text(
+    text: &str,
+    today: chrono::NaiveDate,
+) -> Result<(u32, usize, String), String> {
+    let header: MeetingFileHeader = serde_json::from_str(text)
+        .map_err(|_| "会议文件格式不正确".to_string())?;
+    if !(1..=MEETING_SCHEMA_VERSION).contains(&header.version) {
+        return Err(format!(
+            "会议文件版本 {} 不受支持（本程序支持 1–{}）",
+            header.version, MEETING_SCHEMA_VERSION
+        ));
+    }
+    let parsed: MeetingFileIn =
+        serde_json::from_str(text).map_err(|_| "会议文件格式不正确".to_string())?;
+    let mut items = normalize_stored_items(&parsed.items, parsed.version, today)?;
+    sort_items(&mut items);
+    let json = MeetingFileOut {
+        version: MEETING_SCHEMA_VERSION,
+        items: &items,
+    }
+    .to_json()?;
+    Ok((header.version, items.len(), json))
+}

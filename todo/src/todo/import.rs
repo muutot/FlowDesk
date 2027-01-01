@@ -16,6 +16,26 @@ pub(super) fn import_json(store: &TodoStore, text: &str) -> Result<usize, String
     Ok(count)
 }
 
+/// Validate an archive/exports payload and return both its preview and a
+/// normalized current-schema JSON document. Older supported schema versions
+/// are upgraded on output; newer versions are rejected without writing.
+pub fn normalize_export_text(text: &str) -> Result<(TodoImportPreview, String), String> {
+    let (version, mut items) = validated_items_with_version(text)?;
+    sort_items(&mut items);
+    let top_level = items.iter().filter(|item| !item.is_child()).count();
+    let total = items.len();
+    let json = TodoFileOut { version: TODO_SCHEMA_VERSION, items: &items }.to_json()?;
+    Ok((
+        TodoImportPreview {
+            version,
+            top_level,
+            children: total - top_level,
+            total,
+        },
+        json,
+    ))
+}
+
 pub(super) fn preview_import_json(_store: &TodoStore, text: &str) -> Result<TodoImportPreview, String> {
     let (version, items) = validated_items_with_version(text)?;
     let top_level = items.iter().filter(|item| !item.is_child()).count();

@@ -111,3 +111,13 @@ pub struct UsageBackupRow {
     pub app: String,
     pub seconds: u64,
 }
+
+/// One hour-of-day bucket in the complete local archive. Daily totals remain
+/// in `UsageBackupRow`; this preserves the 24-hour chart exactly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HourlyBackupRow {
+    pub date: String,
+    pub hour: u8,
+    pub app: String,
+    pub seconds: u64,
+}

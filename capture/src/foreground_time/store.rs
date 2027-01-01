@@ -565,6 +565,84 @@ pub(super)     fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> 
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
+    /// Hour-of-day buckets for the complete local archive. Every stored row is
+    /// exported so a restore reproduces the 24h chart, not a flattened hour-0
+    /// approximation.
+    pub fn snapshot_hourly(&self) -> Result<Vec<HourlyBackupRow>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT local_date, local_hour, process_name, seconds FROM hourly_usage
+                 ORDER BY local_date, local_hour, process_name",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let hour: i64 = r.get(1)?;
+                Ok(HourlyBackupRow {
+                    date: r.get(0)?,
+                    hour: u8::try_from(hour).map_err(|_| {
+                        rusqlite::Error::InvalidColumnType(
+                            1,
+                            "local_hour".into(),
+                            rusqlite::types::Type::Integer,
+                        )
+                    })?,
+                    app: r.get(2)?,
+                    seconds: r.get::<_, i64>(3)? as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn validate_hourly_rows(rows: &[HourlyBackupRow]) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            flowdesk_common::date::parse_canonical_date(&row.date)
+                .ok_or_else(|| "前台小时记录日期无效".to_string())?;
+            let app = row.app.trim();
+            if row.hour > 23 || app.is_empty() || row.app.len() > 512 || row.seconds > i64::MAX as u64 {
+                return Err("前台小时记录无效".into());
+            }
+            if !seen.insert((row.date.as_str(), row.hour, row.app.as_str())) {
+                return Err("前台小时记录存在重复日期、小时和应用".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Replace every hour bucket with the archive rows in one transaction.
+    pub fn replace_hourly(&self, rows: &[HourlyBackupRow]) -> Result<(), String> {
+        Self::validate_hourly_rows(rows)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut dates: Vec<&str> = rows.iter().map(|row| row.date.as_str()).collect();
+        dates.sort_unstable();
+        dates.dedup();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        // Mirror daily foreground overwrite semantics: only the dates present
+        // in the restored hourly rows are replaced, other days stay intact.
+        for date in &dates {
+            tx.execute(
+                "DELETE FROM hourly_usage WHERE local_date=?1",
+                params![date],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for row in rows {
+            tx.execute(
+                "INSERT INTO hourly_usage(local_date, local_hour, process_name, seconds)
+                 VALUES(?1,?2,?3,?4)",
+                params![row.date, row.hour as i64, row.app, row.seconds as i64],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
     /// Merge one app identity into another (software rename / installer
     /// variant). Rewrites historical daily and hourly buckets in one
     /// transaction, preserving per-day and per-hour totals. The source rows

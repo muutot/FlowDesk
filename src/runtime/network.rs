@@ -57,6 +57,12 @@ impl Runtime {
             });
             return Err(error);
         }
+        if let Err(error) = self.create_restore_point_locked("traffic-import") {
+            self.mutate_gate(|gate| {
+                gate.set_operation_paused(false);
+            });
+            return Err(error);
+        }
         let result = self.network.import_backup(&rows, ImportMode::Overwrite);
         // Pick up the restored pause state and re-baseline counters after
         // the store swap. Clear the operation source for both success and

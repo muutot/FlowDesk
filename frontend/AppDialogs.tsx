@@ -15,6 +15,9 @@ export type AppModal =
   | "todos-import"
   | "todos-restore"
   | "traffic-import"
+  | "archive-preview"
+  | "archive-result"
+  | "restore-point"
   | "import"
   | "quit";
 

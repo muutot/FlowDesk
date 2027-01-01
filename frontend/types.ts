@@ -162,6 +162,67 @@ export type TrafficMonitorImportSummary = {
 export type PrivacySettings = {
   ignored_apps: string[];
 };
+/** Inclusive local-date range carried by an archive or restore point. */
+export type ArchiveDateRange = { start: string; end: string };
+/** One module listed in a complete archive manifest preview. */
+export type ArchiveModulePreview = {
+  name: string;
+  file: string;
+  /** `ok` | `newer` | `missing` | `unknown` */
+  status: string;
+  schemaVersion: number | null;
+  supportedSchemaVersion: number | null;
+  bytes: number;
+  count: number | null;
+  dateRange: ArchiveDateRange | null;
+  detail: string | null;
+};
+/** Read-only preview of a `.flowdesk-archive.zip` before restoring it. */
+export type ArchivePreview = {
+  format: string;
+  formatVersion: number;
+  appVersion: string;
+  generatedAt: string;
+  archiveBytes: number;
+  secretsIncluded: boolean;
+  dataDateRange: ArchiveDateRange | null;
+  modules: ArchiveModulePreview[];
+  unknownModules: string[];
+  missingModules: string[];
+  warnings: string[];
+  compatible: boolean;
+  blockedReason: string | null;
+};
+/** Per-module outcome reported after restoring an archive. */
+export type ArchiveRestoreModuleResult = {
+  name: string;
+  /** `restored` | `failed` */
+  status: string;
+  detail: string | null;
+  error: string | null;
+};
+/** One automatic restore point (or the legacy todo import snapshot). */
+export type RestorePointInfo = {
+  id: string;
+  /** `archive` | `legacy-todo-snapshot` */
+  kind: string;
+  createdAt: string;
+  createdAtMs: number;
+  reason: string;
+  sizeBytes: number;
+  dateRange: ArchiveDateRange | null;
+};
+/** Maintenance-mode restore report; a restore point is kept either way. */
+export type ArchiveRestoreResult = {
+  restoredAt: string;
+  restorePoint: RestorePointInfo | null;
+  modules: ArchiveRestoreModuleResult[];
+  skippedUnknown: string[];
+  skippedMissing: string[];
+  restartRequired: boolean;
+  warnings: string[];
+  failedCount: number;
+};
 export type Status = {
   integrity?: { rid: number; label: string; desktop_access: boolean };
   capture_enabled?: boolean;

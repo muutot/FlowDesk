@@ -134,6 +134,21 @@ impl TraySettingsState {
         *self.value.lock().unwrap()
     }
 
+    /// Re-read `tray-settings.json` after an archive restore replaced the
+    /// file while this process kept its in-memory copy.
+    pub(crate) fn reload_from_file(&self) -> Result<(), String> {
+        let value = match std::fs::read_to_string(&self.file) {
+            Ok(text) => serde_json::from_str::<TraySettings>(&text)
+                .map_err(|error| format!("托盘设置格式无效：{error}"))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                TraySettings::default()
+            }
+            Err(error) => return Err(format!("读取托盘设置失败：{error}")),
+        };
+        *self.value.lock().unwrap() = value;
+        Ok(())
+    }
+
     pub(crate) fn save(&self, value: TraySettings) -> Result<(), String> {
         let mut current = self.value.lock().unwrap();
         if *current == value {

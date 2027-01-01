@@ -6,10 +6,12 @@ export default function Dialog({
   title,
   children,
   onClose,
+  className = "",
 }: {
   title: string;
   children: ReactNode;
   onClose: () => void;
+  className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -20,7 +22,7 @@ export default function Dialog({
   return (
     <dialog
       ref={ref}
-      className="dialog"
+      className={`dialog${className ? ` ${className}` : ""}`}
       onCancel={(e) => {
         // Prevent the browser from closing the <dialog> behind React's back:
         // otherwise `modal` state stays set and the same dialog can't be

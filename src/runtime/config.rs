@@ -976,6 +976,26 @@ impl Runtime {
     /// a late `sync_journal.json` written for the old target and preserve it
     /// under a backup name instead of refusing to start.
     pub fn save_persisted_config(&self, cfg: &Config) -> Result<Config, String> {
+        // Switching the database/sync target is destructive enough to earn an
+        // automatic recovery point. Validate first so an invalid edit never
+        // creates a point, and create the point before taking `config_save` so
+        // an archive restore (operation -> config_save) cannot deadlock here.
+        validate_config(&self.data_dir, cfg)?;
+        if !self.data_dir.as_os_str().is_empty() {
+            let running = target_identity(&self.data_dir, &self.config);
+            let next = target_identity(&self.data_dir, cfg);
+            if running != next {
+                self.create_restore_point("sync-target-switch")?;
+            }
+        }
+        self.save_persisted_config_inner(cfg)
+    }
+
+    /// Save `config.json` while the caller already owns the maintenance
+    /// section. Complete-archive restore uses this so its already-created
+    /// restore point is not duplicated and lock order stays operation ->
+    /// config_save.
+    pub(super) fn save_persisted_config_inner(&self, cfg: &Config) -> Result<Config, String> {
         let _guard = self.config_save.lock();
         let saved = write_persisted_config(&self.data_dir, self.mode, cfg)?;
         let running = target_identity(&self.data_dir, &self.config);

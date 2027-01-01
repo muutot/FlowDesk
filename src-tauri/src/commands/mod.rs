@@ -1,3 +1,4 @@
+pub(crate) mod archive;
 pub(crate) mod categories;
 pub(crate) mod icons;
 pub(crate) mod meetings;

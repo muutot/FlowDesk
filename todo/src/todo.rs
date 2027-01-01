@@ -370,6 +370,9 @@ impl TodoStore {
     /// the restored list replaces it.
     pub fn restore_todos_snapshot(&self) -> Result<usize, String> { import::restore_todos_snapshot(self) }
 
+    /// Re-read `todos.json` from disk after an external archive restore.
+    pub fn reload_from_file(&self) -> Result<(), String> { store::reload_from_disk(self) }
+
     pub fn list(&self) -> Vec<TodoItem> { query::list(self) }
 
     /// Open items only. Normal views load this instead of the whole list so
@@ -464,4 +467,10 @@ impl TodoStore {
     /// keep sorting by finish time and stay outside the manual slots, so the
     /// normal list's active-only slice is already complete here.
     pub fn reorder_roots(&self, ordered_ids: &[String]) -> Result<Vec<TodoItem>, String> { reorder::reorder_roots(self, ordered_ids) }
+}
+
+/// Validate an archive/export text and return its preview plus normalized
+/// current-schema JSON. Public entry point for the complete local archive.
+pub fn normalize_import_text(text: &str) -> Result<(TodoImportPreview, String), String> {
+    import::normalize_export_text(text)
 }

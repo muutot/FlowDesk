@@ -104,3 +104,13 @@ export {
   setIgnoredApps,
   listObservedApps,
 } from "./service/privacy";
+export {
+  archiveFileName,
+  exportArchiveTo,
+  exportArchive,
+  previewArchiveFile,
+  chooseArchivePreview,
+  restoreArchiveFile,
+  listRestorePoints,
+  restoreRestorePoint,
+} from "./service/archive";

@@ -356,7 +356,7 @@ describe("统一的自绘悬浮提示", () => {
     // 应用里剩下的常显 Note 只有随状态出现的浏览器预览提示和破坏性操作
     // 弹窗里的确认警告；其余静态说明都改为 Panel 的 hint 悬浮卡片。
     const appNotes = noteBlocks(app);
-    expect(appNotes).toHaveLength(6);
+    expect(appNotes).toHaveLength(9);
     expect(appNotes.some((t) => t.includes("桌面端可用"))).toBe(true);
     expect(
       appNotes.some((t) => t.includes("修改采集排除列表需要在桌面端进行")),
@@ -373,6 +373,13 @@ describe("统一的自绘悬浮提示", () => {
         t.includes("文件中没有的日期保持不变；晚于今天的记录会被忽略"),
       ),
     ).toBe(true);
+    expect(appNotes.some((t) => t.includes("跨数据库并非单一事务"))).toBe(true);
+    expect(
+      appNotes.some((t) => t.includes("基础偏好已变更，请重启 FlowDesk")),
+    ).toBe(true);
+    expect(appNotes.some((t) => t.includes("旧版待办快照只包含待办清单"))).toBe(
+      true,
+    );
     const appHints = [
       "提醒按待办截止时间与会议开始时间计算；待办只填日期时算到当天 23:59，周期会议按每次发生时间提醒。已完成的待办与已结束的会议不提醒，重启后不再补发已错过的提醒。",
       "分钟活动明细保存在 activity.sqlite，仅本机存储，暂不参与原有 MongoDB 同步。恢复前会再次确认覆盖范围。",

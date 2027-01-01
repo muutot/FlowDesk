@@ -170,3 +170,26 @@ pub(super) fn write_snapshot(store: &TodoStore) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     Ok(())
 }
+
+
+/// Re-read `todos.json` after an external atomic restore (complete archive or
+/// restore point). A failed parse leaves the live list untouched.
+pub(super) fn reload_from_disk(store: &TodoStore) -> Result<(), String> {
+    let text = match fs::read_to_string(&store.file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut parsed: TodoFileIn =
+        serde_json::from_str(&text).map_err(|_| "待办文件格式不正确".to_string())?;
+    if !version_supported(parsed.version) {
+        return Err("待办文件版本不支持".to_string());
+    }
+    repair_loaded_items(&mut parsed.items);
+    promote_orphans(&mut parsed.items);
+    let _commit = store.commit_lock.lock();
+    *store.items.lock() = parsed.items;
+    clear_load_failure(store);
+    store.changed.send_modify(|revision| *revision += 1);
+    Ok(())
+}

@@ -655,6 +655,17 @@ pub(super)     fn finish_at_inner(&self, now: i64) -> Result<(), String> {
     ) -> Result<(), String> {
         self.import_at(rows, mode, now_secs())
     }
+    pub fn snapshot_hourly(&self) -> Result<Vec<HourlyBackupRow>, String> {
+        self.store.snapshot_hourly()
+    }
+
+    /// Restore the 24-hour buckets with an import fence like daily rows.
+    pub fn replace_hourly(&self, rows: &[HourlyBackupRow]) -> Result<(), String> {
+        UsageStore::validate_hourly_rows(rows)?;
+        let _write = self.write_lock.lock();
+        self.store.replace_hourly(rows)
+    }
+
     /// Merge one app identity into another, including all historical buckets.
     pub fn merge_app(&self, from: &str, to: &str) -> Result<(), String> {
         self.store.merge_app_time(from, to)

@@ -84,9 +84,22 @@ pub struct MeetingStore {
 }
 
 impl MeetingStore {
+    /// Re-read `meetings.json` after an external archive restore.
+    pub fn reload_from_file(&self) -> Result<(), String> {
+        store::reload_from_disk(self)
+    }
+
     /// Subscribe to successful schedule mutations so the reminder scheduler
     /// can recompute its next wake-up without polling.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
     }
+}
+
+/// Validate an archive text and return its preview count and normalized JSON.
+pub fn normalize_archive_text(
+    text: &str,
+    today: chrono::NaiveDate,
+) -> Result<(u32, usize, String), String> {
+    model::normalize_archive_text(text, today)
 }

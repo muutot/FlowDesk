@@ -13,6 +13,19 @@ fn ensure_import_size(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Validated backup payload shared by normal imports and complete-archive
+/// restore. Constructed before acquiring the operation lock, so a malformed
+/// archive is rejected before any maintenance mode or restore point starts.
+pub(super) struct PreparedImport {
+    pub(super) metadata: Vec<DayMetadata>,
+    pub(super) legacy: Value,
+    pub(super) rows: Vec<analytics::Bucket>,
+    pub(super) foreground_rows: Option<Vec<crate::foreground_time::UsageBackupRow>>,
+    pub(super) network_rows: Option<Vec<crate::network_monitor::DailyTraffic>>,
+    pub(super) import_dates: Vec<String>,
+    pub(super) affected_dates: BTreeSet<String>,
+}
+
 impl Runtime {
     /// Parse a backup JSON text and import it. The desktop command uses this
     /// entry point; the HTTP compat API parses once and calls `import_value`
@@ -39,6 +52,21 @@ impl Runtime {
         value: Value,
         mode: ImportMode,
     ) -> Result<(), String> {
+        let prepared = Self::prepare_import_backup(text, value, mode)?;
+        // The journal, pause flag and flush must be serialized with other
+        // exclusive operations: acquiring the lock after them allowed two
+        // imports to clobber the journal and each other's previous_paused.
+        let _operation = self.operation.lock();
+        let reason = matches!(mode, ImportMode::Overwrite).then_some("stats-import");
+        self.run_import_locked(text, &prepared, mode, reason, true)
+    }
+
+    /// Parse and validate a backup payload without touching any store.
+    pub(super) fn prepare_import_backup(
+        text: &str,
+        value: Value,
+        mode: ImportMode,
+    ) -> Result<PreparedImport, String> {
         ensure_import_size(text)?;
         let metadata: Vec<DayMetadata> = if value["schema"] == "flowdesk-desktop/v1"
             || value["schema"] == "keymouse-desktop/v1"
@@ -136,31 +164,74 @@ impl Runtime {
         if let Some(fg) = &foreground_rows {
             affected_dates.extend(fg.iter().map(|row| row.date.clone()));
         }
-        // The journal, pause flag and flush must be serialized with other
-        // exclusive operations: acquiring the lock after them allowed two
-        // imports to clobber the journal and each other's previous_paused.
-        let _operation = self.operation.lock();
+        Ok(PreparedImport {
+            metadata,
+            legacy,
+            rows,
+            foreground_rows,
+            network_rows,
+            import_dates,
+            affected_dates,
+        })
+    }
+
+    /// Apply a validated import while the caller already holds `operation`.
+    /// `restore_point_reason` creates a recovery point after pausing/flushing
+    /// and before the first write; `release_operation_pause` is false during
+    /// complete-archive restore so maintenance pause stays active across all
+    /// modules until the caller finishes.
+    pub(super) fn run_import_locked(
+        &self,
+        text: &str,
+        prepared: &PreparedImport,
+        mode: ImportMode,
+        restore_point_reason: Option<&str>,
+        release_operation_pause: bool,
+    ) -> Result<(), String> {
+        let PreparedImport {
+            metadata,
+            legacy,
+            rows,
+            foreground_rows,
+            network_rows,
+            import_dates,
+            affected_dates,
+        } = prepared;
+        // Caller already holds `operation` (normal imports and complete-archive
+        // restore both serialize the whole maintenance section under it).
         let mut journal =
             self.prepare_import_journal(&Self::import_signature(text, mode), mode)?;
         self.mutate_gate(|gate| {
             gate.set_operation_paused(true);
         });
         if let Err(error) = self.flush_locked() {
-            self.mutate_gate(|gate| {
-                gate.set_operation_paused(false);
-            });
+            if release_operation_pause {
+                self.mutate_gate(|gate| {
+                    gate.set_operation_paused(false);
+                });
+            }
             return Err(error);
+        }
+        if let Some(reason) = restore_point_reason {
+            if let Err(error) = self.create_restore_point_locked(reason) {
+                if release_operation_pause {
+                    self.mutate_gate(|gate| {
+                        gate.set_operation_paused(false);
+                    });
+                }
+                return Err(error);
+            }
         }
         let mut db = self.db.lock();
         let result = (|| {
             self.run_import_stage(&mut journal, "day_stats", mode, || {
-                db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates)
+                db.import_from_json_with_dates(&legacy.to_string(), mode, import_dates.clone())
                     .map_err(|failure| ImportStageError {
                         message: failure.message,
                         may_have_committed: failure.possibly_partial,
                     })
             })?;
-            for (index, meta) in metadata.into_iter().enumerate() {
+            for (index, meta) in metadata.iter().cloned().enumerate() {
                 let stage = format!("metadata:{index}:{}", meta.date);
                 // A retry of this journal reuses the same import id, so a
                 // Merge app-stats write that committed before an ambiguous
@@ -175,9 +246,9 @@ impl Runtime {
             self.run_import_stage(&mut journal, "activity", mode, || {
                 let mut activity = self.activity.lock();
                 match mode {
-                    ImportMode::Merge => activity.merge_import(&rows),
+                    ImportMode::Merge => activity.merge_import(rows),
                     ImportMode::Overwrite => {
-                        activity.replace_import_dates(&rows, &affected_dates)
+                        activity.replace_import_dates(rows, affected_dates)
                     }
                 }
                 .map_err(ImportStageError::from)
@@ -216,9 +287,11 @@ impl Runtime {
                     loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
                     *self.data.write() = loaded;
                     self.clear_report_caches();
-                    self.mutate_gate(|gate| {
-                        gate.set_operation_paused(false);
-                    });
+                    if release_operation_pause {
+                        self.mutate_gate(|gate| {
+                            gate.set_operation_paused(false);
+                        });
+                    }
                     return Err(err);
                 }
                 Err(reload_err) => {
@@ -234,7 +307,9 @@ impl Runtime {
                     // can explicitly resume after fixing the database.
                     self.clear_report_caches();
                     self.mutate_gate(|gate| {
-                        gate.set_operation_paused(false);
+                        if release_operation_pause {
+                            gate.set_operation_paused(false);
+                        }
                         gate.set_manual_paused(true);
                     });
                     return Err(format!(
@@ -253,7 +328,9 @@ impl Runtime {
                 terror!("runtime", "Import committed but reload failed: {}", err);
                 self.clear_report_caches();
                 self.mutate_gate(|gate| {
-                    gate.set_operation_paused(false);
+                    if release_operation_pause {
+                        gate.set_operation_paused(false);
+                    }
                     gate.set_manual_paused(true);
                 });
                 return Err(format!("导入已写入数据库，但重新加载今日统计失败：{err}"));
@@ -274,9 +351,11 @@ impl Runtime {
         let clear_result = self.clear_import_journal();
         // Pick up the restored pause state promptly (and re-baseline counters
         // after the import fence in `NetworkMonitor::import_backup`).
-        self.mutate_gate(|gate| {
-            gate.set_operation_paused(false);
-        });
+        if release_operation_pause {
+            self.mutate_gate(|gate| {
+                gate.set_operation_paused(false);
+            });
+        }
         clear_result
     }
 }

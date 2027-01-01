@@ -447,6 +447,50 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       restoredArchiveCount,
       archiveSnapshotOk,
     };
+    // Complete archive round trip over real IPC: export a manifest-checked
+    // zip, preview it, restore it (removing a later todo), then restore the
+    // automatic pre-restore point to undo the archive restore.
+    const archivePath =
+      status.data_dir.replace(/[\\/]+$/, "") + "\\flowdesk-smoke-archive.zip";
+    const todosBeforeArchive = await service.listAllTodos();
+    await service.exportArchiveTo(archivePath);
+    const archivePreview = await service.previewArchiveFile(archivePath);
+    const archiveProbe = await service.createTodo({ title: "归档恢复探测" });
+    const todosWithArchiveProbe = await service.listAllTodos();
+    const archiveRestore = await service.restoreArchiveFile(archivePath);
+    const todosAfterArchiveRestore = await service.listAllTodos();
+    const restorePoints = await service.listRestorePoints();
+    const preRestorePoint = archiveRestore.restorePoint;
+    const archiveUndo = preRestorePoint
+      ? await service.restoreRestorePoint(preRestorePoint.id)
+      : null;
+    const todosAfterArchiveUndo = await service.listAllTodos();
+    const archiveSmokeOk =
+      archivePreview.compatible &&
+      archivePreview.format === "flowdesk-archive" &&
+      archivePreview.secretsIncluded === false &&
+      archivePreview.modules.some(
+        (module) => module.name === "todos" && module.status === "ok",
+      ) &&
+      archivePreview.modules.some(
+        (module) => module.name === "stats" && module.status === "ok",
+      ) &&
+      archivePreview.warnings.some((warning) => warning.includes("WebView")) &&
+      archiveRestore.failedCount === 0 &&
+      preRestorePoint !== null &&
+      archiveRestore.modules.some(
+        (module) => module.name === "todos" && module.status === "restored",
+      ) &&
+      todosAfterArchiveRestore.length === todosBeforeArchive.length &&
+      !todosAfterArchiveRestore.some((item) => item.id === archiveProbe.id) &&
+      restorePoints.some(
+        (point) =>
+          point.id === preRestorePoint.id && point.reason === "before-restore",
+      ) &&
+      archiveUndo !== null &&
+      archiveUndo.failedCount === 0 &&
+      todosAfterArchiveUndo.length === todosWithArchiveProbe.length &&
+      todosAfterArchiveUndo.some((item) => item.id === archiveProbe.id);
     await invoke("smoke_complete", {
       result: {
         ok:
@@ -458,6 +502,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           networkAfter.selection.mode === "auto" &&
           trayOk &&
           privacyOk &&
+          archiveSmokeOk &&
           Array.isArray(archive.network) &&
           Array.isArray(networkAfter.interfaces) &&
           status.paused &&
@@ -489,6 +534,13 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           observedCount: observedApps.length,
           invalidRejected: privacyInvalidRejected,
           ok: privacyOk,
+        },
+        archive: {
+          preview: archivePreview,
+          restore: archiveRestore,
+          undo: archiveUndo,
+          restorePointCount: restorePoints.length,
+          ok: archiveSmokeOk,
         },
         desktop: service.desktop,
         status,

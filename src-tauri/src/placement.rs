@@ -128,6 +128,23 @@ impl PanelPlacementState {
     pub(crate) fn get(&self) -> PanelPlacement {
         self.value.lock().unwrap().clone()
     }
+    /// Re-read `panel-placement.json` after an archive restore replaced the
+    /// file while the app was running.
+    pub(crate) fn reload_from_file(&self) -> Result<(), String> {
+        let value = match std::fs::read_to_string(&self.file) {
+            Ok(text) => {
+                let value: Value = serde_json::from_str(&text)
+                    .map_err(|error| format!("悬浮窗位置格式无效：{error}"))?;
+                PanelPlacement::from_value(&value)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                PanelPlacement::default()
+            }
+            Err(error) => return Err(format!("读取悬浮窗位置失败：{error}")),
+        };
+        *self.value.lock().unwrap() = value;
+        Ok(())
+    }
     /// Read-modify-write under one lock. The new value is persisted with a
     /// temp file + rename before it replaces the in-memory value, so a
     /// concurrent reset/disable can never be overwritten by a stale snapshot

@@ -93,6 +93,23 @@ impl ReminderState {
         self.live.send_replace(value);
         Ok(())
     }
+
+    /// Re-read `reminders.json` after an archive restore replaced the file,
+    /// publishing the new settings to the reminder scheduler.
+    pub(crate) fn reload_from_file(&self) -> Result<(), String> {
+        let value = match std::fs::read_to_string(&self.file) {
+            Ok(text) => serde_json::from_str::<todo_reminder::ReminderSettings>(&text)
+                .map_err(|error| format!("提醒设置格式无效：{error}"))?
+                .clamped(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                todo_reminder::ReminderSettings::default().clamped()
+            }
+            Err(error) => return Err(format!("读取提醒设置失败：{error}")),
+        };
+        *self.value.lock().unwrap() = value;
+        self.live.send_replace(value);
+        Ok(())
+    }
 }
 
 /// Send one desktop notification now. Used by `--notify-test` to prove the

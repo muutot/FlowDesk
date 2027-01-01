@@ -1409,7 +1409,9 @@ version = "4.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "crc32fast",
  "embed-resource 2.5.2",
+ "flate2",
  "flowdesk-activity",
  "flowdesk-capture",
  "flowdesk-common",
@@ -1425,6 +1427,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
  "tower",
  "tower-http 0.7.0",

@@ -33,6 +33,7 @@ mod import;
 mod foreground;
 mod network;
 mod privacy;
+mod archive;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -54,8 +55,15 @@ use import::*;
 use foreground::*;
 #[allow(unused_imports)]
 use network::*;
+#[allow(unused_imports)]
+use archive::*;
 
 pub use config::RuntimeMode;
+pub use archive::{
+    preview_archive, ArchiveDateRange, ArchiveModulePreview, ArchivePreview,
+    ArchiveRestoreModuleResult, ArchiveRestoreResult, RestorePointInfo, ARCHIVE_FORMAT,
+    ARCHIVE_FORMAT_VERSION, MAX_ARCHIVE_BYTES, RESTORE_POINTS_KEEP,
+};
 pub use privacy::PrivacySettings;
 pub use report::{ReportResponse, Totals};
 pub use report::classify;
