@@ -133,6 +133,35 @@ export type NetworkLive = {
   sampling: boolean;
   error: string | null;
 };
+export type NetworkBudgetBasis = "total" | "download" | "upload";
+export type NetworkBudgetForecastMode = "off" | "rolling7" | "current_rate";
+export type NetworkBudgetSettings = {
+  enabled: boolean;
+  limit_bytes: number;
+  cycle_start_day: number;
+  basis: NetworkBudgetBasis;
+  forecast_mode: NetworkBudgetForecastMode;
+};
+export type NetworkBudgetForecast = {
+  mode: NetworkBudgetForecastMode;
+  available: boolean;
+  projected_bytes: number | null;
+  over_limit: boolean;
+  reason: string | null;
+};
+export type NetworkBudgetStatus = NetworkBudgetSettings & {
+  cycle_start: string;
+  cycle_end: string;
+  days_in_cycle: number;
+  elapsed_days: number;
+  up_bytes: number;
+  down_bytes: number;
+  used_bytes: number;
+  remaining_bytes: number;
+  used_percent: number;
+  triggered: string[];
+  forecast: NetworkBudgetForecast;
+};
 export type NetworkReport = {
   start: string;
   end: string;
@@ -148,6 +177,7 @@ export type NetworkReport = {
   enabled: boolean;
   sampling: boolean;
   paused: boolean;
+  budget: NetworkBudgetStatus;
 };
 /** Result of previewing or applying a TrafficMonitor `history_traffic.dat` import. */
 export type TrafficMonitorImportSummary = {

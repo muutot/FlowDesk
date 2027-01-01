@@ -25,6 +25,33 @@ impl Runtime {
         serde_json::to_value(saved).map_err(|e| e.to_string())
     }
 
+    /// Persist the monthly network budget and return the current status.
+    pub fn set_network_budget(
+        &self,
+        enabled: bool,
+        limit_bytes: u64,
+        cycle_start_day: u8,
+        basis: &str,
+        forecast_mode: &str,
+    ) -> Result<Value, String> {
+        let settings = crate::network_monitor::NetworkBudgetSettings::from_parts(
+            enabled,
+            limit_bytes,
+            cycle_start_day,
+            basis,
+            forecast_mode,
+        )?;
+        let status = self.network.set_budget(settings)?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+
+    /// Clear the current cycle's already-triggered budget thresholds so each
+    /// threshold may notify once again this cycle.
+    pub fn reset_network_budget_alerts(&self) -> Result<Value, String> {
+        let status = self.network.reset_budget_alerts()?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+
     /// Parse TrafficMonitor's `history_traffic.dat` and report what an import
     /// would cover, without touching the store.
     pub fn preview_traffic_monitor_import(&self, text: &str) -> Result<Value, String> {

@@ -2,16 +2,55 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import NetworkPage, { NetworkOverviewCard } from "./NetworkPage";
 import FloatingOverview from "./FloatingOverview";
-import { formatBytes } from "./network";
+import {
+  budgetProgressPercent,
+  budgetRemainingLabel,
+  formatBytes,
+} from "./network";
 import { demoNetworkReport } from "./networkDemo";
 import type { RangePreset } from "./lib";
-import type { NetworkReport, Period, Report } from "./types";
+import type {
+  NetworkBudgetStatus,
+  NetworkReport,
+  Period,
+  Report,
+} from "./types";
 
 const START = "2026-12-20";
 const END = "2026-12-26";
 
 function demoReport(): NetworkReport {
   return demoNetworkReport(START, END);
+}
+
+function budgetStatus(
+  overrides: Partial<NetworkBudgetStatus> = {},
+): NetworkBudgetStatus {
+  return {
+    enabled: false,
+    limit_bytes: 0,
+    cycle_start_day: 1,
+    basis: "total",
+    forecast_mode: "off",
+    cycle_start: "2026-12-01",
+    cycle_end: "2026-12-31",
+    days_in_cycle: 31,
+    elapsed_days: 26,
+    up_bytes: 0,
+    down_bytes: 0,
+    used_bytes: 0,
+    remaining_bytes: 0,
+    used_percent: 0,
+    triggered: [],
+    forecast: {
+      mode: "off",
+      available: false,
+      projected_bytes: null,
+      over_limit: false,
+      reason: "disabled",
+    },
+    ...overrides,
+  };
 }
 
 function emptyReport(overrides: Partial<NetworkReport> = {}): NetworkReport {
@@ -41,6 +80,7 @@ function emptyReport(overrides: Partial<NetworkReport> = {}): NetworkReport {
     enabled: true,
     sampling: true,
     paused: false,
+    budget: budgetStatus(),
     ...overrides,
   };
 }
@@ -315,6 +355,120 @@ describe("网络流量页面", () => {
     expect(html).toContain("尚未读取到网卡列表");
     expect(html).toContain("所选时段暂无每日明细");
     expect(html).not.toContain('aria-label="每日下载与上传流量趋势"');
+    expect(html).toContain("月度预算未启用：不会累计阈值提醒");
+    expect(html).not.toContain('aria-label="月度预算使用进度"');
+  });
+
+  it("启用月度预算时显示进度、剩余/预测与已触发提醒", () => {
+    const base = demoReport();
+    const GiB = 1024 ** 3;
+    const html = renderPage({
+      ...base,
+      budget: budgetStatus({
+        enabled: true,
+        limit_bytes: 10 * GiB,
+        cycle_start_day: 1,
+        basis: "download",
+        forecast_mode: "rolling7",
+        up_bytes: 2 * GiB,
+        down_bytes: 9 * GiB,
+        used_bytes: 9 * GiB,
+        remaining_bytes: GiB,
+        used_percent: 90,
+        triggered: ["80"],
+        forecast: {
+          mode: "rolling7",
+          available: true,
+          projected_bytes: 12 * GiB,
+          over_limit: true,
+          reason: null,
+        },
+      }),
+    });
+    const panelStart = html.indexOf("net-budget-panel");
+    expect(panelStart).toBeGreaterThan(-1);
+    expect(html).toContain("月度预算");
+    expect(html).toContain("2026.12.01 — 2026.12.31");
+    expect(html).toContain('role="progressbar"');
+    expect(html).toContain('aria-label="月度预算使用进度"');
+    expect(html).toContain('aria-valuenow="90"');
+    expect(html).toContain("<span>本周期已用</span><strong>90%</strong>");
+    expect(html).toContain("第 26 / 31 天");
+    expect(html).toContain(`已用 <b>${formatBytes(9 * GiB)}</b>`);
+    expect(html).toContain(`/ ${formatBytes(10 * GiB)}`);
+    expect(html).toContain("剩余 1.00 GB");
+    expect(html).toContain("统计口径：仅下载");
+    expect(html).toContain(
+      `超限预测：预计本周期约 ${formatBytes(12 * GiB)}，超出预算 ${formatBytes(2 * GiB)}`,
+    );
+    expect(html).toContain("预计超限");
+    expect(html).toContain("本周期已提醒：");
+    expect(html).toContain("已用 80%");
+    expect(html).toContain("重置周期提醒");
+  });
+
+  it("预算超出额度、稀疏数据与关闭预测给出对应提示", () => {
+    const GiB = 1024 ** 3;
+    const over = renderPage({
+      ...demoReport(),
+      budget: budgetStatus({
+        enabled: true,
+        limit_bytes: 5 * GiB,
+        used_bytes: 6 * GiB,
+        remaining_bytes: 0,
+        used_percent: 120,
+        forecast_mode: "off",
+        forecast: {
+          mode: "off",
+          available: false,
+          projected_bytes: null,
+          over_limit: false,
+          reason: "off",
+        },
+      }),
+    });
+    expect(over).toContain('aria-valuenow="100"');
+    expect(over).toContain('aria-valuetext="120%"');
+    expect(over).toContain("已超出 1.00 GB");
+    expect(over).toContain("超限预测：未开启超限预测");
+    expect(over).toContain("net-budget-status over");
+    // No triggered thresholds: reset stays disabled.
+    expect(over).toMatch(/<button[^>]*disabled=""[^>]*>重置周期提醒<\/button>/);
+
+    const sparse = renderPage({
+      ...demoReport(),
+      budget: budgetStatus({
+        enabled: true,
+        limit_bytes: 500 * GiB,
+        forecast_mode: "rolling7",
+        forecast: {
+          mode: "rolling7",
+          available: false,
+          projected_bytes: null,
+          over_limit: false,
+          reason: "insufficient_data",
+        },
+      }),
+    });
+    expect(sparse).toContain(
+      "超限预测：数据不足，至少需要 2 个有流量的日子才能预测",
+    );
+    expect(sparse).not.toContain("预计超限");
+  });
+
+  it("预算表单提供可访问控件与起始日/预测规则说明", () => {
+    const html = renderPage(emptyReport());
+    expect(html).toContain('role="switch"');
+    expect(html).toContain('aria-label="启用月度预算"');
+    expect(html).toContain('aria-label="预算额度"');
+    expect(html).toContain('aria-label="预算额度单位"');
+    expect(html).toContain('aria-label="计费周期起始日"');
+    expect(html).toContain('aria-label="预算统计口径"');
+    expect(html).toContain('aria-label="超限预测方式"');
+    expect(html).toContain("保存预算");
+    expect(html).toContain("重置周期提醒");
+    expect(html).toContain("计费周期起始日限制在 1–28");
+    expect(html).toContain("预测至少需要");
   });
 
   it("超过一年的自定义时段只显示汇总，不渲染趋势图与每日明细", () => {
@@ -450,6 +604,49 @@ describe("总览网络流量卡片", () => {
     expect(html).not.toContain("今日下载");
     expect(html).not.toContain("1.41 MB/s");
   });
+});
+
+it("启用月度预算时在总览卡片显示紧凑进度与预测", () => {
+  const GiB = 1024 ** 3;
+  const budget = budgetStatus({
+    enabled: true,
+    limit_bytes: 10 * GiB,
+    used_bytes: 6 * GiB,
+    remaining_bytes: 4 * GiB,
+    used_percent: 60,
+    forecast_mode: "rolling7",
+    forecast: {
+      mode: "rolling7",
+      available: true,
+      projected_bytes: 8 * GiB,
+      over_limit: false,
+      reason: null,
+    },
+  });
+  const html = renderToStaticMarkup(
+    <NetworkOverviewCard
+      report={{ ...demoReport(), budget }}
+      loading={false}
+      error=""
+      onOpen={() => {}}
+    />,
+  );
+  expect(html).toContain("net-overview-budget");
+  expect(html).toContain('aria-label="月度预算使用进度（总览）"');
+  expect(html).toContain(`aria-valuenow="${budgetProgressPercent(budget)}"`);
+  expect(html).toContain("月度预算");
+  expect(html).toContain("60");
+  expect(html).toContain(budgetRemainingLabel(budget));
+  expect(html).toContain(`预计本周期约 ${formatBytes(8 * GiB)}，未超出预算`);
+  const disabled = renderToStaticMarkup(
+    <NetworkOverviewCard
+      report={{ ...demoReport(), budget: budgetStatus() }}
+      loading={false}
+      error=""
+      onOpen={() => {}}
+    />,
+  );
+  expect(disabled).not.toContain("net-overview-budget");
 });
 
 function emptyPeriod(): Period {
@@ -592,6 +789,64 @@ describe("悬浮总览网络流量区块", () => {
     expect(html).toContain("超过一年的自定义时段不显示趋势图");
     expect(html).not.toContain('aria-label="每日输入趋势');
     expect(html).not.toContain("上一时段");
+  });
+
+  it("悬浮总览显示月度预算进度与剩余，关闭预算时不占位", () => {
+    const GiB = 1024 ** 3;
+    const budget = budgetStatus({
+      enabled: true,
+      limit_bytes: 10 * GiB,
+      used_bytes: 7 * GiB,
+      remaining_bytes: 3 * GiB,
+      used_percent: 70,
+      forecast_mode: "rolling7",
+      forecast: {
+        mode: "rolling7",
+        available: true,
+        projected_bytes: 12 * GiB,
+        over_limit: true,
+        reason: null,
+      },
+    });
+    const html = renderToStaticMarkup(
+      <FloatingOverview
+        report={inputReport()}
+        status={null}
+        loading={false}
+        error=""
+        demo
+        rangePreset="7d"
+        onRangeChange={() => {}}
+        onClose={() => {}}
+        onOpenMain={() => {}}
+        networkReport={{ ...demoReport(), budget }}
+      />,
+    );
+    expect(html).toContain("floating-net-budget");
+    expect(html).toContain('aria-label="月度预算使用进度（悬浮总览）"');
+    expect(html).toContain('aria-valuenow="70"');
+    expect(html).toContain("月度预算");
+    expect(html).toContain(budgetRemainingLabel(budget));
+    expect(html).toContain(
+      `预计本周期约 ${formatBytes(12 * GiB)}，超出预算 ${formatBytes(2 * GiB)}`,
+    );
+
+    const disabled = renderToStaticMarkup(
+      <FloatingOverview
+        report={inputReport()}
+        status={null}
+        loading={false}
+        error=""
+        demo
+        rangePreset="7d"
+        onRangeChange={() => {}}
+        onClose={() => {}}
+        onOpenMain={() => {}}
+        networkReport={{ ...demoReport(), budget: budgetStatus() }}
+      />,
+    );
+    expect(disabled).toContain("floating-net-section");
+    expect(disabled).not.toContain("floating-net-budget");
   });
 
   it("没有网络数据且不在加载时不占位", () => {

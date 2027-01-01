@@ -234,3 +234,46 @@ fn failed_traffic_import_restores_pause_and_notifies_watchers() {
         "failed traffic import must wake the network sampler"
     );
 }
+
+#[test]
+fn set_network_budget_updates_report_and_rejects_invalid_values() {
+    let rt = runtime();
+    let status = rt
+        .set_network_budget(true, 10 * 1024 * 1024 * 1024, 5, "download", "rolling7")
+        .unwrap();
+    assert_eq!(status["enabled"], true);
+    assert_eq!(status["limit_bytes"], 10 * 1024u64 * 1024 * 1024);
+    assert_eq!(status["cycle_start_day"], 5);
+    assert_eq!(status["basis"], "download");
+    assert_eq!(status["forecast_mode"], "rolling7");
+
+    let report = rt.network_report("2000-01-01", "2000-12-31").unwrap();
+    assert_eq!(report["budget"]["enabled"], true);
+    assert_eq!(report["budget"]["limit_bytes"], 10 * 1024u64 * 1024 * 1024);
+    assert_eq!(report["budget"]["cycle_start_day"], 5);
+    assert_eq!(report["budget"]["basis"], "download");
+    assert_eq!(report["budget"]["forecast_mode"], "rolling7");
+    assert!(report["budget"]["forecast"].is_object());
+
+    // Invalid input is rejected before changing the stored settings.
+    assert!(rt
+        .set_network_budget(true, 0, 5, "download", "rolling7")
+        .is_err());
+    assert!(rt
+        .set_network_budget(true, 1_024, 29, "total", "off")
+        .is_err());
+    assert!(rt
+        .set_network_budget(true, 1_024, 1, "bogus", "off")
+        .is_err());
+    assert!(rt
+        .set_network_budget(true, 1_024, 1, "total", "bogus")
+        .is_err());
+    assert_eq!(
+        rt.network.budget_settings().limit_bytes,
+        10 * 1024 * 1024 * 1024
+    );
+
+    let reset = rt.reset_network_budget_alerts().unwrap();
+    assert_eq!(reset["enabled"], true);
+    assert!(reset["triggered"].as_array().unwrap().is_empty());
+}

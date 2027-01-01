@@ -25,6 +25,37 @@ pub(crate) async fn set_network_selection(
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
+pub(crate) async fn set_network_budget(
+    state: tauri::State<'_, DesktopState>,
+    enabled: bool,
+    limit_bytes: u64,
+    cycle_start_day: u8,
+    basis: String,
+    forecast_mode: String,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.set_network_budget(
+            enabled,
+            limit_bytes,
+            cycle_start_day,
+            &basis,
+            &forecast_mode,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub(crate) async fn reset_network_budget_alerts(
+    state: tauri::State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.reset_network_budget_alerts())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 pub(crate) async fn set_network_live(
     window: tauri::WebviewWindow,
     state: tauri::State<'_, DesktopState>,

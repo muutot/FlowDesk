@@ -1202,3 +1202,923 @@ fn windows_interfaces_are_unique_and_skip_loopback() {
         assert_ne!(row.if_type, 24, "loopback must be excluded");
     }
 }
+
+fn budget_date(value: &str) -> chrono::NaiveDate {
+    chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").unwrap()
+}
+
+fn budget_days(rows: &[(&str, u64, u64)]) -> BTreeMap<String, DailyTraffic> {
+    rows.iter()
+        .map(|(date, up_bytes, down_bytes)| {
+            (
+                date.to_string(),
+                DailyTraffic {
+                    date: date.to_string(),
+                    up_bytes: *up_bytes,
+                    down_bytes: *down_bytes,
+                },
+            )
+        })
+        .collect()
+}
+
+fn budget_settings(
+    limit_bytes: u64,
+    cycle_start_day: u8,
+    basis: BudgetBasis,
+    forecast_mode: ForecastMode,
+) -> NetworkBudgetSettings {
+    NetworkBudgetSettings {
+        enabled: true,
+        limit_bytes,
+        cycle_start_day,
+        basis,
+        forecast_mode,
+    }
+}
+
+#[test]
+fn budget_cycle_bounds_handle_custom_start_days_and_leap_february() {
+    assert_eq!(
+        budget_cycle_bounds(1, budget_date("2026-12-15")),
+        (
+            budget_date("2026-12-01"),
+            budget_date("2026-12-31"),
+            31
+        )
+    );
+    // Before the start day: the cycle started in the previous month.
+    assert_eq!(
+        budget_cycle_bounds(5, budget_date("2026-12-04")),
+        (
+            budget_date("2026-11-05"),
+            budget_date("2026-12-04"),
+            30
+        )
+    );
+    assert_eq!(
+        budget_cycle_bounds(5, budget_date("2026-12-05")),
+        (
+            budget_date("2026-12-05"),
+            budget_date("2027-01-04"),
+            31
+        )
+    );
+    assert_eq!(
+        budget_cycle_bounds(28, budget_date("2027-02-27")),
+        (
+            budget_date("2027-01-28"),
+            budget_date("2027-02-27"),
+            31
+        )
+    );
+    assert_eq!(
+        budget_cycle_bounds(28, budget_date("2027-02-28")),
+        (
+            budget_date("2027-02-28"),
+            budget_date("2027-03-27"),
+            28
+        )
+    );
+    assert_eq!(
+        budget_cycle_bounds(28, budget_date("2028-02-29")),
+        (
+            budget_date("2028-02-28"),
+            budget_date("2028-03-27"),
+            29
+        )
+    );
+    // Out-of-range start days are clamped for read-only status queries.
+    assert_eq!(
+        budget_cycle_bounds(0, budget_date("2026-12-15")),
+        budget_cycle_bounds(1, budget_date("2026-12-15"))
+    );
+    assert_eq!(
+        budget_cycle_bounds(99, budget_date("2026-12-27")),
+        budget_cycle_bounds(28, budget_date("2026-12-27"))
+    );
+}
+
+#[test]
+fn budget_thresholds_fire_once_per_cycle_and_reset_across_cycles() {
+    let settings = budget_settings(1_000, 1, BudgetBasis::Total, ForecastMode::Off);
+    let mut state = BudgetAlertState::default();
+    let mut days = budget_days(&[("2026-12-10", 400, 400)]);
+
+    let first = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert_eq!(first.status.cycle_start, "2026-12-01");
+    assert_eq!(first.status.cycle_end, "2026-12-31");
+    assert_eq!(first.status.days_in_cycle, 31);
+    assert_eq!(first.status.elapsed_days, 10);
+    assert_eq!(first.status.used_bytes, 800);
+    assert_eq!(first.status.remaining_bytes, 200);
+    assert_eq!(first.status.used_percent, 80);
+    assert_eq!(first.status.triggered, vec!["80"]);
+    assert_eq!(first.alerts.len(), 1);
+    assert_eq!(first.alerts[0].key, "80");
+    assert_eq!(first.alerts[0].kind, BudgetAlertKind::Threshold);
+    assert_eq!(first.alerts[0].threshold_percent, Some(80));
+    assert_eq!(first.alerts[0].used_bytes, 800);
+    assert!(first.state_changed);
+    assert_eq!(
+        first.status.forecast.reason.as_deref(),
+        Some("off")
+    );
+
+    let repeated = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert!(repeated.alerts.is_empty());
+    assert!(!repeated.state_changed);
+    assert_eq!(repeated.status.triggered, vec!["80"]);
+
+    days.insert(
+        "2026-12-11".into(),
+        DailyTraffic {
+            date: "2026-12-11".into(),
+            up_bytes: 100,
+            down_bytes: 50,
+        },
+    );
+    let below = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-11"));
+    assert!(below.alerts.is_empty());
+    assert_eq!(below.status.used_bytes, 950);
+
+    days.insert(
+        "2026-12-12".into(),
+        DailyTraffic {
+            date: "2026-12-12".into(),
+            up_bytes: 200,
+            down_bytes: 0,
+        },
+    );
+    let over = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-12"));
+    assert_eq!(over.alerts.len(), 1);
+    assert_eq!(over.alerts[0].key, "100");
+    assert_eq!(over.alerts[0].threshold_percent, Some(100));
+    assert_eq!(over.status.used_bytes, 1_150);
+    assert_eq!(over.status.remaining_bytes, 0);
+    assert_eq!(over.status.used_percent, 115);
+    assert_eq!(over.status.triggered, vec!["80", "100"]);
+    assert!(evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-12"))
+        .alerts
+        .is_empty());
+
+    // A new billing cycle starts with an empty triggered set even though the
+    // previous cycle's history stays recorded.
+    days.insert(
+        "2027-01-01".into(),
+        DailyTraffic {
+            date: "2027-01-01".into(),
+            up_bytes: 500,
+            down_bytes: 300,
+        },
+    );
+    let next_cycle = evaluate_budget(&settings, &mut state, &days, budget_date("2027-01-01"));
+    assert_eq!(next_cycle.status.cycle_start, "2027-01-01");
+    assert_eq!(next_cycle.status.cycle_end, "2027-01-31");
+    assert_eq!(next_cycle.status.used_bytes, 800);
+    assert_eq!(next_cycle.status.triggered, vec!["80"]);
+    assert_eq!(next_cycle.alerts.len(), 1);
+    assert_eq!(next_cycle.alerts[0].key, "80");
+    assert_eq!(next_cycle.alerts[0].cycle_start, "2027-01-01");
+    assert!(evaluate_budget(&settings, &mut state, &days, budget_date("2027-01-02"))
+        .alerts
+        .is_empty());
+}
+
+#[test]
+fn budget_jump_fires_each_crossed_threshold_in_order() {
+    let settings = budget_settings(1_000, 1, BudgetBasis::Total, ForecastMode::Off);
+    let mut state = BudgetAlertState::default();
+    let days = budget_days(&[("2026-12-10", 500, 500)]);
+    let eval = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    let keys: Vec<&str> = eval.alerts.iter().map(|alert| alert.key.as_str()).collect();
+    assert_eq!(keys, vec!["80", "100"]);
+    assert_eq!(eval.status.triggered, vec!["80", "100"]);
+    assert!(evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"))
+        .alerts
+        .is_empty());
+}
+
+#[test]
+fn budget_basis_counts_total_download_or_upload() {
+    let days = budget_days(&[("2026-12-10", 100, 900)]);
+
+    let mut download_state = BudgetAlertState::default();
+    let download = evaluate_budget(
+        &budget_settings(500, 1, BudgetBasis::Download, ForecastMode::Off),
+        &mut download_state,
+        &days,
+        budget_date("2026-12-10"),
+    );
+    assert_eq!(download.status.up_bytes, 100);
+    assert_eq!(download.status.down_bytes, 900);
+    assert_eq!(download.status.used_bytes, 900);
+    assert_eq!(
+        download
+            .alerts
+            .iter()
+            .map(|alert| alert.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["80", "100"]
+    );
+    assert_eq!(download.alerts[0].basis, BudgetBasis::Download);
+
+    let mut upload_state = BudgetAlertState::default();
+    let upload = evaluate_budget(
+        &budget_settings(500, 1, BudgetBasis::Upload, ForecastMode::Off),
+        &mut upload_state,
+        &days,
+        budget_date("2026-12-10"),
+    );
+    assert_eq!(upload.status.used_bytes, 100);
+    assert_eq!(upload.status.used_percent, 20);
+    assert!(upload.alerts.is_empty());
+
+    let mut total_state = BudgetAlertState::default();
+    let total = evaluate_budget(
+        &budget_settings(500, 1, BudgetBasis::Total, ForecastMode::Off),
+        &mut total_state,
+        &days,
+        budget_date("2026-12-10"),
+    );
+    assert_eq!(total.status.used_bytes, 1_000);
+    assert_eq!(total.status.used_percent, 200);
+    assert_eq!(total.alerts.len(), 2);
+}
+
+#[test]
+fn budget_disabled_or_zero_limit_never_alerts_or_mutates_state() {
+    let days = budget_days(&[("2026-12-10", 100_000, 100_000)]);
+    let mut state = BudgetAlertState::default();
+
+    let disabled = NetworkBudgetSettings {
+        enabled: false,
+        limit_bytes: 1_000,
+        cycle_start_day: 1,
+        basis: BudgetBasis::Total,
+        forecast_mode: ForecastMode::Rolling7,
+    };
+    let eval = evaluate_budget(&disabled, &mut state, &days, budget_date("2026-12-10"));
+    assert!(eval.alerts.is_empty());
+    assert!(!eval.state_changed);
+    assert_eq!(eval.status.used_bytes, 200_000);
+    assert_eq!(eval.status.used_percent, 20_000);
+    assert!(!eval.status.forecast.available);
+    assert_eq!(
+        eval.status.forecast.reason.as_deref(),
+        Some("disabled")
+    );
+    assert_eq!(state, BudgetAlertState::default());
+
+    // evaluate_budget never emits for a raw zero limit even if called
+    // without strict validation.
+    let zero_limit = NetworkBudgetSettings {
+        enabled: true,
+        limit_bytes: 0,
+        cycle_start_day: 1,
+        basis: BudgetBasis::Total,
+        forecast_mode: ForecastMode::Rolling7,
+    };
+    let zero = evaluate_budget(&zero_limit, &mut state, &days, budget_date("2026-12-10"));
+    assert!(zero.alerts.is_empty());
+    assert!(!zero.state_changed);
+    assert_eq!(zero.status.used_percent, 0);
+    assert_eq!(state, BudgetAlertState::default());
+}
+
+#[test]
+fn budget_rolling7_forecast_requires_two_active_days_and_fires_once() {
+    let settings = budget_settings(1_000, 1, BudgetBasis::Total, ForecastMode::Rolling7);
+    let mut state = BudgetAlertState::default();
+
+    let empty = evaluate_budget(
+        &settings,
+        &mut state,
+        &BTreeMap::new(),
+        budget_date("2026-12-10"),
+    );
+    assert!(empty.alerts.is_empty());
+    assert!(!empty.status.forecast.available);
+    assert_eq!(
+        empty.status.forecast.reason.as_deref(),
+        Some("insufficient_data")
+    );
+    assert_eq!(empty.status.forecast.projected_bytes, None);
+
+    // One active day never extrapolates to a forecast alert.
+    let mut days = budget_days(&[("2026-12-10", 150, 150)]);
+    let sparse = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert!(sparse.alerts.is_empty());
+    assert!(!sparse.status.forecast.available);
+    assert_eq!(
+        sparse.status.forecast.reason.as_deref(),
+        Some("insufficient_data")
+    );
+
+    // Two active days within the 7-day window: 600 bytes * 31 / 7 => 2657.
+    days.insert(
+        "2026-12-09".into(),
+        DailyTraffic {
+            date: "2026-12-09".into(),
+            up_bytes: 150,
+            down_bytes: 150,
+        },
+    );
+    let forecast = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert_eq!(forecast.status.used_bytes, 600);
+    assert!(forecast.status.forecast.available);
+    assert_eq!(forecast.status.forecast.mode, ForecastMode::Rolling7);
+    assert_eq!(forecast.status.forecast.projected_bytes, Some(2_657));
+    assert!(forecast.status.forecast.over_limit);
+    assert_eq!(forecast.status.forecast.reason, None);
+    assert_eq!(forecast.alerts.len(), 1);
+    assert_eq!(forecast.alerts[0].key, "forecast");
+    assert_eq!(forecast.alerts[0].kind, BudgetAlertKind::Forecast);
+    assert_eq!(forecast.alerts[0].threshold_percent, None);
+    assert_eq!(forecast.alerts[0].projected_bytes, Some(2_657));
+    assert_eq!(forecast.status.triggered, vec!["forecast"]);
+    assert!(evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"))
+        .alerts
+        .is_empty());
+
+    // Reaching 80% and then 100% still fires each actual threshold once; the
+    // forecast key is not repeated.
+    days.insert(
+        "2026-12-08".into(),
+        DailyTraffic {
+            date: "2026-12-08".into(),
+            up_bytes: 100,
+            down_bytes: 100,
+        },
+    );
+    let at_80 = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert_eq!(
+        at_80
+            .alerts
+            .iter()
+            .map(|alert| alert.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["80"]
+    );
+    days.insert(
+        "2026-12-07".into(),
+        DailyTraffic {
+            date: "2026-12-07".into(),
+            up_bytes: 100,
+            down_bytes: 100,
+        },
+    );
+    let at_100 = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert_eq!(
+        at_100
+            .alerts
+            .iter()
+            .map(|alert| alert.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["100"]
+    );
+    assert_eq!(at_100.status.triggered, vec!["80", "100", "forecast"]);
+
+    // At the very start of a cycle the rolling window is clamped to the
+    // cycle start: Dec 1–2 is a 2-day window, not 7 days.
+    let mut early_state = BudgetAlertState::default();
+    let early_days = budget_days(&[("2026-12-01", 150, 150), ("2026-12-02", 150, 150)]);
+    let early = evaluate_budget(
+        &settings,
+        &mut early_state,
+        &early_days,
+        budget_date("2026-12-02"),
+    );
+    assert_eq!(early.status.forecast.projected_bytes, Some(9_300));
+
+    // If actual usage already reached the limit before the forecast ever
+    // fired, only the 80%/100% threshold alerts are delivered.
+    let mut suppressed_state = BudgetAlertState::default();
+    let used_up = budget_days(&[("2026-12-09", 300, 300), ("2026-12-10", 300, 300)]);
+    let suppressed = evaluate_budget(
+        &settings,
+        &mut suppressed_state,
+        &used_up,
+        budget_date("2026-12-10"),
+    );
+    assert_eq!(
+        suppressed
+            .alerts
+            .iter()
+            .map(|alert| alert.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["80", "100"]
+    );
+    assert_eq!(suppressed.status.triggered, vec!["80", "100"]);
+    assert!(suppressed.status.forecast.over_limit);
+}
+
+#[test]
+fn budget_current_rate_forecast_requires_elapsed_and_active_days() {
+    let settings = budget_settings(1_000, 1, BudgetBasis::Total, ForecastMode::CurrentRate);
+    let mut state = BudgetAlertState::default();
+
+    let empty = evaluate_budget(
+        &settings,
+        &mut state,
+        &BTreeMap::new(),
+        budget_date("2026-12-10"),
+    );
+    assert!(!empty.status.forecast.available);
+    assert_eq!(
+        empty.status.forecast.reason.as_deref(),
+        Some("insufficient_data")
+    );
+
+    // Sparse data: one active day out of ten elapsed days is not enough.
+    let sparse_days = budget_days(&[("2026-12-10", 450, 450)]);
+    let sparse = evaluate_budget(
+        &settings,
+        &mut state,
+        &sparse_days,
+        budget_date("2026-12-10"),
+    );
+    assert_eq!(
+        sparse
+            .alerts
+            .iter()
+            .map(|alert| alert.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["80"]
+    );
+    assert!(!sparse.status.forecast.available);
+
+    // On day 1 even an active day cannot extrapolate a full cycle.
+    let mut day_one_state = BudgetAlertState::default();
+    let day_one_days = budget_days(&[("2026-12-01", 150, 150)]);
+    let day_one = evaluate_budget(
+        &settings,
+        &mut day_one_state,
+        &day_one_days,
+        budget_date("2026-12-01"),
+    );
+    assert!(!day_one.status.forecast.available);
+    assert!(day_one.alerts.is_empty());
+
+    // Two active days by day 10: 600 * 31 / 10 => 1860.
+    let mut state = BudgetAlertState::default();
+    let days = budget_days(&[("2026-12-09", 150, 150), ("2026-12-10", 150, 150)]);
+    let forecast = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert_eq!(forecast.status.forecast.projected_bytes, Some(1_860));
+    assert!(forecast.status.forecast.over_limit);
+    assert_eq!(
+        forecast
+            .alerts
+            .iter()
+            .map(|alert| alert.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["forecast"]
+    );
+    assert!(evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"))
+        .alerts
+        .is_empty());
+}
+
+#[test]
+fn budget_clock_rollback_keeps_triggered_keys_and_isolates_cycles() {
+    let settings = budget_settings(1_000, 1, BudgetBasis::Total, ForecastMode::Off);
+    let mut state = BudgetAlertState::default();
+    let mut days = budget_days(&[("2026-12-10", 400, 400)]);
+
+    let first = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert_eq!(first.status.triggered, vec!["80"]);
+
+    // More traffic appears, then the wall clock falls back a day: the 100%
+    // alert is still delivered once and the 80% alert never repeats.
+    days.insert(
+        "2026-12-11".into(),
+        DailyTraffic {
+            date: "2026-12-11".into(),
+            up_bytes: 200,
+            down_bytes: 200,
+        },
+    );
+    let second = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert_eq!(
+        second
+            .alerts
+            .iter()
+            .map(|alert| alert.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["100"]
+    );
+    let rolled_back = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-09"));
+    assert!(rolled_back.alerts.is_empty());
+    assert_eq!(rolled_back.status.triggered, vec!["80", "100"]);
+    assert_eq!(rolled_back.status.cycle_start, "2026-12-01");
+
+    // Forward into a new cycle, then back into the old cycle: neither loses
+    // or duplicates its own trigger history.
+    days.insert(
+        "2027-01-05".into(),
+        DailyTraffic {
+            date: "2027-01-05".into(),
+            up_bytes: 450,
+            down_bytes: 400,
+        },
+    );
+    let january = evaluate_budget(&settings, &mut state, &days, budget_date("2027-01-05"));
+    assert_eq!(january.status.cycle_start, "2027-01-01");
+    assert_eq!(january.status.triggered, vec!["80"]);
+    assert_eq!(january.alerts.len(), 1);
+    assert_eq!(january.alerts[0].key, "80");
+    assert!(evaluate_budget(&settings, &mut state, &days, budget_date("2027-01-06"))
+        .alerts
+        .is_empty());
+
+    let back_to_december =
+        evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-20"));
+    assert!(back_to_december.alerts.is_empty());
+    assert_eq!(back_to_december.status.triggered, vec!["80", "100"]);
+    assert_eq!(back_to_december.status.cycle_start, "2026-12-01");
+    assert_eq!(state.triggered("2027-01-01"), vec!["80"]);
+}
+
+#[test]
+fn budget_reset_cycle_allows_each_threshold_once_again() {
+    let settings = budget_settings(1_000, 1, BudgetBasis::Total, ForecastMode::Off);
+    let mut state = BudgetAlertState::default();
+    let days = budget_days(&[("2026-12-10", 500, 500)]);
+    let first = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert_eq!(first.alerts.len(), 2);
+
+    state.reset_cycle("2026-12-01");
+    assert!(state.triggered("2026-12-01").is_empty());
+    let again = evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"));
+    assert_eq!(
+        again
+            .alerts
+            .iter()
+            .map(|alert| alert.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["80", "100"]
+    );
+    assert!(evaluate_budget(&settings, &mut state, &days, budget_date("2026-12-10"))
+        .alerts
+        .is_empty());
+}
+
+#[test]
+fn budget_alert_state_prunes_old_cycles_and_sanitizes_bad_keys() {
+    let raw = r#"{"cycles":{"2026-12-01":["bogus","80","80","forecast"],"2026-11-01":["weird"]}}"#;
+    let checked = serde_json::from_str::<BudgetAlertState>(raw)
+        .unwrap()
+        .sanitized();
+    assert_eq!(checked.triggered("2026-12-01"), vec!["80", "forecast"]);
+    assert!(checked.triggered("2026-11-01").is_empty());
+
+    let settings = budget_settings(100, 1, BudgetBasis::Total, ForecastMode::Off);
+    let mut state = BudgetAlertState::default();
+    for index in 0..30u32 {
+        let year = 2024 + (index / 12) as i32;
+        let month = index % 12 + 1;
+        let date = chrono::NaiveDate::from_ymd_opt(year, month, 10).unwrap();
+        let key = date.format("%Y-%m-%d").to_string();
+        let days = budget_days(&[(&key, 80, 0)]);
+        let eval = evaluate_budget(&settings, &mut state, &days, date);
+        assert_eq!(eval.alerts.len(), 1);
+    }
+    let cycles = serde_json::to_value(&state).unwrap()["cycles"]
+        .as_object()
+        .unwrap()
+        .len();
+    assert_eq!(cycles, 24);
+    assert!(state.triggered("2024-01-01").is_empty());
+    assert_eq!(state.triggered("2026-06-01"), vec!["80"]);
+}
+
+#[test]
+fn budget_settings_validate_strictly_and_sanitize_loaded_values() {
+    let defaults = NetworkBudgetSettings::default();
+    assert_eq!(defaults.cycle_start_day, 1);
+    assert!(defaults.clone().validate().is_ok());
+
+    let enabled_zero = NetworkBudgetSettings {
+        enabled: true,
+        limit_bytes: 0,
+        ..defaults.clone()
+    };
+    assert!(enabled_zero.validate().is_err());
+
+    let bad_day = NetworkBudgetSettings {
+        cycle_start_day: 29,
+        ..defaults.clone()
+    };
+    assert!(bad_day.validate().is_err());
+    let bad_day_zero = NetworkBudgetSettings {
+        cycle_start_day: 0,
+        ..defaults.clone()
+    };
+    assert!(bad_day_zero.validate().is_err());
+
+    let too_large = NetworkBudgetSettings {
+        enabled: true,
+        limit_bytes: BUDGET_MAX_LIMIT_BYTES + 1,
+        ..defaults.clone()
+    };
+    assert!(too_large.validate().is_err());
+
+    let loaded = NetworkBudgetSettings {
+        enabled: true,
+        limit_bytes: u64::MAX,
+        cycle_start_day: 0,
+        basis: BudgetBasis::Download,
+        forecast_mode: ForecastMode::Rolling7,
+    }
+    .sanitized();
+    assert_eq!(loaded.cycle_start_day, 1);
+    assert_eq!(loaded.limit_bytes, BUDGET_MAX_LIMIT_BYTES);
+    assert!(loaded.enabled);
+
+    let disabled_zero = NetworkBudgetSettings {
+        enabled: true,
+        limit_bytes: 0,
+        ..defaults.clone()
+    }
+    .sanitized();
+    assert!(!disabled_zero.enabled);
+
+    assert_eq!(
+        NetworkBudgetSettings::from_parts(true, 1_024, 28, "download", "current_rate")
+            .unwrap(),
+        NetworkBudgetSettings {
+            enabled: true,
+            limit_bytes: 1_024,
+            cycle_start_day: 28,
+            basis: BudgetBasis::Download,
+            forecast_mode: ForecastMode::CurrentRate,
+        }
+    );
+    assert!(NetworkBudgetSettings::from_parts(true, 1_024, 1, "bogus", "off").is_err());
+    assert!(NetworkBudgetSettings::from_parts(true, 1_024, 1, "total", "bogus").is_err());
+    assert!(NetworkBudgetSettings::from_parts(true, 0, 1, "total", "off").is_err());
+    assert!(NetworkBudgetSettings::from_parts(false, 0, 1, "total", "off").is_ok());
+
+    let legacy: NetworkBudgetSettings = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy, defaults);
+}
+
+#[test]
+fn budget_bytes_formatting_matches_binary_units() {
+    assert_eq!(format_budget_bytes(0), "0 B");
+    assert_eq!(format_budget_bytes(512), "512 B");
+    assert_eq!(format_budget_bytes(1024), "1.00 KB");
+    assert_eq!(format_budget_bytes(150 * 1024), "150 KB");
+    assert_eq!(format_budget_bytes(5 * 1024u64.pow(3)), "5.00 GB");
+    assert_eq!(format_budget_bytes(1024u64.pow(4)), "1.00 TB");
+    assert_eq!(
+        format_budget_bytes(1024u64.pow(4) + 512 * 1024u64.pow(3)),
+        "1.50 TB"
+    );
+}
+
+#[test]
+fn budget_tick_gate_skips_paused_offline_disabled_and_no_traffic_ticks() {
+    assert!(budget_tick_triggered(true, true, false, false, 1, 0));
+    assert!(budget_tick_triggered(true, true, false, false, 0, 1));
+    // No new bytes (offline/idle tick).
+    assert!(!budget_tick_triggered(true, true, false, false, 0, 0));
+    // Paused / entering pause (final flush tick).
+    assert!(!budget_tick_triggered(true, true, true, false, 1, 1));
+    assert!(!budget_tick_triggered(true, true, false, true, 1, 1));
+    // Budget or network collection disabled.
+    assert!(!budget_tick_triggered(true, false, false, false, 1, 1));
+    assert!(!budget_tick_triggered(false, true, false, false, 1, 1));
+}
+
+#[test]
+fn monitor_budget_persists_alerts_across_restart_and_selection_changes() {
+    let dir = TempDir::new("budget-monitor");
+    let store_path = dir.join("network.sqlite");
+    let settings_path = dir.join("network-settings.json");
+    let paused: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+    let monitor = NetworkMonitor::new(&store_path, &settings_path, true, paused.clone()).unwrap();
+    monitor
+        .store
+        .upsert_days(
+            &[DailyTraffic {
+                date: "2026-01-10".into(),
+                up_bytes: 500,
+                down_bytes: 300,
+            }],
+            0,
+        )
+        .unwrap();
+
+    let events: Arc<Mutex<Vec<NetworkBudgetEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    monitor.set_budget_observer(Arc::new(move |event| {
+        sink.lock().push(event);
+    }));
+    {
+        let seen = events.lock();
+        assert_eq!(seen.len(), 1);
+        assert!(!seen[0].status.enabled);
+        assert!(seen[0].alerts.is_empty());
+    }
+
+    let settings = budget_settings(1_000, 1, BudgetBasis::Total, ForecastMode::Off);
+    let saved = monitor.set_budget(settings.clone()).unwrap();
+    assert!(saved.enabled);
+    assert_eq!(saved.limit_bytes, 1_000);
+    assert_eq!(saved.forecast.reason.as_deref(), Some("off"));
+    {
+        let seen = events.lock();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].status.enabled);
+        assert!(seen[1].alerts.is_empty());
+    }
+
+    // The observer is notified once when a threshold fires and not again for
+    // the same cycle.
+    let alerts = monitor.evaluate_budget_for_test("2026-01-10").unwrap();
+    assert_eq!(
+        alerts.iter().map(|alert| alert.key.as_str()).collect::<Vec<_>>(),
+        vec!["80"]
+    );
+    {
+        let seen = events.lock();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[2].status.triggered, vec!["80"]);
+        assert_eq!(seen[2].alerts.len(), 1);
+        assert_eq!(seen[2].alerts[0].key, "80");
+    }
+    assert!(monitor.evaluate_budget_for_test("2026-01-10").unwrap().is_empty());
+    assert_eq!(events.lock().len(), 3);
+
+    // Selection changes keep budget and alert state intact.
+    monitor
+        .set_selection(&NetworkSelection {
+            mode: "specific".into(),
+            adapter: Some("{ABC-123}".into()),
+        })
+        .unwrap();
+    let stored = load_settings(&settings_path);
+    assert_eq!(stored.selection.mode, "specific");
+    assert_eq!(stored.budget, settings);
+    assert_eq!(stored.budget_alerts.triggered("2026-01-01"), vec!["80"]);
+
+    // Reopen: the persisted triggered key suppresses a duplicate alert, and
+    // the next threshold still fires exactly once.
+    let reopened =
+        NetworkMonitor::new(&store_path, &settings_path, true, paused.clone()).unwrap();
+    assert_eq!(reopened.budget_settings(), settings);
+    assert_eq!(reopened.selection().mode, "specific");
+    assert!(reopened.evaluate_budget_for_test("2026-01-10").unwrap().is_empty());
+    reopened
+        .store
+        .upsert_days(
+            &[DailyTraffic {
+                date: "2026-01-10".into(),
+                up_bytes: 800,
+                down_bytes: 400,
+            }],
+            0,
+        )
+        .unwrap();
+    let alerts = reopened.evaluate_budget_for_test("2026-01-10").unwrap();
+    assert_eq!(
+        alerts.iter().map(|alert| alert.key.as_str()).collect::<Vec<_>>(),
+        vec!["100"]
+    );
+    assert!(reopened.evaluate_budget_for_test("2026-01-10").unwrap().is_empty());
+    assert_eq!(
+        load_settings(&settings_path)
+            .budget_alerts
+            .triggered("2026-01-01"),
+        vec!["80", "100"]
+    );
+
+    // Changing the budget clears the persisted trigger history; invalid
+    // settings fail without changing the persisted or in-memory value.
+    let before = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(reopened
+        .set_budget(NetworkBudgetSettings {
+            enabled: true,
+            limit_bytes: 0,
+            ..settings.clone()
+        })
+        .is_err());
+    assert_eq!(reopened.budget_settings(), settings);
+    assert_eq!(std::fs::read_to_string(&settings_path).unwrap(), before);
+
+    let changed = budget_settings(2_000, 1, BudgetBasis::Total, ForecastMode::Off);
+    reopened.set_budget(changed.clone()).unwrap();
+    assert_eq!(reopened.budget_settings(), changed);
+    let stored = load_settings(&settings_path);
+    assert_eq!(stored.budget, changed);
+    assert!(stored.budget_alerts.triggered("2026-01-01").is_empty());
+}
+
+#[test]
+fn monitor_reset_budget_alerts_retriggers_and_import_clears_history() {
+    let dir = TempDir::new("budget-reset");
+    let store_path = dir.join("network.sqlite");
+    let settings_path = dir.join("network-settings.json");
+    let paused: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+    let monitor = NetworkMonitor::new(&store_path, &settings_path, true, paused).unwrap();
+    let today = local_today();
+    let today_row = DailyTraffic {
+        date: today.clone(),
+        up_bytes: 900,
+        down_bytes: 0,
+    };
+    monitor
+        .import_backup(&[today_row.clone()], crate::database::ImportMode::Overwrite)
+        .unwrap();
+    monitor
+        .set_budget(budget_settings(1_000, 1, BudgetBasis::Total, ForecastMode::Off))
+        .unwrap();
+
+    let first = monitor.evaluate_budget_for_test(&today).unwrap();
+    assert_eq!(
+        first.iter().map(|alert| alert.key.as_str()).collect::<Vec<_>>(),
+        vec!["80"]
+    );
+
+    // Importing a backup resets the trigger history so new history is
+    // evaluated afresh.
+    monitor
+        .import_backup(&[today_row], crate::database::ImportMode::Overwrite)
+        .unwrap();
+    let status = monitor.reset_budget_alerts().unwrap();
+    assert!(status.triggered.is_empty());
+    let retriggered = monitor.evaluate_budget_for_test(&today).unwrap();
+    assert_eq!(
+        retriggered
+            .iter()
+            .map(|alert| alert.key.as_str())
+            .collect::<Vec<_>>(),
+        vec!["80"]
+    );
+    let reset = monitor.reset_budget_alerts().unwrap();
+    assert!(reset.triggered.is_empty());
+    assert_eq!(
+        load_settings(&settings_path).budget_alerts.triggered(&reset.cycle_start),
+        Vec::<String>::new()
+    );
+    let again = monitor.evaluate_budget_for_test(&today).unwrap();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].key, "80");
+}
+
+#[test]
+fn monitor_apply_archive_settings_updates_budget_without_clobbering_selection() {
+    let dir = TempDir::new("budget-archive");
+    let store_path = dir.join("network.sqlite");
+    let settings_path = dir.join("network-settings.json");
+    let paused: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(|| false);
+    let monitor = NetworkMonitor::new(&store_path, &settings_path, true, paused).unwrap();
+    monitor
+        .store
+        .upsert_days(
+            &[DailyTraffic {
+                date: "2026-01-10".into(),
+                up_bytes: 500,
+                down_bytes: 300,
+            }],
+            0,
+        )
+        .unwrap();
+    monitor
+        .set_budget(budget_settings(1_000, 1, BudgetBasis::Total, ForecastMode::Off))
+        .unwrap();
+    monitor.evaluate_budget_for_test("2026-01-10").unwrap();
+    assert_eq!(
+        load_settings(&settings_path)
+            .budget_alerts
+            .triggered("2026-01-01"),
+        vec!["80"]
+    );
+
+    let archive_budget = budget_settings(5_000, 5, BudgetBasis::Download, ForecastMode::Rolling7);
+    let archive_selection = NetworkSelection {
+        mode: "all".into(),
+        adapter: None,
+    };
+    monitor
+        .apply_archive_settings(&archive_selection, Some(&archive_budget))
+        .unwrap();
+    assert_eq!(monitor.selection().mode, "all");
+    assert_eq!(monitor.budget_settings(), archive_budget);
+    let stored = load_settings(&settings_path);
+    assert_eq!(stored.selection, archive_selection);
+    assert_eq!(stored.budget, archive_budget);
+    assert!(stored.budget_alerts.triggered("2026-01-01").is_empty());
+
+    // Old archives without a budget keep the local budget setting.
+    let older_selection = NetworkSelection {
+        mode: "auto".into(),
+        adapter: None,
+    };
+    monitor
+        .apply_archive_settings(&older_selection, None)
+        .unwrap();
+    assert_eq!(monitor.selection().mode, "auto");
+    assert_eq!(monitor.budget_settings(), archive_budget);
+}

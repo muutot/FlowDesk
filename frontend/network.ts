@@ -1,5 +1,8 @@
-import { isValidDateKey, shiftDate } from "./lib";
+import { dateKey, isValidDateKey, rangeDayCount, shiftDate } from "./lib";
 import type {
+  NetworkBudgetBasis,
+  NetworkBudgetForecastMode,
+  NetworkBudgetStatus,
   NetworkDaily,
   NetworkInterfaceInfo,
   NetworkLive,
@@ -375,4 +378,174 @@ export function networkStatusLabel(input: {
   if (input.paused) return "采集已暂停";
   if (!input.sampling) return "网络采样器未运行";
   return "正在采集";
+}
+
+export const GB_BYTES = 1024 ** 3;
+export const TB_BYTES = 1024 ** 4;
+/** Matches Rust `BUDGET_MAX_LIMIT_BYTES`: 1024 TB (1 PiB). */
+export const BUDGET_MAX_LIMIT_BYTES = 1024 * TB_BYTES;
+export const BUDGET_LIMIT_UNITS = ["gb", "tb"] as const;
+export type BudgetLimitUnit = (typeof BUDGET_LIMIT_UNITS)[number];
+
+export const BUDGET_BASIS_LABELS: Record<NetworkBudgetBasis, string> = {
+  total: "合计（上传 + 下载）",
+  download: "仅下载",
+  upload: "仅上传",
+};
+export const BUDGET_BASIS_SHORT_LABELS: Record<NetworkBudgetBasis, string> = {
+  total: "合计",
+  download: "下载",
+  upload: "上传",
+};
+export const BUDGET_FORECAST_LABELS: Record<NetworkBudgetForecastMode, string> =
+  {
+    off: "关闭预测",
+    rolling7: "按近 7 日趋势估算",
+    current_rate: "按当前周期速率估算",
+  };
+
+export function budgetBasisLabel(basis: NetworkBudgetBasis): string {
+  return BUDGET_BASIS_LABELS[basis] ?? basis;
+}
+
+export function budgetForecastModeLabel(
+  mode: NetworkBudgetForecastMode,
+): string {
+  return BUDGET_FORECAST_LABELS[mode] ?? mode;
+}
+
+/** Human label for a triggered threshold key persisted by the backend. */
+export function budgetTriggeredLabel(key: string): string {
+  if (key === "80") return "已用 80%";
+  if (key === "100") return "已用 100%";
+  if (key === "forecast") return "预测超限";
+  return key;
+}
+
+/** Width percentage for the progress bar, clamped to the ARIA 0–100 range. */
+export function budgetProgressPercent(status: NetworkBudgetStatus): number {
+  if (!Number.isFinite(status.used_percent)) return 0;
+  return Math.max(0, Math.min(100, status.used_percent));
+}
+
+export function budgetRemainingLabel(status: NetworkBudgetStatus): string {
+  if (status.used_bytes > status.limit_bytes) {
+    return `已超出 ${formatBytes(status.used_bytes - status.limit_bytes)}`;
+  }
+  return `剩余 ${formatBytes(Math.max(0, status.remaining_bytes))}`;
+}
+
+/** One-line forecast/remaining summary for page, overview and floating strip. */
+export function budgetForecastSummary(status: NetworkBudgetStatus): string {
+  const forecast = status.forecast;
+  if (!forecast.available || forecast.projected_bytes === null) {
+    if (forecast.reason === "insufficient_data") {
+      return "数据不足，至少需要 2 个有流量的日子才能预测";
+    }
+    if (forecast.reason === "off") return "未开启超限预测";
+    if (forecast.reason === "disabled") return "月度预算未启用";
+    return "暂不预测";
+  }
+  const projected = forecast.projected_bytes;
+  if (forecast.over_limit) {
+    return `预计本周期约 ${formatBytes(projected)}，超出预算 ${formatBytes(
+      Math.max(0, projected - status.limit_bytes),
+    )}`;
+  }
+  return `预计本周期约 ${formatBytes(projected)}，未超出预算`;
+}
+
+/** Billing-cycle bounds matching Rust `budget_cycle_bounds` (day clamped 1–28). */
+export function budgetCycleRange(
+  cycleStartDay: number,
+  todayKey: string,
+): { start: string; end: string; daysInCycle: number; elapsedDays: number } {
+  const day = Math.max(1, Math.min(28, Math.trunc(Number(cycleStartDay)) || 1));
+  const [year, month, date] = todayKey.split("-").map(Number);
+  let startYear = year;
+  let startMonth = month;
+  if (date < day) {
+    startMonth -= 1;
+    if (startMonth === 0) {
+      startMonth = 12;
+      startYear -= 1;
+    }
+  }
+  const startDate = new Date(startYear, startMonth - 1, day, 12);
+  const nextStart = new Date(startYear, startMonth, day, 12);
+  const endDate = new Date(nextStart);
+  endDate.setDate(endDate.getDate() - 1);
+  const start = dateKey(startDate);
+  const end = dateKey(endDate);
+  return {
+    start,
+    end,
+    daysInCycle: Math.max(1, rangeDayCount(start, end)),
+    elapsedDays: Math.max(1, rangeDayCount(start, todayKey)),
+  };
+}
+
+export function formatBudgetLimitValue(
+  bytes: number,
+  unit: BudgetLimitUnit,
+): string {
+  const unitBytes = unit === "tb" ? TB_BYTES : GB_BYTES;
+  const raw = bytes / unitBytes;
+  if (!Number.isFinite(raw) || raw <= 0) return "";
+  const rounded = Number(raw.toFixed(2));
+  if (rounded === 0) return raw.toFixed(4).replace(/\.?0+$/, "");
+  return String(rounded);
+}
+
+/** Split a persisted byte limit into the editable value + unit draft. */
+export function budgetLimitDraft(limitBytes: number): {
+  value: string;
+  unit: BudgetLimitUnit;
+} {
+  if (!Number.isFinite(limitBytes) || limitBytes <= 0) {
+    return { value: "", unit: "gb" };
+  }
+  const unit: BudgetLimitUnit = limitBytes >= TB_BYTES ? "tb" : "gb";
+  return { value: formatBudgetLimitValue(limitBytes, unit), unit };
+}
+
+/**
+ * Convert the editable limit back to bytes. Empty/zero is allowed here (the
+ * form rejects it only while the budget is enabled); invalid or oversized
+ * values return null.
+ */
+export function budgetLimitToBytes(
+  value: string,
+  unit: BudgetLimitUnit,
+): number | null {
+  const trimmed = value.trim();
+  if (!trimmed) return 0;
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric) || numeric < 0) return null;
+  if (numeric === 0) return 0;
+  const bytes = Math.round(numeric * (unit === "tb" ? TB_BYTES : GB_BYTES));
+  if (!Number.isFinite(bytes) || bytes <= 0 || bytes > BUDGET_MAX_LIMIT_BYTES) {
+    return null;
+  }
+  return bytes;
+}
+
+export function budgetBasisOptions(): {
+  value: NetworkBudgetBasis;
+  label: string;
+}[] {
+  return (["total", "download", "upload"] as const).map((value) => ({
+    value,
+    label: BUDGET_BASIS_LABELS[value],
+  }));
+}
+
+export function budgetForecastOptions(): {
+  value: NetworkBudgetForecastMode;
+  label: string;
+}[] {
+  return (["off", "rolling7", "current_rate"] as const).map((value) => ({
+    value,
+    label: BUDGET_FORECAST_LABELS[value],
+  }));
 }

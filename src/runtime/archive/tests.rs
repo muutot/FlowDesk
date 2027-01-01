@@ -1018,3 +1018,28 @@ fn newer_foreground_segments_module_blocks_restore() {
     assert_eq!(module.status, "newer");
     assert!(src.restore_archive_bytes(&newer).is_err());
 }
+
+#[test]
+fn archive_round_trips_network_budget_configuration() {
+    let src_dir = config_test_dir("archive-budget-src");
+    let dst_dir = config_test_dir("archive-budget-dst");
+    let src = runtime_at(&src_dir);
+    src.set_network_budget(true, 50 * 1024 * 1024 * 1024, 5, "upload", "current_rate")
+        .unwrap();
+    let bytes = src.export_archive().unwrap();
+
+    let dst = runtime_at(&dst_dir);
+    dst.set_network_budget(true, 1 * 1024 * 1024 * 1024, 1, "total", "off")
+        .unwrap();
+    let report = dst.restore_archive_bytes(&bytes).unwrap();
+    assert_eq!(report.failed_count, 0, "{:?}", report.modules);
+    let budget = dst.network.budget_settings();
+    assert!(budget.enabled);
+    assert_eq!(budget.limit_bytes, 50 * 1024 * 1024 * 1024);
+    assert_eq!(budget.cycle_start_day, 5);
+    assert_eq!(budget.basis.as_str(), "upload");
+    assert_eq!(budget.forecast_mode.as_str(), "current_rate");
+    let report = dst.network_report("2000-01-01", "2000-12-31").unwrap();
+    assert_eq!(report["budget"]["limit_bytes"], 50 * 1024u64 * 1024 * 1024);
+    assert_eq!(report["budget"]["basis"], "upload");
+}

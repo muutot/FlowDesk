@@ -15,6 +15,8 @@ export { getDayOverview } from "./service/timeline";
 export {
   getNetworkReport,
   setNetworkSelection,
+  setNetworkBudget,
+  resetNetworkBudgetAlerts,
   setNetworkLive,
   previewTrafficMonitorImport,
   importTrafficMonitorHistory,

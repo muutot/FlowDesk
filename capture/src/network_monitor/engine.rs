@@ -12,6 +12,8 @@ pub(super) struct CounterSnapshot {
 pub struct TickOutcome {
     pub live_up_bytes_per_sec: u64,
     pub live_down_bytes_per_sec: u64,
+    pub tick_up_bytes: u64,
+    pub tick_down_bytes: u64,
     pub interfaces: Vec<NetworkInterface>,
 }
 
@@ -337,6 +339,8 @@ impl TrafficEngine {
         TickOutcome {
             live_up_bytes_per_sec: live_up_rate,
             live_down_bytes_per_sec: live_down_rate,
+            tick_up_bytes: tick_up,
+            tick_down_bytes: tick_down,
             interfaces,
         }
     }

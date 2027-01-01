@@ -1,23 +1,38 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  NetworkBudgetSettings,
+  NetworkBudgetStatus,
   NetworkReport,
   NetworkSelection,
   NetworkTrafficExportFormat,
   TrafficMonitorImportSummary,
 } from "../types";
-import { demoNetworkReport } from "../networkDemo";
+import {
+  DEMO_NETWORK_BUDGET,
+  demoNetworkBudgetStatus,
+  demoNetworkReport,
+} from "../networkDemo";
 import { selectTrafficMonitorHistory } from "./files";
 import { desktop } from "./runtime";
 
 // ---- Aggregate daily network traffic (upload/download bytes) ---------------
 let demoNetworkSelection: NetworkSelection = { mode: "auto", adapter: null };
+let demoNetworkBudget: NetworkBudgetSettings = DEMO_NETWORK_BUDGET;
+let demoBudgetResetCycle: string | null = null;
 
 export async function getNetworkReport(
   start: string,
   end: string,
   demo: boolean,
 ): Promise<NetworkReport> {
-  if (demo) return demoNetworkReport(start, end, demoNetworkSelection);
+  if (demo)
+    return demoNetworkReport(
+      start,
+      end,
+      demoNetworkSelection,
+      demoNetworkBudget,
+      demoBudgetResetCycle,
+    );
   if (!desktop)
     throw new Error("请在 Tauri 桌面端连接真实采集数据，或打开演示预览。");
   return invoke("get_network_report", { start, end });
@@ -36,6 +51,34 @@ export async function setNetworkSelection(
     return demoNetworkSelection;
   }
   return invoke("set_network_selection", { mode, adapter });
+}
+
+/** Persist monthly budget settings and return the recomputed cycle status. */
+export async function setNetworkBudget(
+  settings: NetworkBudgetSettings,
+): Promise<NetworkBudgetStatus> {
+  if (!desktop) {
+    demoNetworkBudget = { ...settings };
+    demoBudgetResetCycle = null;
+    return demoNetworkBudgetStatus(demoNetworkBudget);
+  }
+  return invoke("set_network_budget", {
+    enabled: settings.enabled,
+    limitBytes: settings.limit_bytes,
+    cycleStartDay: settings.cycle_start_day,
+    basis: settings.basis,
+    forecastMode: settings.forecast_mode,
+  });
+}
+
+/** Clear the current cycle's triggered budget thresholds so alerts can fire again. */
+export async function resetNetworkBudgetAlerts(): Promise<NetworkBudgetStatus> {
+  if (!desktop) {
+    const status = demoNetworkBudgetStatus(demoNetworkBudget);
+    demoBudgetResetCycle = status.cycle_start;
+    return { ...status, triggered: [] };
+  }
+  return invoke("reset_network_budget_alerts");
 }
 
 /** Enable/disable the `network-live` event stream for the calling window. */

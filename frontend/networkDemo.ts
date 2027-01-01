@@ -4,9 +4,14 @@ import {
   demoDataEnd,
   effectiveDemoStart,
   isOverOneYear,
+  rangeDayCount,
   shiftDate,
 } from "./lib";
+import { budgetCycleRange } from "./network";
 import type {
+  NetworkBudgetBasis,
+  NetworkBudgetSettings,
+  NetworkBudgetStatus,
   NetworkDaily,
   NetworkInterfaceInfo,
   NetworkLive,
@@ -127,6 +132,116 @@ function demoLive(
   };
 }
 
+export const DEMO_NETWORK_BUDGET: NetworkBudgetSettings = {
+  enabled: true,
+  limit_bytes: 500 * 1024 ** 3,
+  cycle_start_day: 1,
+  basis: "total",
+  forecast_mode: "rolling7",
+};
+
+function demoBudgetAmount(
+  basis: NetworkBudgetBasis,
+  day: NetworkDaily,
+): number {
+  if (basis === "download") return day.down_bytes;
+  if (basis === "upload") return day.up_bytes;
+  return day.up_bytes + day.down_bytes;
+}
+
+/**
+ * Demo billing-cycle status mirroring the Rust budget state machine. Demo data
+ * is static, so the derived threshold list reflects the current snapshot.
+ */
+export function demoNetworkBudgetStatus(
+  settings: NetworkBudgetSettings,
+  todayKey: string = dateKey(new Date()),
+): NetworkBudgetStatus {
+  const range = budgetCycleRange(settings.cycle_start_day, todayKey);
+  const rows: NetworkDaily[] = [];
+  for (
+    let cursor = range.start, guard = 0;
+    cursor <= todayKey && guard < 40;
+    cursor = shiftDate(cursor, 1), guard += 1
+  ) {
+    rows.push(demoNetworkDay(cursor));
+  }
+  let up = 0;
+  let down = 0;
+  let used = 0;
+  for (const row of rows) {
+    up += row.up_bytes;
+    down += row.down_bytes;
+    used += demoBudgetAmount(settings.basis, row);
+  }
+  const limit = settings.limit_bytes;
+  const remaining = Math.max(0, limit - used);
+  const usedPercent = limit > 0 ? Math.floor((used * 100) / limit) : 0;
+  const forecastMode = settings.forecast_mode;
+  let available = false;
+  let projected: number | null = null;
+  let overLimit = false;
+  let reason: string | null = null;
+  if (!settings.enabled) {
+    reason = "disabled";
+  } else if (forecastMode === "off") {
+    reason = "off";
+  } else {
+    const active = (items: NetworkDaily[]) =>
+      items.filter((row) => demoBudgetAmount(settings.basis, row) > 0).length;
+    if (forecastMode === "rolling7") {
+      const offsetStart = shiftDate(todayKey, -6);
+      const windowStart = offsetStart < range.start ? range.start : offsetStart;
+      const windowRows = rows.filter(
+        (row) => row.date >= windowStart && row.date <= todayKey,
+      );
+      const windowDays = Math.max(1, rangeDayCount(windowStart, todayKey));
+      if (windowDays >= 2 && active(windowRows) >= 2) {
+        const windowSum = windowRows.reduce(
+          (sum, row) => sum + demoBudgetAmount(settings.basis, row),
+          0,
+        );
+        projected = Math.round((windowSum * range.daysInCycle) / windowDays);
+        available = true;
+      } else {
+        reason = "insufficient_data";
+      }
+    } else if (range.elapsedDays >= 2 && active(rows) >= 2) {
+      projected = Math.round((used * range.daysInCycle) / range.elapsedDays);
+      available = true;
+    } else {
+      reason = "insufficient_data";
+    }
+    if (projected !== null) overLimit = limit > 0 && projected > limit;
+  }
+  const triggered: string[] = [];
+  if (settings.enabled && limit > 0) {
+    if (used * 100 >= limit * 80) triggered.push("80");
+    if (used * 100 >= limit * 100) triggered.push("100");
+    if (available && overLimit && used < limit) triggered.push("forecast");
+  }
+  return {
+    ...settings,
+    cycle_start: range.start,
+    cycle_end: range.end,
+    days_in_cycle: range.daysInCycle,
+    elapsed_days: range.elapsedDays,
+    up_bytes: up,
+    down_bytes: down,
+    used_bytes: used,
+    remaining_bytes: remaining,
+    used_percent: usedPercent,
+    triggered,
+    forecast: {
+      mode: forecastMode,
+      available,
+      projected_bytes: projected,
+      over_limit: overLimit,
+      reason,
+    },
+  };
+}
+
 /**
  * Synthetic network traffic report for the demo preview: ~120 days of
  * deterministic history, a physical WLAN, an offline Ethernet port and a
@@ -136,6 +251,8 @@ export function demoNetworkReport(
   start: string,
   end: string,
   selection: NetworkSelection = { mode: "auto", adapter: null },
+  budget: NetworkBudgetSettings = DEMO_NETWORK_BUDGET,
+  resetCycle: string | null = null,
 ): NetworkReport {
   const todayKey = dateKey(new Date());
   const today = demoNetworkDay(todayKey);
@@ -191,6 +308,11 @@ export function demoNetworkReport(
     totalDown += row.down_bytes;
   }
 
+  const budgetStatus = demoNetworkBudgetStatus(budget, todayKey);
+  const shownBudget =
+    resetCycle && resetCycle === budgetStatus.cycle_start
+      ? { ...budgetStatus, triggered: [] }
+      : budgetStatus;
   return {
     start: reportStart,
     end,
@@ -211,5 +333,6 @@ export function demoNetworkReport(
     enabled: true,
     sampling: true,
     paused: false,
+    budget: shownBudget,
   };
 }

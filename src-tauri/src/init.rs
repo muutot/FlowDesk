@@ -101,9 +101,21 @@ pub(crate) fn init_desktop(
     reminders::install(handle, &data_dir_for_reminders, &todo_store, &meeting_store);
 
     let tray_status = tray::setup(handle, &data_dir_for_tray)?;
+    let tray_for_pause = Arc::clone(&tray_status);
     rt_for_tray.set_pause_observer(Arc::new(move |flags| {
-        tray_status.update(flags);
+        tray_for_pause.update(flags);
     }));
+    // Network budget events reuse the existing tray status and toast path.
+    // Registration publishes the persisted progress once immediately; no
+    // extra timer or thread is created.
+    let tray_for_budget = Arc::clone(&tray_status);
+    let budget_handle = handle.clone();
+    rt_for_tray
+        .network
+        .set_budget_observer(Arc::new(move |event| {
+            tray_for_budget.update_budget(event.status.clone());
+            crate::network_budget::deliver_event_notifications(&budget_handle, &event);
+        }));
     handle.manage(QuickCaptureState::load(quick_capture_file));
     if resource_test {
         eprintln!("Resource test ready");

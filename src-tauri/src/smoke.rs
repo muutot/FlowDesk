@@ -92,7 +92,13 @@ pub(crate) async fn smoke_desktop_actions(
     let network_report = tauri::async_runtime::spawn_blocking(move || {
         // An empty historical range still returns a valid report shape.
         rt.network_report("2000-01-01", "2000-12-31")
-            .map(|report| report["days"].is_array() && report["selection"]["mode"] == "auto")
+            .map(|report| {
+                report["days"].is_array()
+                    && report["selection"]["mode"] == "auto"
+                    && report["budget"]["enabled"] == false
+                    && report["budget"]["cycle_start_day"] == 1
+                    && report["budget"]["forecast"]["available"] == false
+            })
     })
     .await
     .map_err(|e| e.to_string())?

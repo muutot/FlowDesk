@@ -34,8 +34,12 @@ describe("网络流量 IPC 与事件接线", () => {
     expect(main).toContain("async fn get_network_report(");
     expect(main).toContain("async fn set_network_selection(");
     expect(main).toContain("async fn set_network_live(");
+    expect(main).toContain("async fn set_network_budget(");
+    expect(main).toContain("async fn reset_network_budget_alerts(");
     expect(main).toContain("rt.network_report(&start, &end)");
     expect(main).toContain("rt.set_network_selection(&mode, adapter)");
+    expect(main).toContain("rt.set_network_budget(");
+    expect(main).toContain("rt.reset_network_budget_alerts()");
     const handlers = main.slice(
       main.indexOf("generate_handler!["),
       main.indexOf("])", main.indexOf("generate_handler![")),
@@ -43,6 +47,8 @@ describe("网络流量 IPC 与事件接线", () => {
     for (const command of [
       "get_network_report",
       "set_network_selection",
+      "set_network_budget",
+      "reset_network_budget_alerts",
       "set_network_live",
     ]) {
       expect(handlers).toContain(command);
@@ -136,7 +142,9 @@ describe("网络流量 IPC 与事件接线", () => {
       service.indexOf("export async function setNetworkSelection"),
     );
     expect(reportFn).toContain('invoke("get_network_report", { start, end })');
-    expect(reportFn).toContain("if (demo) return demoNetworkReport(");
+    expect(reportFn).toMatch(/if \(demo\)\s*return demoNetworkReport\(/);
+    expect(reportFn).toContain("demoNetworkBudget");
+    expect(reportFn).toContain("demoBudgetResetCycle");
     expect(reportFn).toContain("if (!desktop)");
     const selectionFn = service.slice(
       service.indexOf("export async function setNetworkSelection"),
@@ -152,6 +160,57 @@ describe("网络流量 IPC 与事件接线", () => {
     );
     expect(liveFn).toContain('invoke("set_network_live", { enabled })');
     expect(liveFn).toContain("if (desktop)");
+  });
+
+  it("月度预算设置与提醒重置走同一 IPC 并在演示模式更新本地状态", () => {
+    const budgetFn = service.slice(
+      service.indexOf("export async function setNetworkBudget"),
+      service.indexOf("export async function resetNetworkBudgetAlerts"),
+    );
+    expect(budgetFn).toContain('invoke("set_network_budget", {');
+    expect(budgetFn).toContain("enabled: settings.enabled");
+    expect(budgetFn).toContain("limitBytes: settings.limit_bytes");
+    expect(budgetFn).toContain("cycleStartDay: settings.cycle_start_day");
+    expect(budgetFn).toContain("basis: settings.basis");
+    expect(budgetFn).toContain("forecastMode: settings.forecast_mode");
+    expect(budgetFn).toContain("demoNetworkBudget");
+    const resetFn = service.slice(
+      service.indexOf("export async function resetNetworkBudgetAlerts"),
+      service.indexOf("export async function setNetworkLive"),
+    );
+    expect(resetFn).toContain('invoke("reset_network_budget_alerts")');
+    expect(resetFn).toContain("demoBudgetResetCycle");
+    // 预算状态由采样器随流量更新评估，不新增线程或定时器。
+    expect(monitor).toContain("pub fn set_budget(");
+    expect(monitor).toContain("pub fn reset_budget_alerts(");
+    expect(monitor).toContain("pub fn budget_status(&self)");
+    expect(monitor).toContain("pub type NetworkBudgetObserver");
+    expect(monitor).toContain("fn evaluate_budget_locked(");
+    expect(monitor).toContain("budget_tick_triggered(");
+    expect(monitor).toContain("evaluate_budget(");
+    expect(monitor).not.toContain("budget_timer");
+    expect(runtime).toContain("pub fn set_network_budget(");
+    expect(runtime).toContain("pub fn reset_network_budget_alerts(&self)");
+    // 保存设置先原子落盘再更新内存，失败不改变配置。
+    expect(monitor).toContain(
+      "save_settings(&self.settings_path, &persisted)?;",
+    );
+    expect(monitor).toContain("budget_alerts");
+  });
+
+  it("桌面端预算通知复用提醒开关、托盘显示进度并随事件刷新", () => {
+    expect(main).toContain("mod network_budget;");
+    expect(main).toContain("pub(crate) fn deliver_event_notifications(");
+    expect(main).toContain("reminders::deliver_toast");
+    expect(main).toContain("ReminderState");
+    expect(main).toContain("set_budget_observer(");
+    expect(main).toContain("tray_for_budget.update_budget(");
+    expect(main).toContain("network_budget::deliver_event_notifications(");
+    expect(main).toContain("月度流量预算");
+    expect(main).toContain(" · 流量 {}%");
+    expect(main).toContain("FlowDesk · 网络流量已用 {threshold}%");
+    expect(main).toContain("FlowDesk · 网络流量已达月度预算");
+    expect(main).toContain("FlowDesk · 预计超出月度预算");
   });
 
   it("实时事件订阅对可见性做门控并在卸载时退订", () => {
@@ -360,6 +419,30 @@ describe("网络流量界面接线", () => {
     const controlAt = page.indexOf("net-adapter-control", panel);
     expect(action).toBeGreaterThan(panel);
     expect(controlAt).toBeGreaterThan(action);
+  });
+
+  it("月度预算面板、汇总卡片与悬浮总览共享进度、剩余与预测文案", () => {
+    expect(page).toContain('title="月度预算"');
+    expect(page).toContain("function BudgetPanel(");
+    expect(page).toContain("function BudgetPanelForm(");
+    expect(page).toContain("service.setNetworkBudget(");
+    expect(page).toContain("service.resetNetworkBudgetAlerts(");
+    expect(page).toContain('role="progressbar"');
+    expect(page).toContain("budgetForecastSummary(");
+    expect(page).toContain("budgetRemainingLabel(");
+    expect(page).toContain("budgetLimitDraft(");
+    expect(page).toContain("budgetLimitToBytes(");
+    expect(page).toContain("计费周期起始日（1–28）");
+    expect(page).toContain("保存预算");
+    expect(page).toContain("重置周期提醒");
+    expect(page).toContain("月度预算未启用");
+    expect(floating).toContain("floating-net-budget");
+    expect(floating).toContain("budgetForecastSummary(");
+    expect(floating).toContain("budgetRemainingLabel(");
+    expect(css).toContain(".net-budget-bar");
+    expect(css).toContain(".floating-net-budget");
+    expect(css).toContain(".net-budget-grid");
+    expect(css).toContain(".net-overview-budget");
   });
 
   it("网络样式所有字号不小于 12px 且动画走 reduced-motion 兼容写法", () => {

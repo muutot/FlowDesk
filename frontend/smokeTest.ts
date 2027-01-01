@@ -23,9 +23,39 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
     // live event subscription all go through the real IPC surface.
     const network = await service.getNetworkReport(today, today, false);
     const networkSelection = await service.setNetworkSelection("auto", null);
+    const networkBudgetSaved = await service.setNetworkBudget({
+      enabled: true,
+      limit_bytes: 10 * 1024 ** 3,
+      cycle_start_day: 5,
+      basis: "download",
+      forecast_mode: "rolling7",
+    });
+    const networkBudgetReset = await service.resetNetworkBudgetAlerts();
     await service.setNetworkLive(true);
     await service.setNetworkLive(false);
     const networkAfter = await service.getNetworkReport(today, today, false);
+    const networkBudgetRestored = await service.setNetworkBudget({
+      enabled: false,
+      limit_bytes: 0,
+      cycle_start_day: 1,
+      basis: "total",
+      forecast_mode: "off",
+    });
+    const networkBudgetOk =
+      network.budget.enabled === false &&
+      networkAfter.budget.enabled === true &&
+      networkBudgetSaved.enabled === true &&
+      networkBudgetSaved.limit_bytes === 10 * 1024 ** 3 &&
+      networkBudgetSaved.cycle_start_day === 5 &&
+      networkBudgetSaved.basis === "download" &&
+      networkBudgetSaved.forecast_mode === "rolling7" &&
+      Array.isArray(networkBudgetSaved.triggered) &&
+      networkAfter.budget.cycle_start_day === 5 &&
+      networkBudgetReset.triggered.length === 0 &&
+      networkBudgetRestored.enabled === false &&
+      networkBudgetRestored.cycle_start_day === 1 &&
+      networkBudgetRestored.basis === "total" &&
+      networkBudgetRestored.forecast_mode === "off";
     // Tray click preferences round trip over IPC and are restored so the
     // isolated smoke-test data directory keeps its original values.
     const trayBefore = await service.getTraySettings();
@@ -640,6 +670,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           network.selection.mode === "auto" &&
           networkSelection.mode === "auto" &&
           networkAfter.selection.mode === "auto" &&
+          networkBudgetOk &&
           trayOk &&
           quickCaptureOk &&
           privacyOk &&
@@ -663,6 +694,12 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
         network,
         networkSelection,
         networkAfter,
+        networkBudget: {
+          saved: networkBudgetSaved,
+          reset: networkBudgetReset,
+          restored: networkBudgetRestored,
+          ok: networkBudgetOk,
+        },
         tray: {
           before: trayBefore,
           toggled: trayToggled,

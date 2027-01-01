@@ -14,6 +14,15 @@ import { DropdownSelect, Empty, Note, Panel, ViewLink } from "./components";
 import * as service from "./service";
 import { useNetworkLive } from "./useNetworkLive";
 import {
+  budgetBasisLabel,
+  budgetBasisOptions,
+  budgetForecastOptions,
+  budgetForecastSummary,
+  budgetLimitDraft,
+  budgetLimitToBytes,
+  budgetProgressPercent,
+  budgetRemainingLabel,
+  budgetTriggeredLabel,
   formatBytes,
   formatLinkSpeed,
   formatRate,
@@ -29,8 +38,15 @@ import {
   selectionOption,
   withLiveToday,
 } from "./network";
-import type { NetworkChartPoint } from "./network";
-import type { NetworkDaily, NetworkReport } from "./types";
+import type { BudgetLimitUnit, NetworkChartPoint } from "./network";
+import type {
+  NetworkBudgetBasis,
+  NetworkBudgetForecastMode,
+  NetworkBudgetSettings,
+  NetworkBudgetStatus,
+  NetworkDaily,
+  NetworkReport,
+} from "./types";
 import { isOverOneYear, presetLabel, type RangePreset } from "./lib";
 
 const tooltipContentStyle: CSSProperties = {
@@ -51,6 +67,330 @@ const tooltipItemStyle: CSSProperties = {
   paddingTop: 2,
   paddingBottom: 2,
 };
+
+const BUDGET_LIMIT_UNIT_OPTIONS: { value: BudgetLimitUnit; label: string }[] = [
+  { value: "gb", label: "GB" },
+  { value: "tb", label: "TB" },
+];
+
+function BudgetProgressBar({
+  status,
+  label,
+}: {
+  status: NetworkBudgetStatus;
+  label: string;
+}) {
+  const percent = budgetProgressPercent(status);
+  return (
+    <div
+      className="net-budget-bar"
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={percent}
+      aria-valuetext={`${status.used_percent}%`}
+    >
+      <i style={{ width: `${percent}%` }} />
+    </div>
+  );
+}
+
+function BudgetPanel({
+  status,
+  loading,
+  error,
+  onRefresh,
+  onToast,
+}: {
+  status: NetworkBudgetStatus | null;
+  loading: boolean;
+  error: string;
+  onRefresh: () => void;
+  onToast: (message: string) => void;
+}) {
+  if (!status) {
+    return (
+      <Panel
+        className="wide-panel net-budget-panel"
+        title="月度预算"
+        eyebrow="MONTHLY BUDGET"
+        hint="按计费周期累计上下行流量；达到 80% / 100% 阈值或预测超限时通过桌面通知提醒一次。只在采样写入新流量时评估，不额外启动定时器。"
+      >
+        <Empty
+          text={
+            loading
+              ? "正在读取月度预算…"
+              : error
+                ? "暂时无法读取月度预算"
+                : "暂无月度预算数据"
+          }
+        />
+      </Panel>
+    );
+  }
+  const signature = [
+    status.enabled,
+    status.limit_bytes,
+    status.cycle_start_day,
+    status.basis,
+    status.forecast_mode,
+  ].join("|");
+  return (
+    <BudgetPanelForm
+      key={signature}
+      status={status}
+      onRefresh={onRefresh}
+      onToast={onToast}
+    />
+  );
+}
+
+function BudgetPanelForm({
+  status,
+  onRefresh,
+  onToast,
+}: {
+  status: NetworkBudgetStatus;
+  onRefresh: () => void;
+  onToast: (message: string) => void;
+}) {
+  const initialLimit = budgetLimitDraft(status.limit_bytes);
+  const [enabled, setEnabled] = useState(status.enabled);
+  const [limitValue, setLimitValue] = useState(initialLimit.value);
+  const [limitUnit, setLimitUnit] = useState<BudgetLimitUnit>(
+    initialLimit.unit,
+  );
+  const [cycleStartDay, setCycleStartDay] = useState(
+    String(status.cycle_start_day),
+  );
+  const [basis, setBasis] = useState<NetworkBudgetBasis>(status.basis);
+  const [forecastMode, setForecastMode] = useState<NetworkBudgetForecastMode>(
+    status.forecast_mode,
+  );
+  const [busy, setBusy] = useState<"" | "save" | "reset">("");
+  const [budgetError, setBudgetError] = useState("");
+  const overLimit = status.used_bytes > status.limit_bytes;
+  const active = status.enabled && status.limit_bytes > 0;
+
+  async function saveBudget() {
+    if (busy) return;
+    const day = Number(cycleStartDay);
+    if (!Number.isInteger(day) || day < 1 || day > 28) {
+      setBudgetError("计费周期起始日必须是 1–28 的整数");
+      return;
+    }
+    const bytes = budgetLimitToBytes(limitValue, limitUnit);
+    if (bytes === null) {
+      setBudgetError("请输入有效的预算额度（0–1024 TB）");
+      return;
+    }
+    if (enabled && bytes <= 0) {
+      setBudgetError("启用月度预算时必须设置大于 0 的额度");
+      return;
+    }
+    const next: NetworkBudgetSettings = {
+      enabled,
+      limit_bytes: bytes,
+      cycle_start_day: day,
+      basis,
+      forecast_mode: forecastMode,
+    };
+    setBusy("save");
+    setBudgetError("");
+    try {
+      await service.setNetworkBudget(next);
+      onToast(enabled ? "月度预算已保存" : "月度预算已关闭");
+      onRefresh();
+    } catch (e) {
+      setBudgetError(String(e));
+      onToast("无法保存月度预算：" + String(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  async function resetAlerts() {
+    if (busy) return;
+    setBusy("reset");
+    setBudgetError("");
+    try {
+      await service.resetNetworkBudgetAlerts();
+      onToast("已重置本周期预算提醒");
+      onRefresh();
+    } catch (e) {
+      setBudgetError(String(e));
+      onToast("无法重置预算提醒：" + String(e));
+    } finally {
+      setBusy("");
+    }
+  }
+
+  return (
+    <Panel
+      className="wide-panel net-budget-panel"
+      title="月度预算"
+      eyebrow="MONTHLY BUDGET"
+      hint="按计费周期累计上下行流量；达到 80% / 100% 阈值或预测超限时通过桌面通知提醒一次。只在采样写入新流量时评估，不额外启动定时器。"
+      action={
+        active ? (
+          <span className="panel-tag">
+            {status.cycle_start.replaceAll("-", ".")} —{" "}
+            {status.cycle_end.replaceAll("-", ".")}
+          </span>
+        ) : undefined
+      }
+    >
+      {active ? (
+        <div className={"net-budget-status" + (overLimit ? " over" : "")}>
+          <div className="net-budget-headline">
+            <span>本周期已用</span>
+            <strong>{status.used_percent}%</strong>
+            <span className="net-budget-cycle">
+              {status.cycle_start} — {status.cycle_end} · 第{" "}
+              {status.elapsed_days} / {status.days_in_cycle} 天
+            </span>
+          </div>
+          <BudgetProgressBar status={status} label="月度预算使用进度" />
+          <div className="net-budget-metrics">
+            <span>
+              已用 <b>{formatBytes(status.used_bytes)}</b> /{" "}
+              {formatBytes(status.limit_bytes)}
+            </span>
+            <span>{budgetRemainingLabel(status)}</span>
+            <span>统计口径：{budgetBasisLabel(status.basis)}</span>
+          </div>
+          <div className="net-budget-forecast">
+            <span>超限预测：{budgetForecastSummary(status)}</span>
+            {status.forecast.available && status.forecast.over_limit && (
+              <em>预计超限</em>
+            )}
+          </div>
+          {status.triggered.length > 0 && (
+            <div className="net-budget-triggered" aria-label="本周期已触发提醒">
+              <span>本周期已提醒：</span>
+              {status.triggered.map((key) => (
+                <em key={key}>{budgetTriggeredLabel(key)}</em>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="net-budget-off" role="status">
+          <Info size={14} aria-hidden="true" />
+          <span>月度预算未启用：不会累计阈值提醒，也不影响网络流量采样。</span>
+        </div>
+      )}
+
+      <div className="setting-row net-budget-switch">
+        <div>
+          <b>启用月度预算</b>
+          <p>
+            按计费周期累计所选口径的流量；达到 80% / 100%
+            或预测超限时通过桌面通知提醒一次（需开启桌面提醒）。只在采样写入新流量时评估，暂停或离线期间不会误报。
+          </p>
+        </div>
+        <button
+          type="button"
+          className={"switch " + (enabled ? "on" : "")}
+          role="switch"
+          aria-label="启用月度预算"
+          aria-checked={enabled}
+          disabled={busy !== ""}
+          onClick={() => setEnabled((value) => !value)}
+        >
+          <i />
+        </button>
+      </div>
+
+      <div className="net-budget-grid">
+        <div className="net-budget-field">
+          <span>预算额度</span>
+          <div className="net-budget-limit">
+            <input
+              type="number"
+              min="0"
+              step="0.1"
+              inputMode="decimal"
+              aria-label="预算额度"
+              placeholder="例如 500"
+              value={limitValue}
+              onChange={(event) => setLimitValue(event.target.value)}
+            />
+            <DropdownSelect
+              value={limitUnit}
+              options={BUDGET_LIMIT_UNIT_OPTIONS}
+              onChange={setLimitUnit}
+              ariaLabel="预算额度单位"
+            />
+          </div>
+        </div>
+        <div className="net-budget-field">
+          <span>计费周期起始日（1–28）</span>
+          <input
+            type="number"
+            min="1"
+            max="28"
+            step="1"
+            inputMode="numeric"
+            aria-label="计费周期起始日"
+            value={cycleStartDay}
+            onChange={(event) => setCycleStartDay(event.target.value)}
+          />
+        </div>
+        <div className="net-budget-field">
+          <span>统计口径</span>
+          <DropdownSelect
+            value={basis}
+            options={budgetBasisOptions()}
+            onChange={setBasis}
+            ariaLabel="预算统计口径"
+            menuMinWidth={220}
+          />
+        </div>
+        <div className="net-budget-field">
+          <span>超限预测</span>
+          <DropdownSelect
+            value={forecastMode}
+            options={budgetForecastOptions()}
+            onChange={setForecastMode}
+            ariaLabel="超限预测方式"
+            menuMinWidth={220}
+          />
+        </div>
+      </div>
+      <p className="net-budget-note">
+        1 GB = 1024 MB，1 TB = 1024 GB；预算上限 1024 TB。计费周期起始日限制在
+        1–28，避免遇到不存在的月末日期。预测至少需要 2
+        个有流量的日子，数据稀疏时不会提示超限。
+      </p>
+      {budgetError && (
+        <div className="net-warning" role="alert">
+          <Info size={15} />
+          <span>{budgetError}</span>
+        </div>
+      )}
+      <div className="net-budget-actions">
+        <button
+          type="button"
+          className="primary-button"
+          disabled={busy !== ""}
+          onClick={() => void saveBudget()}
+        >
+          {busy === "save" ? "正在保存…" : "保存预算"}
+        </button>
+        <button
+          type="button"
+          className="secondary-button"
+          disabled={busy !== "" || status.triggered.length === 0}
+          onClick={() => void resetAlerts()}
+        >
+          {busy === "reset" ? "正在重置…" : "重置周期提醒"}
+        </button>
+      </div>
+    </Panel>
+  );
+}
 
 export type NetworkPageProps = {
   report: NetworkReport | null;
@@ -379,7 +719,12 @@ export default function NetworkPage({
         {liveError && (
           <div className="net-warning" role="alert">
             <Info size={15} />
-            <span>网卡计数器读取失败：{liveError}</span>
+            <span>
+              {liveError.startsWith("保存月度预算") ||
+              liveError.startsWith("读取月度预算")
+                ? liveError
+                : `网卡计数器读取失败：${liveError}`}
+            </span>
           </div>
         )}
         {report && !report.enabled && (
@@ -442,6 +787,14 @@ export default function NetworkPage({
           />
         </div>
       </Panel>
+
+      <BudgetPanel
+        status={report?.budget ?? null}
+        loading={loading}
+        error={error}
+        onRefresh={onRefresh}
+        onToast={onToast}
+      />
 
       <TrafficTrendPanel
         report={report}
@@ -637,24 +990,40 @@ export function NetworkOverviewCard({
       action={<ViewLink onClick={onOpen}>查看网络流量</ViewLink>}
     >
       {shown ? (
-        <div className="net-overview-grid">
-          <div className="net-overview-metric">
-            <span>今日下载</span>
-            <strong>{formatBytes(shown.today.down_bytes)}</strong>
+        <>
+          <div className="net-overview-grid">
+            <div className="net-overview-metric">
+              <span>今日下载</span>
+              <strong>{formatBytes(shown.today.down_bytes)}</strong>
+            </div>
+            <div className="net-overview-metric">
+              <span>今日上传</span>
+              <strong>{formatBytes(shown.today.up_bytes)}</strong>
+            </div>
+            <div className="net-overview-metric">
+              <span>实时下载</span>
+              <strong>{formatRate(shown.live.down_bytes_per_sec)}</strong>
+            </div>
+            <div className="net-overview-metric">
+              <span>实时上传</span>
+              <strong>{formatRate(shown.live.up_bytes_per_sec)}</strong>
+            </div>
           </div>
-          <div className="net-overview-metric">
-            <span>今日上传</span>
-            <strong>{formatBytes(shown.today.up_bytes)}</strong>
-          </div>
-          <div className="net-overview-metric">
-            <span>实时下载</span>
-            <strong>{formatRate(shown.live.down_bytes_per_sec)}</strong>
-          </div>
-          <div className="net-overview-metric">
-            <span>实时上传</span>
-            <strong>{formatRate(shown.live.up_bytes_per_sec)}</strong>
-          </div>
-        </div>
+          {shown.budget.enabled && shown.budget.limit_bytes > 0 && (
+            <div className="net-overview-budget">
+              <div className="net-budget-headline compact">
+                <span>月度预算</span>
+                <strong>{shown.budget.used_percent}%</strong>
+                <span>{budgetRemainingLabel(shown.budget)}</span>
+              </div>
+              <BudgetProgressBar
+                status={shown.budget}
+                label="月度预算使用进度（总览）"
+              />
+              <small>{budgetForecastSummary(shown.budget)}</small>
+            </div>
+          )}
+        </>
       ) : (
         <Empty
           text={error || (loading ? "正在读取网络流量…" : "暂无网络流量数据")}

@@ -159,6 +159,7 @@ pub struct NetworkReport {
     pub total: TrafficTotals,
     pub interfaces: Vec<NetworkInterface>,
     pub selection: NetworkSelection,
+    pub budget: NetworkBudgetStatus,
     pub live: NetworkLive,
     pub enabled: bool,
     pub sampling: bool,

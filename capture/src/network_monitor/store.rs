@@ -211,34 +211,55 @@ fn replace_import_tx(
     Ok(())
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub(super) struct NetworkSettings {
     #[serde(default)]
     pub(super) selection: NetworkSelection,
+    #[serde(default)]
+    pub(super) budget: NetworkBudgetSettings,
+    #[serde(default)]
+    pub(super) budget_alerts: BudgetAlertState,
 }
 
-pub(super) fn load_selection(path: &Path) -> SelectionMode {
+pub(super) fn load_settings(path: &Path) -> NetworkSettings {
+    if path.as_os_str().is_empty() {
+        return NetworkSettings::default();
+    }
     let Ok(text) = std::fs::read_to_string(path) else {
-        return SelectionMode::Auto;
+        return NetworkSettings::default();
     };
-    let Ok(settings) = serde_json::from_str::<NetworkSettings>(&text) else {
-        return SelectionMode::Auto;
+    let Ok(mut settings) = serde_json::from_str::<NetworkSettings>(&text) else {
+        return NetworkSettings::default();
     };
+    settings.selection =
+        SelectionMode::parse(&settings.selection.mode, settings.selection.adapter.as_deref())
+            .map(|mode| mode.to_selection())
+            .unwrap_or_default();
+    settings.budget = settings.budget.sanitized();
+    settings.budget_alerts = settings.budget_alerts.sanitized();
+    settings
+}
+
+#[cfg(test)]
+pub(super) fn load_selection(path: &Path) -> SelectionMode {
+    let settings = load_settings(path);
     SelectionMode::parse(&settings.selection.mode, settings.selection.adapter.as_deref())
         .unwrap_or(SelectionMode::Auto)
 }
 
-pub(super) fn save_selection(path: &Path, selection: &NetworkSelection) -> Result<(), String> {
+pub(super) fn save_settings(path: &Path, settings: &NetworkSettings) -> Result<(), String> {
+    // Runtime test fixtures use an empty settings path; never write a
+    // relative `.tmp` file into the working directory for them.
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("无法创建网络流量设置目录：{e}"))?;
         }
     }
-    let text = serde_json::to_string_pretty(&NetworkSettings {
-        selection: selection.clone(),
-    })
-    .map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     let mut tmp_os = path.as_os_str().to_os_string();
     tmp_os.push(".tmp");
     let tmp = PathBuf::from(tmp_os);
@@ -257,4 +278,11 @@ pub(super) fn save_selection(path: &Path, selection: &NetworkSelection) -> Resul
         return Err(format!("无法保存网络流量设置：{e}"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn save_selection(path: &Path, selection: &NetworkSelection) -> Result<(), String> {
+    let mut settings = load_settings(path);
+    settings.selection = selection.clone();
+    save_settings(path, &settings)
 }

@@ -1,9 +1,10 @@
 use std::sync::mpsc::{self, RecvTimeoutError, TryRecvError};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::desktop_actions::{dispatch, DesktopAction};
 use flowdesk::collection::PauseFlags;
+use flowdesk::network_monitor::{format_budget_bytes, NetworkBudgetStatus};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
@@ -44,25 +45,93 @@ fn pause_menu_state(flags: PauseFlags) -> (&'static str, bool) {
     }
 }
 
+/// Tooltip text including a compact budget percentage when a monthly budget
+/// is enabled. Without an enabled budget this is exactly `tray_tooltip`.
+fn tray_tooltip_with_budget(
+    flags: PauseFlags,
+    budget: Option<&NetworkBudgetStatus>,
+) -> String {
+    let base = tray_tooltip(flags);
+    match budget {
+        Some(status) if status.enabled && status.limit_bytes > 0 => {
+            format!("{base} · 流量 {}%", status.used_percent)
+        }
+        _ => base.to_string(),
+    }
+}
+
+/// Informational tray menu row showing monthly budget progress.
+fn budget_menu_label(budget: Option<&NetworkBudgetStatus>) -> String {
+    let Some(status) = budget else {
+        return "月度流量预算：未启用".into();
+    };
+    if !status.enabled || status.limit_bytes == 0 {
+        return "月度流量预算：未启用".into();
+    }
+    if status.used_bytes > status.limit_bytes {
+        format!(
+            "月度流量预算：{}% · 已超出 {}",
+            status.used_percent,
+            format_budget_bytes(status.used_bytes - status.limit_bytes)
+        )
+    } else {
+        format!(
+            "月度流量预算：{}% · 剩余 {}",
+            status.used_percent,
+            format_budget_bytes(status.remaining_bytes)
+        )
+    }
+}
+
+struct TrayViewState {
+    flags: PauseFlags,
+    budget: Option<NetworkBudgetStatus>,
+}
+
 pub(crate) struct TrayStatus {
     app: tauri::AppHandle,
     pause_item: MenuItem<tauri::Wry>,
+    budget_item: MenuItem<tauri::Wry>,
+    state: Mutex<TrayViewState>,
 }
 
 impl TrayStatus {
     pub(crate) fn update(&self, flags: PauseFlags) {
-        let tooltip = tray_tooltip(flags);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.flags = flags;
+        self.apply(&state);
+    }
+
+    /// Refresh the tray budget tooltip/menu row from a network sampler event.
+    pub(crate) fn update_budget(&self, budget: NetworkBudgetStatus) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.budget = Some(budget);
+        self.apply(&state);
+    }
+
+    fn apply(&self, state: &TrayViewState) {
+        let tooltip = tray_tooltip_with_budget(state.flags, state.budget.as_ref());
         if let Some(tray) = self.app.tray_by_id("flowdesk-main-tray") {
-            if let Err(error) = tray.set_tooltip(Some(tooltip)) {
+            if let Err(error) = tray.set_tooltip(Some(&tooltip)) {
                 flowdesk::log::log_warn("tray", &format!("更新托盘提示失败：{error}"));
             }
         }
-        let (label, enabled) = pause_menu_state(flags);
+        let (label, enabled) = pause_menu_state(state.flags);
         if let Err(error) = self.pause_item.set_text(label) {
             flowdesk::log::log_warn("tray", &format!("更新托盘菜单失败：{error}"));
         }
         if let Err(error) = self.pause_item.set_enabled(enabled) {
             flowdesk::log::log_warn("tray", &format!("更新托盘菜单状态失败：{error}"));
+        }
+        let budget_label = budget_menu_label(state.budget.as_ref());
+        if let Err(error) = self.budget_item.set_text(&budget_label) {
+            flowdesk::log::log_warn("tray", &format!("更新托盘菜单失败：{error}"));
         }
     }
 }
@@ -371,7 +440,7 @@ fn spawn_click_worker(
 pub(crate) fn setup(
     handle: &tauri::AppHandle,
     data_dir: &std::path::Path,
-) -> Result<TrayStatus, String> {
+) -> Result<Arc<TrayStatus>, String> {
     handle.manage(TraySettingsState::load(
         data_dir.join("tray-settings.json"),
     ));
@@ -385,11 +454,19 @@ pub(crate) fn setup(
         .map_err(|e| e.to_string())?;
     let quick = MenuItem::with_id(handle, "quick-capture", "快速添加待办", true, None::<&str>)
         .map_err(|e| e.to_string())?;
+    let budget = MenuItem::with_id(
+        handle,
+        "budget",
+        "月度流量预算：未启用",
+        false,
+        None::<&str>,
+    )
+    .map_err(|e| e.to_string())?;
     let pause = MenuItem::with_id(handle, "pause", "暂停 / 继续采集", true, None::<&str>)
         .map_err(|e| e.to_string())?;
     let quit = MenuItem::with_id(handle, "quit", "保存并退出", true, None::<&str>)
         .map_err(|e| e.to_string())?;
-    let menu = Menu::with_items(handle, &[&open, &overview, &quick, &pause, &quit])
+    let menu = Menu::with_items(handle, &[&open, &overview, &quick, &budget, &pause, &quit])
         .map_err(|e| e.to_string())?;
     let tray = TrayIconBuilder::with_id("flowdesk-main-tray")
         .icon(tauri::include_image!("icons/32x32.png"))
@@ -410,10 +487,15 @@ pub(crate) fn setup(
     let tray = tray.build(handle).map_err(|e| e.to_string())?;
     tray.set_visible(true).map_err(|e| e.to_string())?;
     handle.manage(tray);
-    Ok(TrayStatus {
+    Ok(Arc::new(TrayStatus {
         app: handle.clone(),
         pause_item: pause,
-    })
+        budget_item: budget,
+        state: Mutex::new(TrayViewState {
+            flags: PauseFlags::default(),
+            budget: None,
+        }),
+    }))
 }
 
 #[cfg(test)]
@@ -768,5 +850,80 @@ mod tests {
         };
         assert_eq!(tray_tooltip(operation), "FlowDesk · 已暂停采集");
         assert_eq!(pause_menu_state(operation), ("自动暂停中", false));
+    }
+
+    fn sample_budget(
+        enabled: bool,
+        limit_bytes: u64,
+        used_bytes: u64,
+        used_percent: u32,
+    ) -> NetworkBudgetStatus {
+        use flowdesk::network_monitor::{
+            BudgetBasis, ForecastMode, NetworkBudgetForecast,
+        };
+        NetworkBudgetStatus {
+            enabled,
+            limit_bytes,
+            cycle_start_day: 1,
+            basis: BudgetBasis::Total,
+            forecast_mode: ForecastMode::Off,
+            cycle_start: "2026-12-01".into(),
+            cycle_end: "2026-12-31".into(),
+            days_in_cycle: 31,
+            elapsed_days: 10,
+            up_bytes: 0,
+            down_bytes: used_bytes,
+            used_bytes,
+            remaining_bytes: limit_bytes.saturating_sub(used_bytes),
+            used_percent,
+            triggered: Vec::new(),
+            forecast: NetworkBudgetForecast {
+                mode: ForecastMode::Off,
+                available: false,
+                projected_bytes: None,
+                over_limit: false,
+                reason: Some("off".into()),
+            },
+        }
+    }
+
+    #[test]
+    fn tray_budget_progress_appears_in_tooltip_and_menu_only_when_enabled() {
+        let running = PauseFlags::default();
+        let manual = PauseFlags {
+            manual: true,
+            ..PauseFlags::default()
+        };
+        let disabled = sample_budget(false, 1_000, 1_000, 100);
+        assert_eq!(
+            tray_tooltip_with_budget(running, None),
+            "FlowDesk · 键鼠输入洞察"
+        );
+        assert_eq!(
+            tray_tooltip_with_budget(running, Some(&disabled)),
+            "FlowDesk · 键鼠输入洞察"
+        );
+        assert_eq!(budget_menu_label(None), "月度流量预算：未启用");
+        assert_eq!(budget_menu_label(Some(&disabled)), "月度流量预算：未启用");
+
+        let enabled = sample_budget(true, 1_000 * 1024u64.pow(3), 420 * 1024u64.pow(3), 42);
+        assert_eq!(
+            tray_tooltip_with_budget(running, Some(&enabled)),
+            "FlowDesk · 键鼠输入洞察 · 流量 42%"
+        );
+        assert_eq!(
+            tray_tooltip_with_budget(manual, Some(&enabled)),
+            "FlowDesk · 已手动暂停采集 · 流量 42%"
+        );
+        assert_eq!(
+            budget_menu_label(Some(&enabled)),
+            "月度流量预算：42% · 剩余 580 GB"
+        );
+
+        let over = sample_budget(true, 100, 150, 150);
+        assert_eq!(
+            budget_menu_label(Some(&over)),
+            "月度流量预算：150% · 已超出 50 B"
+        );
     }
 }

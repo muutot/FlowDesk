@@ -21,7 +21,14 @@ import {
   type RangePreset,
 } from "./lib";
 import type { NetworkReport, Report, Status } from "./types";
-import { formatBytes, formatRate, withLiveToday } from "./network";
+import {
+  budgetForecastSummary,
+  budgetProgressPercent,
+  budgetRemainingLabel,
+  formatBytes,
+  formatRate,
+  withLiveToday,
+} from "./network";
 import { useNetworkLive } from "./useNetworkLive";
 import WindowDragRegion from "./WindowDragRegion";
 import { compactCount, floatingKeyCapCount } from "./compactCount";
@@ -258,20 +265,59 @@ export default function FloatingOverview({
                     </div>
                   </div>
                   {network ? (
-                    <div className="floating-net-totals">
-                      <span>
-                        {rangeWord}下载
-                        <b>{formatBytes(network.range_down_bytes)}</b>
-                      </span>
-                      <span>
-                        {rangeWord}上传
-                        <b>{formatBytes(network.range_up_bytes)}</b>
-                      </span>
-                      <span>
-                        {rangeWord}合计
-                        <b>{formatBytes(networkRangeTotal)}</b>
-                      </span>
-                    </div>
+                    <>
+                      <div className="floating-net-totals">
+                        <span>
+                          {rangeWord}下载
+                          <b>{formatBytes(network.range_down_bytes)}</b>
+                        </span>
+                        <span>
+                          {rangeWord}上传
+                          <b>{formatBytes(network.range_up_bytes)}</b>
+                        </span>
+                        <span>
+                          {rangeWord}合计
+                          <b>{formatBytes(networkRangeTotal)}</b>
+                        </span>
+                      </div>
+                      {network.budget.enabled &&
+                        network.budget.limit_bytes > 0 && (
+                          <div
+                            className="floating-net-budget"
+                            data-tip={`月度预算已用 ${network.budget.used_percent}% · ${budgetRemainingLabel(network.budget)}`}
+                          >
+                            <div className="floating-net-budget-row">
+                              <span>月度预算</span>
+                              <b>{network.budget.used_percent}%</b>
+                              <span>
+                                {budgetRemainingLabel(network.budget)}
+                              </span>
+                            </div>
+                            <div
+                              className="floating-net-budget-bar"
+                              role="progressbar"
+                              aria-label="月度预算使用进度（悬浮总览）"
+                              aria-valuemin={0}
+                              aria-valuemax={100}
+                              aria-valuenow={budgetProgressPercent(
+                                network.budget,
+                              )}
+                              aria-valuetext={`${network.budget.used_percent}%`}
+                            >
+                              <i
+                                style={{
+                                  width: `${budgetProgressPercent(
+                                    network.budget,
+                                  )}%`,
+                                }}
+                              />
+                            </div>
+                            <small>
+                              {budgetForecastSummary(network.budget)}
+                            </small>
+                          </div>
+                        )}
+                    </>
                   ) : (
                     <div className="floating-loading">
                       <i />

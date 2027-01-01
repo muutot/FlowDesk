@@ -13,7 +13,7 @@ use crate::categories::{AppAssignment, CategoryDef, CategoryStore};
 use crate::collection::{normalize_ignored_apps, sanitize_ignored_apps};
 use crate::foreground_time::{HourlyBackupRow, SegmentBackupRow};
 use crate::meeting::MEETING_SCHEMA_VERSION;
-use crate::network_monitor::{NetworkSelection, SelectionMode};
+use crate::network_monitor::{NetworkBudgetSettings, NetworkSelection, SelectionMode};
 use crate::sessions::{SessionStore, SessionsArchiveFile, SESSIONS_ARCHIVE_VERSION};
 use crate::todo::TODO_SCHEMA_VERSION;
 use crate::todo_reminder::{
@@ -325,6 +325,8 @@ fn normalize_archived_quick_capture(
 struct NetworkSettingsFile {
     #[serde(default)]
     selection: NetworkSelection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    budget: Option<NetworkBudgetSettings>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -378,6 +380,7 @@ enum ArchivePayload {
     },
     NetworkSettings {
         selection: NetworkSelection,
+        budget: Option<NetworkBudgetSettings>,
     },
     Preferences {
         prefs: ArchivePreferences,
@@ -789,6 +792,7 @@ impl Runtime {
                 .to_selection();
         let network_file = NetworkSettingsFile {
             selection: normalized_selection,
+            budget: Some(self.network.budget_settings().sanitized()),
         };
         modules.push(BuiltModule {
             name: "network_settings".into(),
@@ -1180,11 +1184,13 @@ impl Runtime {
                         })
                     }
                 }
-                ArchivePayload::NetworkSettings { selection } => {
+                ArchivePayload::NetworkSettings { selection, budget } => {
                     if self.data_dir.as_os_str().is_empty() {
                         Err("未配置数据目录，无法恢复该模块".into())
                     } else {
-                        self.network.set_selection(selection).map(|_| false)
+                        self.network
+                            .apply_archive_settings(selection, budget.as_ref())
+                            .map(|_| false)
                     }
                 }
                 ArchivePayload::TaskSessions(file) => self
@@ -1946,13 +1952,17 @@ fn parse_network_settings_module(
         .map_err(|error| format!("网络设置格式无效：{error}"))?;
     let mode = SelectionMode::parse(&file.selection.mode, file.selection.adapter.as_deref())?;
     let selection = mode.to_selection();
+    let budget = match file.budget {
+        Some(budget) => Some(budget.validate()?),
+        None => None,
+    };
     let detail = match mode {
         SelectionMode::Auto => "自动选择网卡".to_string(),
         SelectionMode::All => "统计全部网卡".to_string(),
         SelectionMode::Specific(id) => format!("指定网卡：{id}"),
     };
     Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
-        payload: ArchivePayload::NetworkSettings { selection },
+        payload: ArchivePayload::NetworkSettings { selection, budget },
         schema_version: 1,
         count: Some(1),
         date_range: None,
