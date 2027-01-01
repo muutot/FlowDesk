@@ -502,6 +502,15 @@ impl SessionStore {
             .map_err(|error| error.to_string())
     }
 
+    /// True only for a running session. Paused/interrupted sessions still
+    /// occupy the active slot but are not actively being worked on.
+    pub(crate) fn has_running_active(&self) -> bool {
+        self.active_record()
+            .ok()
+            .flatten()
+            .is_some_and(|record| record.status == "running")
+    }
+
     fn active_record(&self) -> Result<Option<SessionRecord>, String> {
         self.conn
             .query_row(

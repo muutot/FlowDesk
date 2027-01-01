@@ -40,10 +40,14 @@ pub fn process_event(event_type: &EventType, cb: &CallbackData) {
         if cb.gate.is_paused() {
             return;
         }
-        if let Some(feedback) = cb.feedback.as_ref().filter(|f| f.is_active()) {
-            if let Some(name) = maps::key_to_string(key) {
-                let app = cb.app_monitor.current_app();
-                if !cb.gate.is_app_ignored(&app) {
+        if let Some(feedback) = cb.feedback.as_ref() {
+            let app = cb.app_monitor.current_app();
+            if cb.gate.is_app_ignored(&app) {
+                return;
+            }
+            feedback.note_activity();
+            if feedback.is_active() {
+                if let Some(name) = maps::key_to_string(key) {
                     feedback.publish(name);
                 }
             }
@@ -108,6 +112,9 @@ pub fn process_event(event_type: &EventType, cb: &CallbackData) {
             return;
         }
         data.record_event(name, kind, &app);
+        if let Some(feedback) = cb.feedback.as_ref() {
+            feedback.note_activity();
+        }
         // No subscriber in tray -> no payload allocation or IPC work. While a
         // deferred day base is still unloaded, suppress absolute snapshots so
         // a subscriber cannot replace its last known day with a delta-only
@@ -253,6 +260,7 @@ mod tests {
         cb.app_monitor.set_current_at(Arc::from("Code.EXE"), 0);
         let mut feedback = cb.feedback.as_ref().unwrap().subscribe();
         let mut counts = cb.feedback.as_ref().unwrap().subscribe_counts();
+        let activity = cb.feedback.as_ref().unwrap().subscribe_activity();
         let changes = cb.change_tx.subscribe();
 
         process_event(&EventType::KeyPress(rdev::Key::KeyA), &cb);
@@ -261,6 +269,7 @@ mod tests {
         process_event(&EventType::Wheel { delta_x: 0, delta_y: 1 }, &cb);
         assert!(feedback.try_recv().is_err());
         assert!(counts.try_recv().is_err());
+        assert!(!activity.has_changed().unwrap());
         assert!(!changes.has_changed().unwrap());
         assert!(cb.data.read().get_key_counts().is_empty());
         assert!(!cb.data.read().has_pending_changes());
@@ -269,6 +278,7 @@ mod tests {
         cb.app_monitor.set_current_at(Arc::from("chrome.exe"), 0);
         process_event(&EventType::KeyPress(rdev::Key::KeyA), &cb);
         assert_eq!(feedback.try_recv().unwrap(), "a");
+        assert!(activity.has_changed().unwrap());
         process_event(&EventType::KeyRelease(rdev::Key::KeyA), &cb);
         assert_eq!(counts.try_recv().unwrap().count, 1);
         assert!(changes.has_changed().unwrap());
@@ -281,15 +291,18 @@ mod tests {
         let cb = callback_with_gate(gate.clone());
         let mut feedback = cb.feedback.as_ref().unwrap().subscribe();
         let mut counts = cb.feedback.as_ref().unwrap().subscribe_counts();
+        let activity = cb.feedback.as_ref().unwrap().subscribe_activity();
         process_event(&EventType::KeyPress(rdev::Key::KeyA), &cb);
         process_event(&EventType::KeyRelease(rdev::Key::KeyA), &cb);
         process_event(&EventType::ButtonPress(rdev::Button::Left), &cb);
         assert!(feedback.try_recv().is_err());
         assert!(counts.try_recv().is_err());
+        assert!(!activity.has_changed().unwrap());
         assert!(cb.data.read().get_key_counts().is_empty());
         gate.set_manual_paused(false);
         process_event(&EventType::KeyPress(rdev::Key::KeyA), &cb);
         assert_eq!(feedback.try_recv().unwrap(), "a");
+        assert!(activity.has_changed().unwrap());
     }
 
     #[test]

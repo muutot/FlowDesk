@@ -1,3 +1,4 @@
+use crate::break_reminders::BreakReminderState;
 use crate::placement::PanelPlacementState;
 use crate::quick_capture::{self, QuickCaptureState};
 use crate::reminders::{ReminderState, SnoozeState};
@@ -58,6 +59,13 @@ fn reload_desktop_state(app: &tauri::AppHandle) -> Vec<String> {
     if let Some(capture) = app.try_state::<QuickCaptureState>() {
         if let Err(error) = capture.reload_from_file() {
             warnings.push(format!("快速捕获设置重新加载失败：{error}"));
+        }
+    }
+    if let Some(break_reminders) = app.try_state::<Arc<BreakReminderState>>() {
+        if let Err(error) =
+            break_reminders.reload_from_file(crate::break_reminders::now_secs())
+        {
+            warnings.push(format!("休息提醒设置重新加载失败：{error}"));
         }
     }
     warnings

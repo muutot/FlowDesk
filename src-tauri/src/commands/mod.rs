@@ -1,4 +1,5 @@
 pub(crate) mod archive;
+pub(crate) mod break_reminders;
 pub(crate) mod categories;
 pub(crate) mod icons;
 pub(crate) mod meetings;

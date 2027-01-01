@@ -98,6 +98,15 @@ pub(crate) fn init_desktop(
     if let Err(error) = registration {
         flowdesk::log::log_error("toast", &format!("注册通知标识失败：{error}"));
     }
+    // Install the opt-in break reminder before notification action types are
+    // registered so its action callback can always find the managed state.
+    // Its loop is deadline-driven and stays dormant while the feature is off.
+    crate::break_reminders::install(
+        handle,
+        &data_dir_for_reminders,
+        &rt_for_tray,
+        &meeting_store,
+    );
     reminders::install(handle, &data_dir_for_reminders, &todo_store, &meeting_store);
 
     let tray_status = tray::setup(handle, &data_dir_for_tray)?;

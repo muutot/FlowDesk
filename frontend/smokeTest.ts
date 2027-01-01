@@ -117,6 +117,51 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       quickCaptureLiteral.parent_id === null;
     if (quickCaptureLiteral) await service.deleteTodo(quickCaptureLiteral.id);
     const quickCaptureOk = quickCaptureSettingsOk && quickCaptureLiteralOk;
+    // Opt-in break reminder round trip over IPC: default off, invalid values
+    // rejected without mutation, rest start/stop, and restoration so the
+    // isolated smoke data directory keeps its original settings.
+    const breakBefore = await service.getBreakReminderSettings();
+    const breakStatusBefore = await service.getBreakReminderStatus();
+    const breakSaved = await service.setBreakReminderSettings({
+      enabled: true,
+      workMinutes: 45,
+      breakMinutes: 10,
+      idleResetSeconds: 600,
+      suppressDuringTaskSession: true,
+    });
+    let breakInvalidRejected = false;
+    try {
+      await service.setBreakReminderSettings({
+        ...breakSaved,
+        workMinutes: 1,
+      });
+    } catch {
+      breakInvalidRejected = true;
+    }
+    const breakAfterInvalid = await service.getBreakReminderSettings();
+    const breakStatusEnabled = await service.getBreakReminderStatus();
+    const breakRestStarted = await service.startBreakRest();
+    const breakRestEnded = await service.endBreakRest();
+    const breakRestored = await service.setBreakReminderSettings(breakBefore);
+    const breakStatusRestored = await service.getBreakReminderStatus();
+    const breakOk =
+      breakBefore.enabled === false &&
+      breakStatusBefore.enabled === false &&
+      breakSaved.enabled === true &&
+      breakSaved.workMinutes === 45 &&
+      breakSaved.breakMinutes === 10 &&
+      breakSaved.idleResetSeconds === 600 &&
+      breakSaved.suppressDuringTaskSession === true &&
+      breakInvalidRejected &&
+      breakAfterInvalid.workMinutes === 45 &&
+      breakStatusEnabled.enabled === true &&
+      breakStatusEnabled.workMinutes === 45 &&
+      breakRestStarted.resting === true &&
+      breakRestStarted.todayBreaks >= 1 &&
+      breakRestEnded.resting === false &&
+      breakRestored.enabled === breakBefore.enabled &&
+      breakStatusRestored.enabled === false &&
+      breakStatusRestored.resting === false;
     // Privacy ignore list round trip over IPC: normalization, invalid-list
     // rejection without mutating the saved list, and restoring the original.
     const privacyBefore = await service.getPrivacySettings();
@@ -673,6 +718,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           networkBudgetOk &&
           trayOk &&
           quickCaptureOk &&
+          breakOk &&
           privacyOk &&
           sessionSmokeOk &&
           archiveSmokeOk &&
@@ -714,6 +760,19 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           invalidRejected: quickCaptureInvalidRejected,
           literalSaved: quickCaptureLiteralOk,
           ok: quickCaptureOk,
+        },
+        breakReminder: {
+          before: breakBefore,
+          statusBefore: breakStatusBefore,
+          saved: breakSaved,
+          afterInvalid: breakAfterInvalid,
+          statusEnabled: breakStatusEnabled,
+          restStarted: breakRestStarted,
+          restEnded: breakRestEnded,
+          restored: breakRestored,
+          statusRestored: breakStatusRestored,
+          invalidRejected: breakInvalidRejected,
+          ok: breakOk,
         },
         privacy: {
           before: privacyBefore,

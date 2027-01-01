@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import * as service from "./service";
 import { Note, Panel } from "./components";
+import BreakReminderSettings from "./BreakReminderSettings";
 
 export type StartupSettingsProps = {
   autostart: boolean;
@@ -19,6 +20,17 @@ export type StartupSettingsProps = {
     next: { enabled: boolean; shortcut: string },
     success?: string,
   ) => void;
+  breakReminder: service.BreakReminderSettings;
+  breakReminderStatus: service.BreakReminderStatus;
+  breakReminderReady: boolean;
+  commitBreakReminder: (
+    next: service.BreakReminderSettings,
+    success?: string,
+  ) => void;
+  startBreakRest: () => void;
+  endBreakRest: () => void;
+  snoozeBreakReminder: (minutes: number) => void;
+  skipBreakReminder: () => void;
   act: (fn: () => Promise<unknown>, success?: string) => Promise<void>;
 };
 
@@ -36,6 +48,14 @@ export default function StartupSettings({
   quickCapture,
   quickCaptureReady,
   commitQuickCapture,
+  breakReminder,
+  breakReminderStatus,
+  breakReminderReady,
+  commitBreakReminder,
+  startBreakRest,
+  endBreakRest,
+  snoozeBreakReminder,
+  skipBreakReminder,
   act,
 }: StartupSettingsProps) {
   const [shortcutDraft, setShortcutDraft] = useState(quickCapture.shortcut);
@@ -208,6 +228,16 @@ export default function StartupSettings({
           </div>
         </div>
       </Panel>
+      <BreakReminderSettings
+        settings={breakReminder}
+        status={breakReminderStatus}
+        ready={breakReminderReady}
+        onCommit={commitBreakReminder}
+        onStartRest={startBreakRest}
+        onEndRest={endBreakRest}
+        onSnooze={snoozeBreakReminder}
+        onSkip={skipBreakReminder}
+      />
       <Panel title="全局快速捕获" eyebrow="QUICK CAPTURE">
         <div className="setting-row">
           <div>

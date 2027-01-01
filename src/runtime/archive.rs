@@ -9,6 +9,7 @@
 
 use super::privacy::save_privacy_settings;
 use super::*;
+use crate::break_reminder::BreakReminderPersisted;
 use crate::categories::{AppAssignment, CategoryDef, CategoryStore};
 use crate::collection::{normalize_ignored_apps, sanitize_ignored_apps};
 use crate::foreground_time::{HourlyBackupRow, SegmentBackupRow};
@@ -53,6 +54,7 @@ const KNOWN_MODULES: &[(&str, u32)] = &[
     ("task_sessions", 1),
     ("reminder_snoozes", 1),
     ("quick_capture", 1),
+    ("break_reminders", 1),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -849,7 +851,7 @@ impl Runtime {
                 .map_err(|error| error.to_string())?,
         });
 
-        let content_modules: [(&str, &str, u32, fn(&str) -> Result<Vec<u8>, String>); 7] = [
+        let content_modules: [(&str, &str, u32, fn(&str) -> Result<Vec<u8>, String>); 8] = [
             ("todos", "todos.json", TODO_SCHEMA_VERSION, |text| {
                 let (_, normalized) = crate::todo::normalize_import_text(text)
                     .map_err(|error| format!("待办文件无效：{error}"))?;
@@ -893,6 +895,11 @@ impl Runtime {
                     .map_err(|error| format!("快速捕获设置格式无效：{error}"))?;
                 let settings = normalize_archived_quick_capture(parsed)?;
                 serde_json::to_vec_pretty(&settings).map_err(|error| error.to_string())
+            }),
+            ("break_reminders", "break-reminders.json", 1, |text| {
+                let parsed: BreakReminderPersisted = serde_json::from_str(text)
+                    .map_err(|error| format!("休息提醒设置格式无效：{error}"))?;
+                serde_json::to_vec_pretty(&parsed.clamped()).map_err(|error| error.to_string())
             }),
         ];
         for (module_name, filename, schema_version, encode) in content_modules {
@@ -1168,6 +1175,7 @@ impl Runtime {
                         "panel_placement" => "panel-placement.json",
                         "reminder_snoozes" => "reminder-snoozes.json",
                         "quick_capture" => "quick-capture.json",
+                        "break_reminders" => "break-reminders.json",
                         other => return Err(format!("内部错误：未知的文本模块 {other}")),
                     };
                     self.write_data_file(filename, text).map(|_| false)
@@ -1608,6 +1616,7 @@ fn parse_known_module(
         "task_sessions" => parse_task_sessions_module(data, manifest_version),
         "reminder_snoozes" => parse_reminder_snoozes_module(data, manifest_version),
         "quick_capture" => parse_quick_capture_module(data, manifest_version),
+        "break_reminders" => parse_break_reminders_module(data, manifest_version),
         other => Err(format!("未知的内置模块 {other}")),
     }
 }
@@ -1909,6 +1918,34 @@ fn parse_quick_capture_module(
         format!("已启用 · {}", settings.shortcut)
     } else {
         format!("已关闭 · {}", settings.shortcut)
+    };
+    Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
+        payload: ArchivePayload::Text(text),
+        schema_version: 1,
+        count: Some(1),
+        date_range: None,
+        detail: Some(detail),
+    })))
+}
+
+fn parse_break_reminders_module(
+    data: &[u8],
+    manifest_version: u32,
+) -> Result<ParsedModuleOutcome, String> {
+    if manifest_version != 1 {
+        return Err(format!("休息提醒模块版本不支持：v{manifest_version}"));
+    }
+    let parsed: BreakReminderPersisted = serde_json::from_slice(data)
+        .map_err(|error| format!("休息提醒设置格式无效：{error}"))?;
+    let persisted = parsed.clamped();
+    let text = serde_json::to_string_pretty(&persisted).map_err(|error| error.to_string())?;
+    let detail = if persisted.settings.enabled {
+        format!(
+            "已开启 · {} 分钟工作 / {} 分钟休息",
+            persisted.settings.work_minutes, persisted.settings.break_minutes
+        )
+    } else {
+        "已关闭".to_string()
     };
     Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
         payload: ArchivePayload::Text(text),

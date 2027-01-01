@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
 mod app_icons;
+mod break_reminders;
 mod cli;
 mod commands;
 mod desktop_actions;

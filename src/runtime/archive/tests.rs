@@ -150,6 +150,11 @@ fn seed_fixture(dir: &Path) -> Runtime {
         br#"{"enabled":true,"shortcut":"Ctrl+Shift+Space"}"#,
     )
     .unwrap();
+    std::fs::write(
+        dir.join("break-reminders.json"),
+        br#"{"settings":{"enabled":true,"workMinutes":45,"breakMinutes":10,"idleResetSeconds":300,"suppressDuringTaskSession":true},"restDate":"2026-12-01","restCount":2}"#,
+    )
+    .unwrap();
 
     rt.set_ignored_apps(vec!["ignored.exe".into()]).unwrap();
     rt.set_network_selection("specific", Some("guid-1".into()))
@@ -335,6 +340,16 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
         quick_capture_preview.detail.as_deref(),
         Some("已启用 · Ctrl+Shift+Space")
     );
+    let break_preview = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "break_reminders")
+        .unwrap();
+    assert_eq!(break_preview.count, Some(1));
+    assert_eq!(
+        break_preview.detail.as_deref(),
+        Some("已开启 · 45 分钟工作 / 10 分钟休息")
+    );
 
     let dst = runtime_at(&dst_dir);
     let result = dst.restore_archive_bytes(&bytes).unwrap();
@@ -385,6 +400,7 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
         "panel-placement.json",
         "reminder-snoozes.json",
         "quick-capture.json",
+        "break-reminders.json",
     ] {
         let dst_value: Value = serde_json::from_str(&read_text(&dst_dir, name)).unwrap();
         let src_value: Value = serde_json::from_str(&read_text(&src_dir, name)).unwrap();

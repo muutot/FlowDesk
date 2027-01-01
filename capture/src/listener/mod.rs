@@ -1,4 +1,7 @@
-use std::sync::{atomic::AtomicUsize, Arc};
+use std::sync::{
+    atomic::{AtomicI64, AtomicUsize, Ordering},
+    Arc,
+};
 
 use parking_lot::RwLock;
 use std::borrow::Cow;
@@ -20,12 +23,18 @@ pub struct CountUpdate {
 pub struct InputFeedback {
     tx: broadcast::Sender<Cow<'static, str>>,
     counts: broadcast::Sender<CountUpdate>,
+    /// Coalesced input-activity signal for event-driven consumers such as the
+    /// opt-in break reminder. At most one notification per wall-clock second.
+    activity: watch::Sender<u64>,
+    last_activity_second: AtomicI64,
 }
 impl Default for InputFeedback {
     fn default() -> Self {
         Self {
             tx: broadcast::channel(64).0,
             counts: broadcast::channel(128).0,
+            activity: watch::channel(0).0,
+            last_activity_second: AtomicI64::new(i64::MIN),
         }
     }
 }
@@ -41,6 +50,19 @@ impl InputFeedback {
     }
     pub fn counts_active(&self) -> bool {
         self.counts.receiver_count() != 0
+    }
+    pub fn subscribe_activity(&self) -> watch::Receiver<u64> {
+        self.activity.subscribe()
+    }
+    pub(crate) fn note_activity(&self) {
+        self.note_activity_at(crate::foreground_time::now_secs());
+    }
+    pub(crate) fn note_activity_at(&self, now: i64) {
+        let previous = self.last_activity_second.swap(now, Ordering::Relaxed);
+        if previous != now {
+            self.activity
+                .send_modify(|version| *version = version.wrapping_add(1));
+        }
     }
     pub(crate) fn publish_count(&self, update: CountUpdate) {
         let _ = self.counts.send(update);
@@ -179,6 +201,25 @@ pub fn start_with_control(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_watch_coalesces_same_second_and_bumps_on_new_activity() {
+        let feedback = InputFeedback::default();
+        let mut activity = feedback.subscribe_activity();
+        assert!(!activity.has_changed().unwrap());
+        feedback.note_activity_at(100);
+        assert!(activity.has_changed().unwrap());
+        let _ = activity.borrow_and_update();
+        // Repeated input inside the same wall-clock second stays coalesced.
+        feedback.note_activity_at(100);
+        feedback.note_activity_at(100);
+        assert!(!activity.has_changed().unwrap());
+        feedback.note_activity_at(101);
+        assert!(activity.has_changed().unwrap());
+        let _ = activity.borrow_and_update();
+        feedback.note_activity_at(103);
+        assert!(activity.has_changed().unwrap());
+    }
 
     #[test]
     fn wts_session_events_map_only_to_lock_and_session_transitions() {

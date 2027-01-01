@@ -11,6 +11,7 @@ use tauri_plugin_notification::{Action, ActionPerformed, ActionType};
 
 pub(crate) const ACTION_TYPE_TODO: &str = "flowdesk-todo-reminder";
 pub(crate) const ACTION_TYPE_MEETING: &str = "flowdesk-meeting-reminder";
+pub(crate) const ACTION_TYPE_BREAK: &str = "flowdesk-break-reminder";
 
 pub(crate) const ACTION_COMPLETE: &str = "complete";
 pub(crate) const ACTION_SNOOZE_10M: &str = "snooze_10m";
@@ -19,6 +20,14 @@ pub(crate) const ACTION_SNOOZE_MORNING: &str = "snooze_morning";
 pub(crate) const ACTION_OPEN: &str = "open";
 /// Windows reports a click on the notification body itself as `tap`.
 pub(crate) const ACTION_TAP: &str = "tap";
+
+/// Break reminder notification actions. Only "现在休息" starts the local rest
+/// countdown; snoozes and skip return immediately without opening a window.
+pub(crate) const ACTION_BREAK_NOW: &str = "break_now";
+pub(crate) const ACTION_BREAK_SNOOZE_5M: &str = "break_snooze_5m";
+pub(crate) const ACTION_BREAK_SNOOZE_10M: &str = "break_snooze_10m";
+pub(crate) const ACTION_BREAK_SNOOZE_15M: &str = "break_snooze_15m";
+pub(crate) const ACTION_BREAK_SKIP: &str = "break_skip";
 
 /// Action ids and labels shown on reminder toasts. To-do reminders include
 /// 完成; meetings have no done state, so they offer only snooze/open actions.
@@ -36,6 +45,27 @@ pub(crate) fn button_actions(include_complete: bool) -> Vec<Action> {
     actions
 }
 
+pub(crate) fn break_button_actions() -> Vec<Action> {
+    vec![
+        Action::builder(ACTION_BREAK_NOW, "现在休息").build(),
+        Action::builder(ACTION_BREAK_SNOOZE_5M, "稍后 5 分钟").build(),
+        Action::builder(ACTION_BREAK_SNOOZE_10M, "稍后 10 分钟").build(),
+        Action::builder(ACTION_BREAK_SNOOZE_15M, "稍后 15 分钟").build(),
+        Action::builder(ACTION_BREAK_SKIP, "本次跳过").build(),
+    ]
+}
+
+pub(crate) fn is_break_action(action_id: &str) -> bool {
+    matches!(
+        action_id.trim(),
+        ACTION_BREAK_NOW
+            | ACTION_BREAK_SNOOZE_5M
+            | ACTION_BREAK_SNOOZE_10M
+            | ACTION_BREAK_SNOOZE_15M
+            | ACTION_BREAK_SKIP
+    )
+}
+
 pub(crate) fn registered_action_types() -> Vec<ActionType> {
     vec![
         ActionType::builder(ACTION_TYPE_TODO)
@@ -43,6 +73,9 @@ pub(crate) fn registered_action_types() -> Vec<ActionType> {
             .build(),
         ActionType::builder(ACTION_TYPE_MEETING)
             .actions(button_actions(false))
+            .build(),
+        ActionType::builder(ACTION_TYPE_BREAK)
+            .actions(break_button_actions())
             .build(),
     ]
 }
@@ -301,7 +334,7 @@ mod tests {
     #[test]
     fn action_types_offer_complete_snoozes_and_open_for_todos() {
         let types = registered_action_types();
-        assert_eq!(types.len(), 2);
+        assert_eq!(types.len(), 3);
         let todo = &types[0];
         assert_eq!(todo.id(), ACTION_TYPE_TODO);
         assert_eq!(
@@ -327,6 +360,28 @@ mod tests {
         );
         assert_eq!(action_type_id(&todo_reminder("t1")), ACTION_TYPE_TODO);
         assert_eq!(action_type_id(&meeting_reminder()), ACTION_TYPE_MEETING);
+
+        let break_reminder = &types[2];
+        assert_eq!(break_reminder.id(), ACTION_TYPE_BREAK);
+        assert_eq!(
+            break_reminder
+                .actions()
+                .iter()
+                .map(|a| (a.id(), a.title()))
+                .collect::<Vec<_>>(),
+            vec![
+                (ACTION_BREAK_NOW, "现在休息"),
+                (ACTION_BREAK_SNOOZE_5M, "稍后 5 分钟"),
+                (ACTION_BREAK_SNOOZE_10M, "稍后 10 分钟"),
+                (ACTION_BREAK_SNOOZE_15M, "稍后 15 分钟"),
+                (ACTION_BREAK_SKIP, "本次跳过"),
+            ]
+        );
+        for action in break_reminder.actions() {
+            assert!(is_break_action(action.id()));
+        }
+        assert!(!is_break_action(ACTION_COMPLETE));
+        assert!(!is_break_action("unknown"));
     }
 
     #[test]

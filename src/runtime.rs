@@ -89,6 +89,9 @@ pub struct Runtime {
     /// Serializes `privacy-settings.json` writes.
     privacy_save: Mutex<()>,
     pub change_tx: watch::Sender<()>,
+    /// Bumped after task-session mutations so the opt-in break reminder can
+    /// re-evaluate its optional task-session suppression without polling.
+    session_changes: watch::Sender<u64>,
     pub input_feedback: Arc<listener::InputFeedback>,
     pub client_count: Arc<AtomicUsize>,
     pub data: Arc<RwLock<MonitorData>>,

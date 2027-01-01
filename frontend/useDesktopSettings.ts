@@ -9,6 +9,19 @@ const DEFAULT_TRAY_SETTINGS: service.TraySettings = {
   double_click_main: false,
 };
 
+function sameBreakSettings(
+  a: service.BreakReminderSettings,
+  b: service.BreakReminderSettings,
+): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.workMinutes === b.workMinutes &&
+    a.breakMinutes === b.breakMinutes &&
+    a.idleResetSeconds === b.idleResetSeconds &&
+    a.suppressDuringTaskSession === b.suppressDuringTaskSession
+  );
+}
+
 export function useDesktopSettings(act: Act): {
   autostart: boolean;
   setAutostart: (v: boolean) => void;
@@ -31,6 +44,18 @@ export function useDesktopSettings(act: Act): {
     next: { enabled: boolean; shortcut: string },
     success?: string,
   ) => void;
+  breakReminder: service.BreakReminderSettings;
+  setBreakReminder: (v: service.BreakReminderSettings) => void;
+  breakReminderStatus: service.BreakReminderStatus;
+  breakReminderReady: boolean;
+  commitBreakReminder: (
+    next: service.BreakReminderSettings,
+    success?: string,
+  ) => void;
+  startBreakRest: () => void;
+  endBreakRest: () => void;
+  snoozeBreakReminder: (minutes: number) => void;
+  skipBreakReminder: () => void;
 } {
   const [autostart, setAutostart] = useState(false);
   const [autostartReady, setAutostartReady] = useState(false);
@@ -59,6 +84,18 @@ export function useDesktopSettings(act: Act): {
     error: null,
   });
   const [quickCaptureReady, setQuickCaptureReady] = useState(false);
+  const [breakReminder, setBreakReminder] =
+    useState<service.BreakReminderSettings>({
+      ...service.DEFAULT_BREAK_REMINDER_SETTINGS,
+    });
+  const savedBreakReminderRef = useRef<service.BreakReminderSettings>({
+    ...service.DEFAULT_BREAK_REMINDER_SETTINGS,
+  });
+  const [breakReminderStatus, setBreakReminderStatus] =
+    useState<service.BreakReminderStatus>(() =>
+      service.defaultBreakReminderStatus(),
+    );
+  const [breakReminderReady, setBreakReminderReady] = useState(false);
   useEffect(() => {
     if (!service.desktop) return;
     let cancelled = false;
@@ -144,6 +181,54 @@ export function useDesktopSettings(act: Act): {
   }, []);
   useEffect(() => {
     if (!service.desktop) return;
+    let cancelled = false;
+    service
+      .getBreakReminderSettings()
+      .then((settings) => {
+        if (cancelled) return null;
+        savedBreakReminderRef.current = settings;
+        setBreakReminder(settings);
+        setBreakReminderReady(true);
+        return service.getBreakReminderStatus();
+      })
+      .then((status) => {
+        if (!cancelled && status) {
+          setBreakReminderStatus(status);
+          setBreakReminderReady(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBreakReminderReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (!service.desktop) return;
+    let disposed = false;
+    let off: (() => void) | undefined;
+    void listen<service.BreakReminderStatus>(
+      service.BREAK_REMINDER_STATUS_EVENT,
+      ({ payload }) => {
+        if (!disposed) {
+          setBreakReminderStatus(payload);
+          setBreakReminderReady(true);
+        }
+      },
+    )
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else off = unlisten;
+      })
+      .catch(() => {});
+    return () => {
+      disposed = true;
+      off?.();
+    };
+  }, []);
+  useEffect(() => {
+    if (!service.desktop) return;
     let disposed = false;
     let off: (() => void) | undefined;
     void listen<service.QuickCaptureStatus>(
@@ -210,6 +295,45 @@ export function useDesktopSettings(act: Act): {
       setReminders(updated);
     }, success);
   };
+  const commitBreakReminder = (
+    next: service.BreakReminderSettings,
+    success?: string,
+  ) => {
+    if (sameBreakSettings(savedBreakReminderRef.current, next)) return;
+    void act(async () => {
+      const updated = await service.setBreakReminderSettings(next);
+      savedBreakReminderRef.current = updated;
+      setBreakReminder(updated);
+      const status = await service.getBreakReminderStatus();
+      setBreakReminderStatus(status);
+      setBreakReminderReady(true);
+    }, success);
+  };
+  const startBreakRest = () => {
+    void act(async () => {
+      const status = await service.startBreakRest();
+      setBreakReminderStatus(status);
+      setBreakReminderReady(true);
+    }, "已开始休息");
+  };
+  const endBreakRest = () => {
+    void act(async () => {
+      const status = await service.endBreakRest();
+      setBreakReminderStatus(status);
+    }, "已结束休息");
+  };
+  const snoozeBreakReminder = (minutes: number) => {
+    void act(async () => {
+      const status = await service.snoozeBreakReminder(minutes);
+      setBreakReminderStatus(status);
+    }, `已稍后 ${minutes} 分钟`);
+  };
+  const skipBreakReminder = () => {
+    void act(async () => {
+      const status = await service.skipBreakReminder();
+      setBreakReminderStatus(status);
+    }, "已跳过本次休息提醒");
+  };
   return {
     autostart,
     setAutostart,
@@ -229,5 +353,14 @@ export function useDesktopSettings(act: Act): {
     quickCapture,
     quickCaptureReady,
     commitQuickCapture,
+    breakReminder,
+    setBreakReminder,
+    breakReminderStatus,
+    breakReminderReady,
+    commitBreakReminder,
+    startBreakRest,
+    endBreakRest,
+    snoozeBreakReminder,
+    skipBreakReminder,
   };
 }

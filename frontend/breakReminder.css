@@ -1,0 +1,73 @@
+/* Settings → 启动: opt-in break reminder controls and status. */
+.setting-row-side.break-reminder-presets {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.break-reminder-presets .secondary-button.active {
+  color: var(--text);
+  border-color: var(--glass-edge);
+  background: rgba(255, 255, 255, 0.16);
+}
+.break-reminder-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: 0 1 auto;
+}
+.break-reminder-custom label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--faint);
+  font-size: var(--font-caption);
+}
+.break-reminder-custom input {
+  width: 92px;
+  min-height: 36px;
+  padding: 6px 8px;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--glass-soft);
+}
+.break-reminder-custom .secondary-button {
+  min-height: 36px;
+  padding: 0 12px;
+}
+.break-reminder-error {
+  position: relative;
+  z-index: 2;
+  margin: 0 0 8px;
+}
+.break-reminder-suppression-note {
+  position: relative;
+  z-index: 2;
+  margin: 4px 0 8px;
+}
+.break-reminder-status {
+  position: relative;
+  z-index: 2;
+}
+.break-reminder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 0 10px;
+}
+.break-reminder-actions .secondary-button,
+.break-reminder-actions .primary-button {
+  min-height: 34px;
+  padding: 0 12px;
+  font-size: var(--font-caption);
+}
+@media (max-width: 720px) {
+  .setting-row-side.break-reminder-presets {
+    justify-content: flex-start;
+  }
+  .break-reminder-custom {
+    width: 100%;
+    justify-content: flex-start;
+  }
+}

@@ -1,11 +1,13 @@
+use crate::break_reminders::{self, BreakReminderState};
 use crate::desktop_actions::{DesktopAction, DesktopActions};
 use crate::quick_capture::QuickCaptureState;
 use crate::reminder_actions::{
-    self, ReminderActionOutcome, ReminderNotificationEvent, ACTION_COMPLETE, ACTION_OPEN,
-    ACTION_SNOOZE_10M,
+    self, ReminderActionOutcome, ReminderNotificationEvent, ACTION_BREAK_NOW, ACTION_COMPLETE,
+    ACTION_OPEN, ACTION_SNOOZE_10M,
 };
 use crate::reminders::SnoozeState;
 use crate::state::{DesktopState, PendingReminderOpen};
+use flowdesk::break_reminder::BreakReminderSettings;
 use flowdesk::todo::{TodoInput, TodoStore};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
@@ -196,6 +198,36 @@ async fn smoke_reminder_and_capture(
     }
     let _ = todos.delete(&snooze_todo.id);
 
+    // Break reminder notification action while no window exists: choosing
+    // "现在休息" starts the local countdown without creating a WebView, and
+    // the original (disabled) settings are restored afterwards.
+    let break_state = app
+        .try_state::<Arc<BreakReminderState>>()
+        .ok_or_else(|| "休息提醒状态尚未就绪".to_string())?
+        .inner()
+        .clone();
+    let break_original = break_state.settings();
+    let break_no_webview_before = app.webview_windows().is_empty();
+    break_state.set_settings(
+        BreakReminderSettings {
+            enabled: true,
+            work_minutes: 45,
+            break_minutes: 5,
+            idle_reset_seconds: 300,
+            suppress_during_task_session: false,
+        },
+        now,
+    )?;
+    break_reminders::handle_notification_action(app, ACTION_BREAK_NOW)?;
+    let break_rest_status = break_state.status(now);
+    let break_no_webview =
+        break_no_webview_before && app.webview_windows().is_empty();
+    let break_action_ok = break_no_webview
+        && break_rest_status.resting
+        && break_rest_status.today_breaks >= 1;
+    let _ = break_state.end_rest(now);
+    break_state.set_settings(break_original, now)?;
+
     // Quick capture: on-demand WebView creation, then destruction on close.
     actions.request(DesktopAction::OpenQuickCapture).await?;
     let capture_created = app
@@ -236,6 +268,8 @@ async fn smoke_reminder_and_capture(
         && complete_done
         && snooze_no_webview
         && snooze_ok
+        && break_action_ok
+        && break_no_webview
         && capture_created
         && capture_released
         && opened_target
@@ -247,6 +281,8 @@ async fn smoke_reminder_and_capture(
         "complete_done": complete_done,
         "snooze_no_webview": snooze_no_webview,
         "snooze_ok": snooze_ok,
+        "break_action_ok": break_action_ok,
+        "break_no_webview": break_no_webview,
         "capture_created": capture_created,
         "capture_released": capture_released,
         "opened_target": opened_target,

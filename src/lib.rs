@@ -6,6 +6,7 @@
 //! re-exports the domain modules under their historical `flowdesk::*` paths.
 
 pub mod api;
+pub mod break_reminder;
 pub mod config;
 pub mod mcp;
 pub mod runtime;

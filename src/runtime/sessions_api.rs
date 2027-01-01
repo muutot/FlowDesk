@@ -50,6 +50,21 @@ impl Runtime {
         }
     }
 
+    fn task_sessions_changed(&self) {
+        self.session_changes
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    pub fn subscribe_task_sessions(&self) -> watch::Receiver<u64> {
+        self.session_changes.subscribe()
+    }
+
+    /// Optional break-reminder suppression source: only a running session
+    /// counts; paused or interrupted sessions do not.
+    pub fn has_running_task_session(&self) -> bool {
+        self.sessions.lock().has_running_active()
+    }
+
     pub fn task_session_settings(&self) -> Result<TaskSessionSettings, String> {
         self.sessions.lock().get_settings()
     }
@@ -59,9 +74,14 @@ impl Runtime {
         idle_threshold_seconds: u32,
     ) -> Result<TaskSessionSettings, String> {
         let _operation = self.operation.lock();
-        self.sessions
+        let result = self
+            .sessions
             .lock()
-            .set_settings(idle_threshold_seconds)
+            .set_settings(idle_threshold_seconds);
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     pub fn list_task_sessions(&self, todo_id: Option<&str>) -> Result<Vec<TaskSession>, String> {
@@ -82,9 +102,14 @@ impl Runtime {
         let now_ms = Local::now().timestamp_millis();
         let bounds = self.sessions.lock().active_bounds_ms(now_ms)?;
         let (masks, has_observations) = self.masks_for_bounds(bounds)?;
-        self.sessions
+        let result = self
+            .sessions
             .lock()
-            .start_session(input, now_ms, &masks, has_observations)
+            .start_session(input, now_ms, &masks, has_observations);
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     pub fn pause_task_session(&self, id: &str) -> Result<TaskSession, String> {
@@ -93,7 +118,11 @@ impl Runtime {
         let bounds = self.sessions.lock().session_bounds_ms(id, now_ms)?;
         let (masks, has_observations) = self.masks_for_bounds(bounds)?;
         let _ = has_observations;
-        self.sessions.lock().pause_session(id, now_ms, &masks)
+        let result = self.sessions.lock().pause_session(id, now_ms, &masks);
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     pub fn resume_task_session(&self, id: &str) -> Result<TaskSession, String> {
@@ -101,7 +130,11 @@ impl Runtime {
         let now_ms = Local::now().timestamp_millis();
         let bounds = self.sessions.lock().session_bounds_ms(id, now_ms)?;
         let (masks, _) = self.masks_for_bounds(bounds)?;
-        self.sessions.lock().resume_session(id, now_ms, &masks)
+        let result = self.sessions.lock().resume_session(id, now_ms, &masks);
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     pub fn stop_task_session(&self, id: &str) -> Result<TaskSession, String> {
@@ -109,9 +142,14 @@ impl Runtime {
         let now_ms = Local::now().timestamp_millis();
         let bounds = self.sessions.lock().session_bounds_ms(id, now_ms)?;
         let (masks, has_observations) = self.masks_for_bounds(bounds)?;
-        self.sessions
+        let result = self
+            .sessions
             .lock()
-            .stop_session(id, now_ms, &masks, has_observations)
+            .stop_session(id, now_ms, &masks, has_observations);
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     pub fn resolve_recovered_task_session(
@@ -140,14 +178,18 @@ impl Runtime {
             }
             has_observations |= extra_observed;
         }
-        self.sessions.lock().resolve_recovered_session(
+        let result = self.sessions.lock().resolve_recovered_session(
             id,
             action,
             end_at_ms,
             now_ms,
             &masks,
             has_observations,
-        )
+        );
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     pub fn add_manual_task_session(
@@ -158,7 +200,11 @@ impl Runtime {
         let now_ms = Local::now().timestamp_millis();
         let (masks, _) =
             self.session_activity_masks(input.started_at_ms, input.ended_at_ms)?;
-        self.sessions.lock().add_manual_session(input, now_ms, &masks)
+        let result = self.sessions.lock().add_manual_session(input, now_ms, &masks);
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     pub fn update_task_session(
@@ -181,9 +227,14 @@ impl Runtime {
                 has_observations |= extra_observed;
             }
         }
-        self.sessions
+        let result = self
+            .sessions
             .lock()
-            .update_session(id, patch, now_ms, &masks, has_observations)
+            .update_session(id, patch, now_ms, &masks, has_observations);
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     pub fn resolve_task_session_idle(
@@ -196,18 +247,26 @@ impl Runtime {
         let now_ms = Local::now().timestamp_millis();
         let bounds = self.sessions.lock().session_bounds_ms(session_id, now_ms)?;
         let (masks, _) = self.masks_for_bounds(bounds)?;
-        self.sessions.lock().resolve_idle_segment(
+        let result = self.sessions.lock().resolve_idle_segment(
             session_id,
             segment_id,
             resolution,
             now_ms,
             &masks,
-        )
+        );
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     pub fn delete_task_session(&self, id: &str) -> Result<(), String> {
         let _operation = self.operation.lock();
-        self.sessions.lock().delete_session(id)
+        let result = self.sessions.lock().delete_session(id);
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 
     /// Used by archive tests and restore; sessions store is owned by Runtime.
@@ -216,7 +275,11 @@ impl Runtime {
         file: &crate::sessions::SessionsArchiveFile,
     ) -> Result<usize, String> {
         let now_ms = Local::now().timestamp_millis();
-        self.sessions.lock().replace_from_archive(file, now_ms)
+        let result = self.sessions.lock().replace_from_archive(file, now_ms);
+        if result.is_ok() {
+            self.task_sessions_changed();
+        }
+        result
     }
 }
 

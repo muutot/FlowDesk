@@ -148,6 +148,7 @@ impl Runtime {
         };
         let (shutdown, stop) = watch::channel(false);
         let (changes, _) = watch::channel(());
+        let (session_changes, _) = watch::channel(0_u64);
         let client_count = Arc::new(AtomicUsize::new(0));
         let listener_gate = Arc::clone(&gate);
         let (session_tx, mut session_rx) =
@@ -160,6 +161,7 @@ impl Runtime {
             pause_observer: Mutex::new(None),
             privacy_save: Mutex::new(()),
             change_tx: changes.clone(),
+            session_changes,
             client_count: client_count.clone(),
             data,
             db: Arc::new(Mutex::new(db)),

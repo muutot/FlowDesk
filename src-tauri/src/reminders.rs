@@ -350,9 +350,16 @@ pub(crate) fn install(
         let action_handle = handle.clone();
         if let Err(error) = notification.on_action(move |performed| {
             let event = reminder_actions::ReminderNotificationEvent::from_performed(performed);
-            if let Err(error) =
+            let result = if reminder_actions::is_break_action(&event.action_id) {
+                crate::break_reminders::handle_notification_action(
+                    &action_handle,
+                    &event.action_id,
+                )
+            } else {
                 reminder_actions::handle_reminder_event(&action_handle, &event)
-            {
+                    .map(|_| ())
+            };
+            if let Err(error) = result {
                 flowdesk::log::log_error(
                     "reminder-action",
                     &format!("处理通知动作 {:?} 失败：{error}", event.action_id),

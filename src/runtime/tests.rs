@@ -2,6 +2,7 @@ use super::*;
 pub(crate) fn runtime_with_db(db: Database) -> Runtime {
     let data = MonitorData::new(&db).unwrap();
     let (changes, _) = watch::channel(());
+    let (session_changes, _) = watch::channel(0_u64);
     let (shutdown, _) = watch::channel(false);
     let gate = Arc::new(CollectionGate::new());
     let fg_pause_gate = Arc::clone(&gate);
@@ -15,6 +16,7 @@ pub(crate) fn runtime_with_db(db: Database) -> Runtime {
         pause_observer: Mutex::new(None),
         privacy_save: Mutex::new(()),
         change_tx: changes,
+        session_changes,
         client_count: Arc::new(AtomicUsize::new(0)),
         data: Arc::new(RwLock::new(data)),
         db: Arc::new(Mutex::new(db)),

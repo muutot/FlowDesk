@@ -6,6 +6,7 @@ import "./floating-panel.css";
 import "./network.css";
 import "./timeline.css";
 import "./quickCapture.css";
+import "./breakReminder.css";
 import QuickCapturePage from "./QuickCapturePage";
 import { isTauri } from "@tauri-apps/api/core";
 

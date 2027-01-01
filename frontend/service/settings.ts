@@ -81,6 +81,103 @@ export async function setAutostart(enabled: boolean): Promise<boolean> {
   if (!desktop) return false;
   return invoke<boolean>("set_autostart", { enabled });
 }
+
+export type BreakReminderSettings = {
+  enabled: boolean;
+  workMinutes: number;
+  breakMinutes: number;
+  idleResetSeconds: number;
+  suppressDuringTaskSession: boolean;
+};
+export type BreakReminderStatus = BreakReminderSettings & {
+  workActiveSeconds: number;
+  workTargetSeconds: number;
+  workRemainingSeconds: number;
+  resting: boolean;
+  restStartedAt: number | null;
+  restEndsAt: number | null;
+  restRemainingSeconds: number;
+  reminderShown: boolean;
+  snoozeUntil: number | null;
+  suppressedReasons: string[];
+  pendingSuppressionSince: number | null;
+  suppressionWarningAt: number | null;
+  suppressionCapAt: number | null;
+  todayBreaks: number;
+  todayDate: string;
+  nextWakeAt: number | null;
+};
+export const DEFAULT_BREAK_REMINDER_SETTINGS: BreakReminderSettings = {
+  enabled: false,
+  workMinutes: 50,
+  breakMinutes: 5,
+  idleResetSeconds: 300,
+  suppressDuringTaskSession: false,
+};
+export const BREAK_REMINDER_STATUS_EVENT = "break-reminder-status";
+export function defaultBreakReminderStatus(
+  settings: BreakReminderSettings = DEFAULT_BREAK_REMINDER_SETTINGS,
+): BreakReminderStatus {
+  const target = settings.workMinutes * 60;
+  return {
+    ...settings,
+    workActiveSeconds: 0,
+    workTargetSeconds: target,
+    workRemainingSeconds: target,
+    resting: false,
+    restStartedAt: null,
+    restEndsAt: null,
+    restRemainingSeconds: 0,
+    reminderShown: false,
+    snoozeUntil: null,
+    suppressedReasons: [],
+    pendingSuppressionSince: null,
+    suppressionWarningAt: null,
+    suppressionCapAt: null,
+    todayBreaks: 0,
+    todayDate: "",
+    nextWakeAt: null,
+  };
+}
+export async function getBreakReminderSettings(): Promise<BreakReminderSettings> {
+  if (!desktop) return { ...DEFAULT_BREAK_REMINDER_SETTINGS };
+  return invoke<BreakReminderSettings>("get_break_reminder_settings");
+}
+export async function setBreakReminderSettings(
+  settings: BreakReminderSettings,
+): Promise<BreakReminderSettings> {
+  if (!desktop) return { ...settings };
+  return invoke<BreakReminderSettings>("set_break_reminder_settings", {
+    enabled: settings.enabled,
+    workMinutes: settings.workMinutes,
+    breakMinutes: settings.breakMinutes,
+    idleResetSeconds: settings.idleResetSeconds,
+    suppressDuringTaskSession: settings.suppressDuringTaskSession,
+  });
+}
+export async function getBreakReminderStatus(): Promise<BreakReminderStatus> {
+  if (!desktop) return defaultBreakReminderStatus();
+  return invoke<BreakReminderStatus>("get_break_reminder_status");
+}
+export async function startBreakRest(): Promise<BreakReminderStatus> {
+  if (!desktop) return defaultBreakReminderStatus();
+  return invoke<BreakReminderStatus>("start_break_rest");
+}
+export async function endBreakRest(): Promise<BreakReminderStatus> {
+  if (!desktop) return defaultBreakReminderStatus();
+  return invoke<BreakReminderStatus>("end_break_rest");
+}
+export async function snoozeBreakReminder(
+  minutes: number,
+): Promise<BreakReminderStatus> {
+  if (!desktop) return defaultBreakReminderStatus();
+  return invoke<BreakReminderStatus>("snooze_break_reminder", { minutes });
+}
+export async function skipBreakReminder(): Promise<BreakReminderStatus> {
+  if (!desktop) return defaultBreakReminderStatus();
+  return invoke<BreakReminderStatus>("skip_break_reminder");
+}
+
 export type PanelPlacement = { remember: boolean; hasSaved: boolean };
 export async function getPanelPlacement(): Promise<PanelPlacement> {
   if (!desktop) return { remember: true, hasSaved: false };

@@ -227,6 +227,14 @@ export default function App() {
     quickCapture,
     quickCaptureReady,
     commitQuickCapture,
+    breakReminder,
+    breakReminderStatus,
+    breakReminderReady,
+    commitBreakReminder,
+    startBreakRest,
+    endBreakRest,
+    snoozeBreakReminder,
+    skipBreakReminder,
   } = useDesktopSettings(act);
   const configSettings = useConfigSettings(!panelMode);
   useDesktopErrorEvents(setToast);
@@ -567,6 +575,14 @@ export default function App() {
                 quickCapture,
                 quickCaptureReady,
                 commitQuickCapture,
+                breakReminder,
+                breakReminderStatus,
+                breakReminderReady,
+                commitBreakReminder,
+                startBreakRest,
+                endBreakRest,
+                snoozeBreakReminder,
+                skipBreakReminder,
                 act,
               }}
               storage={{ status, demo, busy, act }}
