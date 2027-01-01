@@ -6,5 +6,6 @@ pub(crate) mod network;
 pub(crate) mod runtime;
 pub(crate) mod sessions;
 pub(crate) mod settings;
+pub(crate) mod timeline;
 pub(crate) mod todos;
 pub(crate) mod windows;

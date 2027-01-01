@@ -10,6 +10,7 @@ pub mod config;
 pub mod runtime;
 pub mod sessions;
 pub mod security;
+pub mod timeline;
 
 pub use flowdesk_activity::{analytics, data};
 #[cfg(test)]

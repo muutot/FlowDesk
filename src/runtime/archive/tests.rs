@@ -1,11 +1,12 @@
 use super::*;
 use crate::categories::CategoryInput;
-use crate::foreground_time::UsageBackupRow;
+use crate::foreground_time::{SegmentBackupRow, UsageBackupRow};
 use crate::meeting::{MeetingInput, MeetingStore};
 use crate::network_monitor::{format_traffic_monitor_history, DailyTraffic};
 use crate::runtime::tests::{config_test_dir, runtime_with_db};
 use crate::sessions::ManualTaskSessionInput;
 use crate::todo::{TodoInput, TodoStore};
+use chrono::TimeZone;
 use std::collections::HashSet;
 
 fn runtime_at(data_dir: &Path) -> Runtime {
@@ -62,6 +63,28 @@ fn seed_fixture(dir: &Path) -> Runtime {
             app: "code.exe".into(),
             seconds: 120,
         }])
+        .unwrap();
+    let segment_start = Local
+        .with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    rt.foreground
+        .store()
+        .replace_segments(&[
+            SegmentBackupRow {
+                date: "2026-12-01".into(),
+                start_secs: segment_start,
+                end_secs: segment_start + 60,
+                app: "code.exe".into(),
+            },
+            SegmentBackupRow {
+                date: "2026-12-01".into(),
+                start_secs: segment_start + 60,
+                end_secs: segment_start + 120,
+                app: "code.exe".into(),
+            },
+        ])
         .unwrap();
     let categories = rt.foreground.store().categories();
     categories
@@ -263,6 +286,24 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
     assert_eq!(sessions_preview.schema_version, Some(1));
     assert_eq!(sessions_preview.count, Some(1));
     assert!(sessions_preview.detail.as_deref().unwrap().contains("会话 1 条"));
+    let segments_preview = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "foreground_segments")
+        .unwrap();
+    assert_eq!(segments_preview.schema_version, Some(1));
+    assert_eq!(segments_preview.count, Some(1));
+    assert_eq!(
+        segments_preview.detail.as_deref(),
+        Some("前台区段 1 条")
+    );
+    assert_eq!(
+        segments_preview.date_range,
+        Some(ArchiveDateRange {
+            start: "2026-12-01".into(),
+            end: "2026-12-01".into(),
+        })
+    );
 
     let dst = runtime_at(&dst_dir);
     let result = dst.restore_archive_bytes(&bytes).unwrap();
@@ -282,6 +323,18 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
     assert_eq!(
         dst.foreground.snapshot_hourly().unwrap(),
         src.foreground.snapshot_hourly().unwrap()
+    );
+    assert_eq!(
+        dst.foreground.store().snapshot_segments().unwrap(),
+        src.foreground.store().snapshot_segments().unwrap()
+    );
+    assert_eq!(
+        dst.foreground
+            .store()
+            .segments_for_day("2026-12-01")
+            .unwrap()
+            .len(),
+        1
     );
     let dst_categories = dst.foreground.store().categories();
     let src_categories = src.foreground.store().categories();
@@ -830,6 +883,100 @@ fn newer_task_sessions_module_blocks_restore() {
         .modules
         .iter()
         .find(|module| module.name == "task_sessions")
+        .unwrap();
+    assert_eq!(module.status, "newer");
+    assert!(src.restore_archive_bytes(&newer).is_err());
+}
+
+#[test]
+fn old_archive_without_foreground_segments_restores_aggregates_only() {
+    let src_dir = config_test_dir("archive-old-segments-src");
+    let dst_dir = config_test_dir("archive-old-segments-dst");
+    let src = seed_fixture(&src_dir);
+    let bytes = src.export_archive().unwrap();
+    let (mut manifest, mut files) = archive_parts(&bytes);
+    assert!(manifest.modules.remove("foreground_segments").is_some());
+    files.remove("modules/foreground-segments.json");
+    manifest
+        .files
+        .retain(|file| file.path != "modules/foreground-segments.json");
+    let old_bytes = assemble_archive(&manifest, &files);
+
+    let preview = preview_archive(&old_bytes).unwrap();
+    assert!(preview.compatible, "{:?}", preview.blocked_reason);
+    assert!(preview
+        .missing_modules
+        .contains(&"foreground_segments".to_string()));
+    let module = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "foreground_segments")
+        .unwrap();
+    assert_eq!(module.status, "missing");
+
+    let dst = runtime_at(&dst_dir);
+    let stale_start = Local
+        .with_ymd_and_hms(2026, 12, 1, 9, 0, 0)
+        .single()
+        .unwrap()
+        .timestamp();
+    dst.foreground
+        .store()
+        .replace_segments(&[SegmentBackupRow {
+            date: "2026-12-01".into(),
+            start_secs: stale_start,
+            end_secs: stale_start + 30,
+            app: "stale.exe".into(),
+        }])
+        .unwrap();
+    let report = dst.restore_archive_bytes(&old_bytes).unwrap();
+    assert_eq!(report.failed_count, 0, "{:?}", report.modules);
+    assert_eq!(
+        report.skipped_missing,
+        vec!["foreground_segments".to_string()]
+    );
+    assert!(!report
+        .modules
+        .iter()
+        .any(|module| module.name == "foreground_segments"));
+    // Hourly restore clears stale segments for restored dates so aggregate-only
+    // days never mix old precise segments into a timeline.
+    assert!(dst
+        .foreground
+        .store()
+        .segments_for_day("2026-12-01")
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        dst.foreground.snapshot_hourly().unwrap(),
+        src.foreground.snapshot_hourly().unwrap()
+    );
+}
+
+#[test]
+fn newer_foreground_segments_module_blocks_restore() {
+    let src_dir = config_test_dir("archive-newer-segments-src");
+    let src = seed_fixture(&src_dir);
+    let bytes = src.export_archive().unwrap();
+    let (mut manifest, mut files) = archive_parts(&bytes);
+    let data = files.get_mut("modules/foreground-segments.json").unwrap();
+    let mut value: Value = serde_json::from_slice(data).unwrap();
+    value["version"] = json!(2);
+    *data = serde_json::to_vec_pretty(&value).unwrap();
+    let manifest_file = manifest
+        .files
+        .iter_mut()
+        .find(|file| file.path == "modules/foreground-segments.json")
+        .unwrap();
+    manifest_file.bytes = data.len() as u64;
+    manifest_file.sha256 = sha256_hex(data);
+    let newer = assemble_archive(&manifest, &files);
+    let preview = preview_archive(&newer).unwrap();
+    assert!(!preview.compatible);
+    let module = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "foreground_segments")
         .unwrap();
     assert_eq!(module.status, "newer");
     assert!(src.restore_archive_bytes(&newer).is_err());

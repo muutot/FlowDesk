@@ -59,6 +59,21 @@ pub struct MeetingItem {
     pub updated_at: String,
 }
 
+impl MeetingItem {
+    /// Whether the series produces an occurrence on local date `YYYY-MM-DD`.
+    /// Invalid stored schedules or dates simply return `false` so read-only
+    /// consumers such as the day timeline never fail on one bad item.
+    pub fn occurs_on(&self, date: &str) -> bool {
+        let Some(target) = parse_date(date).ok() else {
+            return false;
+        };
+        let Some(series) = MeetingSeries::from_item(self) else {
+            return false;
+        };
+        series.next_on_or_after(target) == Some(target)
+    }
+}
+
 pub(super) fn default_repeat() -> String {
     "none".to_string()
 }

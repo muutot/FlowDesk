@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,6 +58,8 @@ pub use model::DayUsage;
 pub use model::HourBucket;
 pub use model::UsageBackupRow;
 pub use model::HourlyBackupRow;
+pub use model::ForegroundSegment;
+pub use model::SegmentBackupRow;
 pub use time::now_secs;
 #[cfg(windows)]
 pub use time::idle_seconds;

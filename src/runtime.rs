@@ -35,6 +35,7 @@ mod network;
 mod privacy;
 mod archive;
 mod sessions_api;
+mod timeline_api;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -60,6 +61,8 @@ use network::*;
 use archive::*;
 #[allow(unused_imports)]
 use sessions_api::*;
+#[allow(unused_imports)]
+use timeline_api::*;
 
 pub use config::RuntimeMode;
 pub use archive::{

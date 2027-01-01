@@ -567,6 +567,9 @@ pub(super) fn validate_config(dir: &Path, cfg: &Config) -> Result<(), String> {
     if !(1..=36_500).contains(&cfg.activity_archive.keep_days) {
         return Err("activity_archive.keep_days 必须在 1–36500 天之间".into());
     }
+    if !(1..=36_500).contains(&cfg.foreground_segments.keep_days) {
+        return Err("foreground_segments.keep_days 必须在 1–36500 天之间".into());
+    }
     if let Some(token) = &cfg.api_token {
         if !token.is_empty() && token.trim().is_empty() {
             return Err("api_token 不能只包含空白字符；留空表示不设置".into());

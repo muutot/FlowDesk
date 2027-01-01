@@ -668,3 +668,25 @@ fn subscribe_advances_only_on_successful_mutations() {
     assert!(s.delete(&created.id).is_err());
     assert!(!revisions.has_changed().unwrap());
 }
+
+#[test]
+fn meeting_item_occurs_on_matches_repeat_rules() {
+    let dir = TempDir::new("occurs-on");
+    let s = store(&dir);
+    let weekly = s.create(weekly_input("项目周会")).unwrap();
+    assert!(weekly.occurs_on("2026-12-21"));
+    assert!(weekly.occurs_on("2026-12-23"));
+    assert!(!weekly.occurs_on("2026-12-22"));
+    assert!(!weekly.occurs_on("2026-12-14"));
+    assert!(!weekly.occurs_on("2026-12-21T09:00"));
+
+    let mut one_off = weekly.clone();
+    one_off.repeat = "none".into();
+    one_off.repeat_weekdays.clear();
+    assert!(one_off.occurs_on(&one_off.date));
+    assert!(!one_off.occurs_on("2026-12-23"));
+
+    let mut bad = weekly;
+    bad.date = "not-a-date".into();
+    assert!(!bad.occurs_on("2026-12-21"));
+}

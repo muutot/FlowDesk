@@ -11,7 +11,7 @@ use super::privacy::save_privacy_settings;
 use super::*;
 use crate::categories::{AppAssignment, CategoryDef, CategoryStore};
 use crate::collection::{normalize_ignored_apps, sanitize_ignored_apps};
-use crate::foreground_time::HourlyBackupRow;
+use crate::foreground_time::{HourlyBackupRow, SegmentBackupRow};
 use crate::meeting::MEETING_SCHEMA_VERSION;
 use crate::network_monitor::{NetworkSelection, SelectionMode};
 use crate::sessions::{SessionStore, SessionsArchiveFile, SESSIONS_ARCHIVE_VERSION};
@@ -38,6 +38,7 @@ const ARCHIVE_SUFFIX: &str = ".flowdesk-archive.zip";
 const KNOWN_MODULES: &[(&str, u32)] = &[
     ("stats", 1),
     ("foreground_hourly", 1),
+    ("foreground_segments", 1),
     ("foreground_categories", 1),
     ("todos", TODO_SCHEMA_VERSION),
     ("meetings", MEETING_SCHEMA_VERSION),
@@ -177,6 +178,13 @@ struct ForegroundHourlyFile {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+struct ForegroundSegmentsFile {
+    version: u32,
+    #[serde(default)]
+    rows: Vec<SegmentBackupRow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct ForegroundCategoriesFile {
     version: u32,
     #[serde(default)]
@@ -269,6 +277,7 @@ enum ArchivePayload {
         prepared: PreparedImport,
     },
     ForegroundHourly(Vec<HourlyBackupRow>),
+    ForegroundSegments(Vec<SegmentBackupRow>),
     ForegroundCategories {
         categories: Vec<CategoryDef>,
         assignments: Vec<AppAssignment>,
@@ -465,6 +474,10 @@ fn hourly_range(rows: &[HourlyBackupRow]) -> Option<ArchiveDateRange> {
     dates_to_range(rows.iter().map(|row| row.date.as_str()))
 }
 
+fn segments_range(rows: &[SegmentBackupRow]) -> Option<ArchiveDateRange> {
+    dates_to_range(rows.iter().map(|row| row.date.as_str()))
+}
+
 fn meeting_range(normalized_json: &str) -> Option<ArchiveDateRange> {
     let value: Value = serde_json::from_str(normalized_json).ok()?;
     let items = value.get("items")?.as_array()?;
@@ -636,6 +649,21 @@ impl Runtime {
             schema_version: 1,
             file: "modules/foreground-hourly.json".into(),
             bytes: serde_json::to_vec_pretty(&hourly_file)
+                .map_err(|error| error.to_string())?,
+        });
+
+        let segment_rows = self.foreground.store().snapshot_segments()?;
+        let segments_range_value = segments_range(&segment_rows);
+        overall_range = merge_ranges(overall_range, segments_range_value);
+        let segments_file = ForegroundSegmentsFile {
+            version: 1,
+            rows: segment_rows,
+        };
+        modules.push(BuiltModule {
+            name: "foreground_segments".into(),
+            schema_version: 1,
+            file: "modules/foreground-segments.json".into(),
+            bytes: serde_json::to_vec_pretty(&segments_file)
                 .map_err(|error| error.to_string())?,
         });
 
@@ -1009,6 +1037,11 @@ impl Runtime {
                 ArchivePayload::ForegroundHourly(rows) => self
                     .foreground
                     .replace_hourly(rows)
+                    .map(|_| false),
+                ArchivePayload::ForegroundSegments(rows) => self
+                    .foreground
+                    .store()
+                    .replace_segments(rows)
                     .map(|_| false),
                 ArchivePayload::ForegroundCategories {
                     categories,
@@ -1451,6 +1484,7 @@ fn parse_known_module(
     match name {
         "stats" => parse_stats_module(data),
         "foreground_hourly" => parse_foreground_hourly_module(data),
+        "foreground_segments" => parse_foreground_segments_module(data),
         "foreground_categories" => parse_foreground_categories_module(data),
         "todos" => parse_todos_module(data),
         "meetings" => parse_meetings_module(data, today),
@@ -1523,6 +1557,31 @@ fn parse_foreground_hourly_module(data: &[u8]) -> Result<ParsedModuleOutcome, St
     let detail = format!("小时记录 {count} 条");
     Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
         payload: ArchivePayload::ForegroundHourly(file.rows),
+        schema_version: 1,
+        count: Some(count),
+        date_range: range,
+        detail: Some(detail),
+    })))
+}
+
+fn parse_foreground_segments_module(data: &[u8]) -> Result<ParsedModuleOutcome, String> {
+    let file: ForegroundSegmentsFile =
+        serde_json::from_slice(data).map_err(|error| format!("前台区段记录格式无效：{error}"))?;
+    if file.version > 1 {
+        return Ok(ParsedModuleOutcome::Newer {
+            version: file.version,
+            detail: "前台区段记录版本较新，当前程序仅支持 v1".into(),
+        });
+    }
+    if file.version != 1 {
+        return Err("前台区段记录版本无效".into());
+    }
+    crate::foreground_time::UsageStore::validate_segments(&file.rows)?;
+    let count = file.rows.len() as u64;
+    let range = segments_range(&file.rows);
+    let detail = format!("前台区段 {count} 条");
+    Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
+        payload: ArchivePayload::ForegroundSegments(file.rows),
         schema_version: 1,
         count: Some(count),
         date_range: range,

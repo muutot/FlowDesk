@@ -154,6 +154,7 @@ pub(crate) fn run() {
             commands::archive::restore_archive_file,
             commands::archive::list_restore_points,
             commands::archive::restore_restore_point,
+            commands::timeline::get_day_overview,
             commands::sessions::list_task_sessions,
             commands::sessions::start_task_session,
             commands::sessions::pause_task_session,

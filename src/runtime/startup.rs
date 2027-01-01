@@ -123,6 +123,9 @@ impl Runtime {
             Arc::new(move || fg_pause_gate.is_paused()),
             Arc::new(move |app| fg_ignore_gate.is_app_ignored(app)),
         )?;
+        foreground
+            .store()
+            .configure_segments(config.foreground_segments.keep_days as u32)?;
         let fg_stop = if capture {
             Some(foreground.spawn())
         } else {

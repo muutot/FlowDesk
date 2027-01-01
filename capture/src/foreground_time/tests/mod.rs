@@ -3,6 +3,7 @@ use super::*;
 mod backup;
 mod model;
 mod sampler;
+mod segments;
 mod store;
 
 /// Process-unique temporary directory removed on drop (even on panic).
@@ -54,12 +55,22 @@ fn test_store() -> UsageStore {
          process_name TEXT NOT NULL, seconds INTEGER NOT NULL,
          PRIMARY KEY(local_date, local_hour, process_name)) WITHOUT ROWID;
          CREATE TABLE app_category (process_name TEXT PRIMARY KEY,
-         category_id TEXT NOT NULL);",
+         category_id TEXT NOT NULL);
+         CREATE TABLE foreground_segments (
+             local_date TEXT NOT NULL,
+             start_secs INTEGER NOT NULL,
+             end_secs INTEGER NOT NULL,
+             process_name TEXT NOT NULL,
+             PRIMARY KEY(local_date, start_secs, process_name)
+         ) WITHOUT ROWID;",
     )
     .unwrap();
     UsageStore {
         conn: Mutex::new(conn),
         categories: Arc::new(crate::categories::CategoryStore::open(conn2()).unwrap()),
+        segments_keep_days: std::sync::atomic::AtomicU32::new(180),
+        segments_retention_enabled: std::sync::atomic::AtomicBool::new(false),
+        last_prune_date: Mutex::new(String::new()),
     }
 }
 

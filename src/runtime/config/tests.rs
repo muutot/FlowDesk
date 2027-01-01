@@ -608,6 +608,14 @@ fn config_validation_rejects_invalid_values() {
             Box::new(|c| c.activity_archive.keep_days = 36_501),
         ),
         (
+            "foreground_segments.keep_days",
+            Box::new(|c| c.foreground_segments.keep_days = 0),
+        ),
+        (
+            "foreground_segments.keep_days",
+            Box::new(|c| c.foreground_segments.keep_days = 36_501),
+        ),
+        (
             "api_token",
             Box::new(|c| c.api_token = Some("   ".into())),
         ),

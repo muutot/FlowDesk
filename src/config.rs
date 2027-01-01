@@ -27,6 +27,11 @@ pub struct Config {
     pub log: LogConfig,
     #[serde(default)]
     pub activity_archive: ActivityArchiveConfig,
+    /// Retention for precise foreground segments (daily/hourly aggregates are
+    /// always kept). Older segments are pruned and their dates fall back to
+    /// aggregate/hour granularity in the timeline.
+    #[serde(default)]
+    pub foreground_segments: ForegroundSegmentsConfig,
     /// Aggregate daily upload/download traffic counters sampled from the OS
     /// network interface counters. Independent of the input journal.
     #[serde(default)]
@@ -49,6 +54,19 @@ impl Default for ActivityArchiveConfig {
             enabled: false,
             keep_days: 180,
         }
+    }
+}
+
+/// Retention policy for precise foreground segments. Defaults keep 180 days
+/// of segment detail; older dates retain their daily/hourly aggregates.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct ForegroundSegmentsConfig {
+    pub keep_days: u64,
+}
+impl Default for ForegroundSegmentsConfig {
+    fn default() -> Self {
+        Self { keep_days: 180 }
     }
 }
 
@@ -89,6 +107,7 @@ impl Default for Config {
             api_token: None,
             log: LogConfig::default(),
             activity_archive: ActivityArchiveConfig::default(),
+            foreground_segments: ForegroundSegmentsConfig::default(),
             network: NetworkConfig::default(),
         }
     }
@@ -112,6 +131,20 @@ mod tests {
         let selected: ActivityArchiveConfig = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
         assert!(selected.enabled);
         assert_eq!(selected.keep_days, 180);
+    }
+
+    #[test]
+    fn foreground_segments_retention_defaults_and_partial_override() {
+        let old = serde_json::to_value(Config::default()).unwrap();
+        let mut old = old.as_object().unwrap().clone();
+        old.remove("foreground_segments");
+        let config: Config = serde_json::from_value(serde_json::Value::Object(old)).unwrap();
+        assert_eq!(config.foreground_segments.keep_days, 180);
+        let selected: ForegroundSegmentsConfig =
+            serde_json::from_str(r#"{"keep_days":30}"#).unwrap();
+        assert_eq!(selected.keep_days, 30);
+        let empty: ForegroundSegmentsConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty.keep_days, 180);
     }
 
     #[test]

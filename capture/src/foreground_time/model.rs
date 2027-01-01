@@ -121,3 +121,23 @@ pub struct HourlyBackupRow {
     pub app: String,
     pub seconds: u64,
 }
+
+/// Precise foreground segment for one app: `[start_secs, end_secs)` in unix
+/// seconds. Adjacent segments of the same app on the same local day are
+/// merged; segments never cross a local date boundary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForegroundSegment {
+    pub start_secs: i64,
+    pub end_secs: i64,
+    pub app: String,
+}
+
+/// Archive/backup row for a precise foreground segment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SegmentBackupRow {
+    pub date: String,
+    pub start_secs: i64,
+    pub end_secs: i64,
+    pub app: String,
+}

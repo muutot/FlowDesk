@@ -3,18 +3,23 @@ use super::*;
 /// Persisted usage store. One SQLite file, independent of the input journal so
 /// adding this feature cannot corrupt or migrate existing databases.
 ///
-/// Storage is a per-(date, app) aggregate (`daily_usage`), not one row per
-/// session. Everything the app can display or back up only needs
-/// date + app + seconds + category, so retaining session boundaries would be
-/// pure overhead: the 90-day benchmark showed 1.22 MB / 18000 rows for the old
-/// layout versus ~4 KB / 450 rows here. Sealing a session just adds its seconds
-/// to the (date, app) bucket.
+/// `daily_usage` and `hourly_usage` stay compact per-(date, app) aggregates
+/// (the 90-day benchmark showed 1.22 MB / 18000 rows for the old per-session
+/// layout versus ~4 KB / 450 rows here). `foreground_segments` additionally
+/// keeps merged, hour/day-split precise spans for the one-day timeline; it is
+/// bounded by a configurable retention window while the aggregates are kept.
 pub struct UsageStore {
     pub(super) conn: Mutex<Connection>,
     /// User-defined categories with an O(1) in-memory app->category index.
     /// Separate SQLite connection (WAL allows concurrent readers/writers), so
     /// category CRUD never blocks the 30s sampler write lock.
     pub(super) categories: Arc<crate::categories::CategoryStore>,
+    /// Retention window for precise foreground segments. Older segments are
+    /// dropped while daily/hourly aggregates remain; configured at startup.
+    pub(super) segments_keep_days: AtomicU32,
+    pub(super) segments_retention_enabled: AtomicBool,
+    /// Local date of the last automatic retention prune.
+    pub(super) last_prune_date: Mutex<String>,
 }
 
 impl UsageStore {
@@ -74,6 +79,13 @@ pub(super)     fn open_with_connection(mut conn: Connection, path: &Path) -> Res
                  process_name TEXT NOT NULL,
                  seconds INTEGER NOT NULL,
                  PRIMARY KEY(local_date, local_hour, process_name)
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS foreground_segments (
+                 local_date TEXT NOT NULL,
+                 start_secs INTEGER NOT NULL,
+                 end_secs INTEGER NOT NULL,
+                 process_name TEXT NOT NULL,
+                 PRIMARY KEY(local_date, start_secs, process_name)
              ) WITHOUT ROWID;",
         )
         .map_err(|e| e.to_string())?;
@@ -161,6 +173,9 @@ pub(super)     fn open_with_connection(mut conn: Connection, path: &Path) -> Res
         Ok(Self {
             conn: Mutex::new(conn),
             categories,
+            segments_keep_days: AtomicU32::new(180),
+            segments_retention_enabled: AtomicBool::new(false),
+            last_prune_date: Mutex::new(String::new()),
         })
     }
 
@@ -274,9 +289,132 @@ pub(super)     fn add(&self, app: &str, date: &str, secs: i64) -> Result<(), Str
         Ok(())
     }
 
+    /// Configure the precise-segment retention window and prune old rows once.
+    /// `keep_days` includes today (1 keeps only today). Daily/hourly aggregates
+    /// are never touched, so pruned dates remain visible at aggregate/hour
+    /// granularity and are marked as lacking precise segments.
+    pub fn configure_segments(&self, keep_days: u32) -> Result<u64, String> {
+        if !(1..=36_500).contains(&keep_days) {
+            return Err("前台区段保留天数必须在 1–36500 天之间".into());
+        }
+        self.segments_keep_days.store(keep_days, Ordering::Relaxed);
+        self.segments_retention_enabled.store(true, Ordering::Relaxed);
+        self.prune_segments_at(now_secs())
+    }
+
+    fn prune_segments_in_tx(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        now_secs: i64,
+    ) -> Result<u64, String> {
+        let keep_days = self.segments_keep_days.load(Ordering::Relaxed).max(1);
+        let today = Local
+            .timestamp_opt(now_secs, 0)
+            .single()
+            .map(|t| t.date_naive())
+            .unwrap_or_else(|| Local::now().date_naive());
+        let cutoff = (today - chrono::Duration::days((keep_days - 1) as i64))
+            .format("%Y-%m-%d")
+            .to_string();
+        let removed = tx
+            .execute(
+                "DELETE FROM foreground_segments WHERE local_date < ?1",
+                params![cutoff],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(removed as u64)
+    }
+
+    /// Prune precise segments older than the configured retention window.
+    pub fn prune_segments_at(&self, now_secs: i64) -> Result<u64, String> {
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let removed = self.prune_segments_in_tx(&tx, now_secs)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        *self.last_prune_date.lock() = date_of(now_secs);
+        Ok(removed)
+    }
+
+    fn record_single_segment_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        app: &str,
+        start_secs: i64,
+        end_secs: i64,
+    ) -> Result<(), String> {
+        if end_secs <= start_secs {
+            return Ok(());
+        }
+        let date = date_of(start_secs);
+        if date.is_empty() || date_of(end_secs - 1) != date {
+            return Ok(());
+        }
+        // Merge with an adjacent previous segment of the same app on this day.
+        let prev_start: Option<i64> = tx
+            .query_row(
+                "SELECT start_secs FROM foreground_segments
+                 WHERE local_date=?1 AND process_name=?2 AND end_secs=?3
+                 ORDER BY start_secs DESC LIMIT 1",
+                params![date, app, start_secs],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let mut merged_start = start_secs;
+        let mut merged_end = end_secs;
+        if let Some(prev) = prev_start {
+            tx.execute(
+                "DELETE FROM foreground_segments WHERE local_date=?1 AND process_name=?2 AND start_secs=?3",
+                params![date, app, prev],
+            )
+            .map_err(|e| e.to_string())?;
+            merged_start = prev;
+        }
+        // Merge with the immediately following segment of the same app.
+        let next_end: Option<i64> = tx
+            .query_row(
+                "SELECT end_secs FROM foreground_segments
+                 WHERE local_date=?1 AND process_name=?2 AND start_secs=?3",
+                params![date, app, merged_end],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(next) = next_end {
+            tx.execute(
+                "DELETE FROM foreground_segments WHERE local_date=?1 AND process_name=?2 AND start_secs=?3",
+                params![date, app, merged_end],
+            )
+            .map_err(|e| e.to_string())?;
+            merged_end = next;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO foreground_segments(local_date, start_secs, end_secs, process_name)
+             VALUES(?1,?2,?3,?4)",
+            params![date, merged_start, merged_end, app],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Split at local hour/day boundaries then merge adjacent same-app chunks,
+    /// keeping precise segments compact and inside one local date.
+    fn record_segment_in_tx(
+        tx: &rusqlite::Transaction<'_>,
+        app: &str,
+        start_secs: i64,
+        end_secs: i64,
+    ) -> Result<(), String> {
+        for (chunk_start, secs) in split_session_segments(start_secs, end_secs) {
+            Self::record_single_segment_in_tx(tx, app, chunk_start, chunk_start + secs)?;
+        }
+        Ok(())
+    }
+
     /// Add one segment at a specific epoch: dual-write the daily(app) bucket
-    /// and the hourly(category) bucket inside one transaction.
-pub(super)     fn add_segment_in_tx(
+    /// and the hourly(category) bucket inside one transaction, and record the
+    /// matching precise segment on new data.
+    fn add_segment_in_tx(
+        &self,
         tx: &rusqlite::Transaction<'_>,
         app: &str,
         epoch: i64,
@@ -336,6 +474,7 @@ pub(super)     fn add_segment_in_tx(
             )
             .map_err(|e| e.to_string())?;
         }
+        Self::record_segment_in_tx(tx, app, epoch, epoch.saturating_add(secs))?;
         Ok(())
     }
 
@@ -350,7 +489,7 @@ pub(super)     fn add_at(&self, app: &str, epoch: i64, secs: i64) -> Result<(), 
         let category = self.category_of(app);
         let mut conn = self.conn.lock();
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        Self::add_segment_in_tx(&tx, app, epoch, secs, category.as_str())?;
+        self.add_segment_in_tx(&tx, app, epoch, secs, category.as_str())?;
         tx.commit().map_err(|e| e.to_string())
     }
 
@@ -368,7 +507,17 @@ pub(super)     fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> 
             if *secs <= 0 {
                 continue;
             }
-            Self::add_segment_in_tx(&tx, app, *epoch, *secs, category.as_str())?;
+            self.add_segment_in_tx(&tx, app, *epoch, *secs, category.as_str())?;
+        }
+        // Prune at most once per local day while retention is configured.
+        if self.segments_retention_enabled.load(Ordering::Relaxed) {
+            let now = now_secs();
+            let today = date_of(now);
+            let mut last = self.last_prune_date.lock();
+            if *last != today {
+                self.prune_segments_in_tx(&tx, now)?;
+                *last = today;
+            }
         }
         tx.commit().map_err(|e| e.to_string())
     }
@@ -631,6 +780,14 @@ pub(super)     fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> 
                 params![date],
             )
             .map_err(|e| e.to_string())?;
+            // Hourly restore cannot reconstruct precise segments for these
+            // dates; clear stale segments so the timeline falls back to the
+            // explicitly aggregate/hour-only view instead of mixing old data.
+            tx.execute(
+                "DELETE FROM foreground_segments WHERE local_date=?1",
+                params![date],
+            )
+            .map_err(|e| e.to_string())?;
         }
         for row in rows {
             tx.execute(
@@ -704,6 +861,22 @@ pub(super)     fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> 
             params![from, to],
         )
         .map_err(|e| e.to_string())?;
+        let segment_rows: Vec<(i64, i64)> = {
+            let mut stmt = tx
+                .prepare("SELECT start_secs, end_secs FROM foreground_segments WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE ORDER BY start_secs")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![from, to], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| e.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            rows
+        };
+        tx.execute(
+            "DELETE FROM foreground_segments WHERE process_name=?1 COLLATE NOCASE OR process_name=?2 COLLATE NOCASE",
+            params![from, to],
+        )
+        .map_err(|e| e.to_string())?;
         for (date, seconds) in daily_rows {
             tx.execute(
                 "INSERT INTO daily_usage(local_date, process_name, seconds, category)
@@ -719,6 +892,9 @@ pub(super)     fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> 
                 params![date, hour, to, seconds],
             )
             .map_err(|e| e.to_string())?;
+        }
+        for (start, end) in segment_rows {
+            Self::record_segment_in_tx(&tx, &to, start, end)?;
         }
         tx.commit().map_err(|e| e.to_string())?;
         drop(conn);
@@ -809,6 +985,8 @@ pub(super)     fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> 
                 .map_err(|e| e.to_string())?;
             tx.execute("DELETE FROM hourly_usage WHERE local_date = ?1", [date])
                 .map_err(|e| e.to_string())?;
+            tx.execute("DELETE FROM foreground_segments WHERE local_date = ?1", [date])
+                .map_err(|e| e.to_string())?;
         }
         for row in rows {
             tx.execute(
@@ -828,6 +1006,147 @@ pub(super)     fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> 
                 [date],
             )
             .map_err(|e| e.to_string())?;
+        }
+        tx.commit().map_err(|e| e.to_string())
+    }
+
+    /// Hourly rows for one local date, used by the day timeline's aggregate
+    /// fallback and report aggregation.
+    pub fn hourly_for_day(&self, date: &str) -> Result<Vec<HourlyBackupRow>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT local_date, local_hour, process_name, seconds FROM hourly_usage
+                 WHERE local_date=?1 ORDER BY local_hour, process_name",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![date], |r| {
+                let hour: i64 = r.get(1)?;
+                Ok(HourlyBackupRow {
+                    date: r.get(0)?,
+                    hour: u8::try_from(hour).map_err(|_| {
+                        rusqlite::Error::InvalidColumnType(
+                            1,
+                            "local_hour".into(),
+                            rusqlite::types::Type::Integer,
+                        )
+                    })?,
+                    app: r.get(2)?,
+                    seconds: r.get::<_, i64>(3)? as u64,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Precise foreground segments for one local date, ordered by start.
+    pub fn segments_for_day(&self, date: &str) -> Result<Vec<ForegroundSegment>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT start_secs, end_secs, process_name FROM foreground_segments
+                 WHERE local_date=?1 ORDER BY start_secs, process_name",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![date], |r| {
+                Ok(ForegroundSegment {
+                    start_secs: r.get(0)?,
+                    end_secs: r.get(1)?,
+                    app: r.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    /// Every stored precise segment for complete archives.
+    pub fn snapshot_segments(&self) -> Result<Vec<SegmentBackupRow>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT local_date, start_secs, end_secs, process_name FROM foreground_segments
+                 ORDER BY local_date, start_secs, process_name",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SegmentBackupRow {
+                    date: r.get(0)?,
+                    start_secs: r.get(1)?,
+                    end_secs: r.get(2)?,
+                    app: r.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn validate_segments(rows: &[SegmentBackupRow]) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::new();
+        for row in rows {
+            flowdesk_common::date::parse_canonical_date(&row.date)
+                .ok_or_else(|| "前台区段日期无效".to_string())?;
+            let app = row.app.trim();
+            if app.is_empty() || row.app.len() > 512 {
+                return Err("前台区段应用无效".into());
+            }
+            if row.start_secs < 0
+                || row.end_secs <= row.start_secs
+                || row.end_secs.saturating_sub(row.start_secs) > 172_800
+            {
+                return Err("前台区段时间范围无效".into());
+            }
+            if date_of(row.start_secs) != row.date || date_of(row.end_secs - 1) != row.date {
+                return Err("前台区段必须位于同一天内".into());
+            }
+            if !seen.insert((row.date.as_str(), row.start_secs, row.app.as_str())) {
+                return Err("前台区段存在重复记录".into());
+            }
+        }
+        let mut ordered: Vec<&SegmentBackupRow> = rows.iter().collect();
+        ordered.sort_by(|a, b| {
+            (a.date.as_str(), a.app.as_str(), a.start_secs).cmp(&(
+                b.date.as_str(),
+                b.app.as_str(),
+                b.start_secs,
+            ))
+        });
+        let mut previous: Option<(&str, &str, i64)> = None;
+        for row in ordered {
+            if let Some((date, app, end)) = previous {
+                if date == row.date && app == row.app.as_str() && row.start_secs < end {
+                    return Err("前台区段存在重叠记录".into());
+                }
+            }
+            previous = Some((row.date.as_str(), row.app.as_str(), row.end_secs));
+        }
+        Ok(())
+    }
+
+    /// Replace precise segments for the dates present in `rows` (archive
+    /// restore). Other dates stay untouched. Adjacent rows merge through the
+    /// same path as live writes.
+    pub fn replace_segments(&self, rows: &[SegmentBackupRow]) -> Result<(), String> {
+        Self::validate_segments(rows)?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let mut dates: Vec<&str> = rows.iter().map(|row| row.date.as_str()).collect();
+        dates.sort_unstable();
+        dates.dedup();
+        let mut conn = self.conn.lock();
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        for date in &dates {
+            tx.execute(
+                "DELETE FROM foreground_segments WHERE local_date=?1",
+                params![date],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        for row in rows {
+            Self::record_segment_in_tx(&tx, &row.app, row.start_secs, row.end_secs)?;
         }
         tx.commit().map_err(|e| e.to_string())
     }
