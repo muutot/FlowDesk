@@ -722,3 +722,79 @@ fn paused_event_without_explicit_sync_seals_previous_session_and_opens_nothing()
     assert_eq!(seconds_for(&s, "code.exe"), 10);
     assert_eq!(seconds_for(&s, "private.exe"), 0);
 }
+
+fn policy_sampler() -> (Arc<Sampler>, Arc<crate::app_monitor::AppMonitor>, Arc<AtomicBool>) {
+    let monitor = Arc::new(crate::app_monitor::AppMonitor::new());
+    let ignored = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&ignored);
+    let sampler = Sampler::new_with_policy(
+        Path::new(":memory:"),
+        monitor.clone(),
+        Arc::new(|| false),
+        Arc::new(move |app| flag.load(Ordering::Relaxed) && app.eq_ignore_ascii_case("secret.exe")),
+    )
+    .unwrap();
+    (sampler, monitor, ignored)
+}
+
+#[test]
+fn ignoring_an_open_app_seals_it_and_resumes_after_unignore() {
+    let (s, monitor, ignored) = policy_sampler();
+    monitor.set_current_at(Arc::from("secret.exe"), 0);
+    s.on_focus_change(Arc::from("secret.exe"), 0, 100).unwrap();
+    s.tick(Some("secret.exe"), 0, 105).unwrap();
+
+    ignored.store(true, Ordering::Relaxed);
+    s.sync_pause_at(110).unwrap();
+    assert!(s.open_session_for_test().is_none());
+    assert_eq!(seconds_for(&s, "secret.exe"), 10);
+
+    s.on_focus_change(Arc::from("secret.exe"), 0, 115).unwrap();
+    s.tick(Some("secret.exe"), 0, 120).unwrap();
+    assert!(s.open_session_for_test().is_none());
+    s.finish_at(125).unwrap();
+    assert_eq!(seconds_for(&s, "secret.exe"), 10);
+
+    ignored.store(false, Ordering::Relaxed);
+    s.on_focus_change(Arc::from("secret.exe"), 0, 140).unwrap();
+    s.tick(Some("secret.exe"), 0, 145).unwrap();
+    s.finish_at(150).unwrap();
+    assert_eq!(seconds_for(&s, "secret.exe"), 20);
+}
+
+#[test]
+fn switching_to_an_ignored_app_seals_previous_and_never_counts_it() {
+    let (s, monitor, ignored) = policy_sampler();
+    ignored.store(true, Ordering::Relaxed);
+    monitor.set_current_at(Arc::from("secret.exe"), 0);
+    s.on_focus_change(Arc::from("code.exe"), 0, 100).unwrap();
+    s.tick(Some("code.exe"), 0, 105).unwrap();
+    s.on_focus_change(Arc::from("secret.exe"), 0, 110).unwrap();
+    s.tick(Some("secret.exe"), 0, 115).unwrap();
+    s.on_focus_change(Arc::from("chrome.exe"), 0, 120).unwrap();
+    s.tick(Some("chrome.exe"), 0, 125).unwrap();
+    s.finish_at(130).unwrap();
+    assert_eq!(seconds_for(&s, "code.exe"), 10);
+    assert_eq!(seconds_for(&s, "secret.exe"), 0);
+    assert_eq!(seconds_for(&s, "chrome.exe"), 10);
+}
+
+#[test]
+fn observed_apps_lists_distinct_stored_basenames_sorted() {
+    let s = test_sampler();
+    s.on_focus_change(Arc::from("zeta.exe"), 0, 100).unwrap();
+    s.on_focus_change(Arc::from("Alpha.exe"), 0, 110).unwrap();
+    s.on_focus_change(Arc::from("alpha.exe"), 0, 120).unwrap();
+    s.finish_at(130).unwrap();
+    let observed = s.observed_apps().unwrap();
+    assert!(observed.contains(&"zeta.exe".to_string()));
+    assert!(observed.contains(&"Alpha.exe".to_string()));
+    assert_eq!(
+        observed
+            .iter()
+            .filter(|app| app.eq_ignore_ascii_case("alpha.exe"))
+            .count(),
+        1
+    );
+    assert!(observed.iter().all(|app| app != "unknown"));
+}

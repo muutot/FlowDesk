@@ -39,28 +39,33 @@ pub(crate) fn init_desktop(
     ))
     .map_err(|error| error.to_string())?;
     if smoke {
-        let mut d = rt.data.write();
-        for _ in 0..7 {
-            d.record_event(
-                "a",
-                flowdesk::data::EventKind::Keyboard,
-                &std::sync::Arc::from("smoke.exe"),
-            );
+        {
+            let mut d = rt.data.write();
+            for _ in 0..7 {
+                d.record_event(
+                    "a",
+                    flowdesk::data::EventKind::Keyboard,
+                    &std::sync::Arc::from("smoke.exe"),
+                );
+            }
+            for _ in 0..3 {
+                d.record_event(
+                    "m_left",
+                    flowdesk::data::EventKind::MouseClick,
+                    &std::sync::Arc::from("smoke.exe"),
+                );
+            }
         }
-        for _ in 0..3 {
-            d.record_event(
-                "m_left",
-                flowdesk::data::EventKind::MouseClick,
-                &std::sync::Arc::from("smoke.exe"),
-            );
-        }
-        d.paused = true;
+        // Smoke starts manually paused through the real gate so status
+        // fields and tray toggles behave exactly like a user pause.
+        let _ = rt.set_paused(true);
     }
     let panel_placement_file = rt.data_dir.join("panel-placement.json");
     let todo_file = rt.data_dir.join("todos.json");
     let meeting_file = rt.data_dir.join("meetings.json");
     let data_dir_for_reminders = rt.data_dir.clone();
     let data_dir_for_tray = rt.data_dir.clone();
+    let rt_for_tray = rt.clone();
     handle.manage(DesktopState(
         rt,
         smoke && !interactive,
@@ -92,7 +97,10 @@ pub(crate) fn init_desktop(
     }
     reminders::install(handle, &data_dir_for_reminders, &todo_store, &meeting_store);
 
-    tray::setup(handle, &data_dir_for_tray)?;
+    let tray_status = tray::setup(handle, &data_dir_for_tray)?;
+    rt_for_tray.set_pause_observer(Arc::new(move |flags| {
+        tray_status.update(flags);
+    }));
     if resource_test {
         eprintln!("Resource test ready");
         let handle = handle.clone();

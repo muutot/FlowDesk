@@ -3,11 +3,69 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::desktop_actions::{dispatch, DesktopAction};
+use flowdesk::collection::PauseFlags;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     Manager,
 };
+
+/// Tray pause-reason strings shared by tooltip and tests. Manual pause wins
+/// over an additional session pause so the user always sees that unlocking
+/// will not silently resume collection.
+fn tray_tooltip(flags: PauseFlags) -> &'static str {
+    if flags.manual {
+        "FlowDesk · 已手动暂停采集"
+    } else if flags.session_locked {
+        "FlowDesk · 锁屏自动暂停采集"
+    } else if flags.session_disconnected {
+        "FlowDesk · 会话断开自动暂停采集"
+    } else if flags.paused() {
+        "FlowDesk · 已暂停采集"
+    } else {
+        "FlowDesk · 键鼠输入洞察"
+    }
+}
+
+/// Pause menu label and whether it can be clicked. Session-only auto pause
+/// disables the item because resuming before unlock/launch is impossible;
+/// with a manual pause the item stays enabled so the user can clear it.
+fn pause_menu_state(flags: PauseFlags) -> (&'static str, bool) {
+    if flags.manual {
+        ("继续采集", true)
+    } else if flags.session_locked {
+        ("锁屏自动暂停中", false)
+    } else if flags.session_disconnected {
+        ("会话断开自动暂停中", false)
+    } else if flags.paused() {
+        ("自动暂停中", false)
+    } else {
+        ("暂停 / 继续采集", true)
+    }
+}
+
+pub(crate) struct TrayStatus {
+    app: tauri::AppHandle,
+    pause_item: MenuItem<tauri::Wry>,
+}
+
+impl TrayStatus {
+    pub(crate) fn update(&self, flags: PauseFlags) {
+        let tooltip = tray_tooltip(flags);
+        if let Some(tray) = self.app.tray_by_id("flowdesk-main-tray") {
+            if let Err(error) = tray.set_tooltip(Some(tooltip)) {
+                flowdesk::log::log_warn("tray", &format!("更新托盘提示失败：{error}"));
+            }
+        }
+        let (label, enabled) = pause_menu_state(flags);
+        if let Err(error) = self.pause_item.set_text(label) {
+            flowdesk::log::log_warn("tray", &format!("更新托盘菜单失败：{error}"));
+        }
+        if let Err(error) = self.pause_item.set_enabled(enabled) {
+            flowdesk::log::log_warn("tray", &format!("更新托盘菜单状态失败：{error}"));
+        }
+    }
+}
 
 /// Persisted tray left-click preferences. Defaults preserve the historical
 /// behavior: a single left click opens the floating overview immediately and
@@ -298,7 +356,7 @@ fn spawn_click_worker(
 pub(crate) fn setup(
     handle: &tauri::AppHandle,
     data_dir: &std::path::Path,
-) -> Result<(), String> {
+) -> Result<TrayStatus, String> {
     handle.manage(TraySettingsState::load(
         data_dir.join("tray-settings.json"),
     ));
@@ -335,7 +393,10 @@ pub(crate) fn setup(
     let tray = tray.build(handle).map_err(|e| e.to_string())?;
     tray.set_visible(true).map_err(|e| e.to_string())?;
     handle.manage(tray);
-    Ok(())
+    Ok(TrayStatus {
+        app: handle.clone(),
+        pause_item: pause,
+    })
 }
 
 #[cfg(test)]
@@ -644,5 +705,51 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
         assert!(!dir.join("tray-settings.json.tmp").is_file());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tray_tooltip_and_menu_explain_manual_and_session_pause() {
+        let running = PauseFlags::default();
+        assert_eq!(tray_tooltip(running), "FlowDesk · 键鼠输入洞察");
+        assert_eq!(pause_menu_state(running), ("暂停 / 继续采集", true));
+
+        let manual = PauseFlags {
+            manual: true,
+            ..PauseFlags::default()
+        };
+        assert_eq!(tray_tooltip(manual), "FlowDesk · 已手动暂停采集");
+        assert_eq!(pause_menu_state(manual), ("继续采集", true));
+
+        let locked = PauseFlags {
+            session_locked: true,
+            ..PauseFlags::default()
+        };
+        assert_eq!(tray_tooltip(locked), "FlowDesk · 锁屏自动暂停采集");
+        assert_eq!(pause_menu_state(locked), ("锁屏自动暂停中", false));
+
+        let disconnected = PauseFlags {
+            session_disconnected: true,
+            ..PauseFlags::default()
+        };
+        assert_eq!(tray_tooltip(disconnected), "FlowDesk · 会话断开自动暂停采集");
+        assert_eq!(
+            pause_menu_state(disconnected),
+            ("会话断开自动暂停中", false)
+        );
+
+        let both = PauseFlags {
+            manual: true,
+            session_locked: true,
+            ..PauseFlags::default()
+        };
+        assert_eq!(tray_tooltip(both), "FlowDesk · 已手动暂停采集");
+        assert_eq!(pause_menu_state(both), ("继续采集", true));
+
+        let operation = PauseFlags {
+            operation: true,
+            ..PauseFlags::default()
+        };
+        assert_eq!(tray_tooltip(operation), "FlowDesk · 已暂停采集");
+        assert_eq!(pause_menu_state(operation), ("自动暂停中", false));
     }
 }

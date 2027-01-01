@@ -36,7 +36,9 @@ describe("main window controls", () => {
     for (const label of ["打开悬浮总览", "刷新统计"]) {
       expect(cornerChunk).toContain('aria-label="' + label + '"');
     }
-    expect(cornerChunk).toContain("暂停采集");
+    expect(cornerChunk).toContain("pause.buttonLabel");
+    expect(cornerChunk).toContain("pause.statusLabel");
+    expect(cornerChunk).toContain("onClick={onTogglePause}");
     expect(app).not.toContain("heading-actions");
     expect(app).not.toContain("导出数据");
     expect(styles).not.toContain(".heading-actions");

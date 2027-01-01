@@ -9,13 +9,17 @@ use rdev::{Button, EventType};
 use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
 #[allow(clippy::wildcard_imports)]
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{
     app_monitor::AppMonitor,
+    collection::CollectionGate,
     data::MonitorData,
-    listener::{common, keyboard},
+    listener::{common, keyboard, SessionEventCallback},
     terror, tinfo,
 };
 
@@ -137,6 +141,14 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_WTSSESSION_CHANGE {
+        if let Some(event) = super::session_event_from_wts(wparam as u32) {
+            if let Some(cb) = CB.get() {
+                cb.handle_session_event(event);
+            }
+        }
+        return 0;
+    }
     if msg == WM_POWERBROADCAST {
         let event = wparam as u32;
         // PBT_APMRESUMESUSPEND is always preceded by PBT_APMRESUMEAUTOMATIC
@@ -184,6 +196,8 @@ pub fn start(
     _client_count: Arc<AtomicUsize>,
     app_monitor: Arc<AppMonitor>,
     feedback: Option<Arc<super::InputFeedback>>,
+    gate: Arc<CollectionGate>,
+    on_session_event: Option<SessionEventCallback>,
 ) {
     thread::spawn(move || {
         unsafe {
@@ -192,6 +206,8 @@ pub fn start(
                 change_tx,
                 app_monitor,
                 feedback,
+                gate,
+                on_session_event,
             });
 
             // Build an invisible message window so we can receive
@@ -242,6 +258,16 @@ pub fn start(
                 return;
             }
 
+            if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION as u32) == 0 {
+                terror!(
+                    "native",
+                    "Failed to register session notifications: {}",
+                    std::io::Error::last_os_error()
+                );
+            } else {
+                tinfo!("native", "Session notifications armed.");
+            }
+
             rearm_hooks();
 
             let mut msg = mem::zeroed();
@@ -263,6 +289,7 @@ pub fn start(
                 TranslateMessage(&msg);
                 DispatchMessageA(&msg);
             }
+            WTSUnRegisterSessionNotification(hwnd);
         }
     });
 

@@ -511,6 +511,39 @@ pub(super)     fn add_segments_at(&self, app: &str, segments: &[(i64, i64)]) -> 
         days.sort_by(|a, b| a.date.cmp(&b.date));
         Ok(days)
     }
+    /// Distinct process basenames ever observed in the foreground store,
+    /// ordered case-insensitively for the privacy ignore-list picker.
+    pub fn observed_apps(&self) -> Result<Vec<String>, String> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT process_name FROM daily_usage
+                 WHERE process_name <> '' AND process_name <> 'unknown'
+                 ORDER BY process_name COLLATE NOCASE, process_name",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        let rows = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+        // Windows process labels can vary in case across recordings; keep one
+        // deterministic entry per case-insensitive basename for the picker.
+        let mut apps: Vec<String> = Vec::new();
+        for app in rows {
+            let duplicate = apps.iter().any(|existing| {
+                if existing.is_ascii() && app.is_ascii() {
+                    existing.eq_ignore_ascii_case(&app)
+                } else {
+                    existing.to_lowercase() == app.to_lowercase()
+                }
+            });
+            if !duplicate {
+                apps.push(app);
+            }
+        }
+        Ok(apps)
+    }
+
     /// Full snapshot for backup — already one row per (date, app).
     pub fn snapshot(&self) -> Result<Vec<UsageBackupRow>, String> {
         let conn = self.conn.lock();

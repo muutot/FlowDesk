@@ -175,7 +175,8 @@ impl AppMonitor {
     /// Update the cached label and notify subscribers with the event time.
     /// Captures the current idle value for callers without an event-entry
     /// sample.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(dead_code)]
     pub(crate) fn set_current_at(&self, app: Arc<str>, at: i64) {
         let idle_secs = crate::foreground_time::idle_seconds();
         self.set_current_at_with_idle(app, at, idle_secs);

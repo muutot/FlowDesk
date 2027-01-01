@@ -40,6 +40,7 @@ import { useDesktopSettings } from "./useDesktopSettings";
 import { useConfigSettings } from "./useConfigSettings";
 import { useDesktopErrorEvents } from "./useDesktopErrorEvents";
 import { runDesktopSmokeTest } from "./smokeTest";
+import { pauseSummary } from "./pauseStatus";
 import {
   closeFloatingOverview,
   hideMainWindow,
@@ -214,11 +215,17 @@ export default function App() {
   } = useAppsView(insightApps, page);
   const openFloatingOverview = () =>
     openFloatingOverviewWindow((message) => setToast(message));
-  const togglePause = () =>
+  const togglePause = () => {
+    const pause = pauseSummary(status);
+    if (!pause.canToggle) {
+      setToast(pause.reasonText);
+      return;
+    }
     void act(
-      async () => service.pause(!status!.paused, demo),
-      status?.paused ? "采集已继续" : "采集已暂停",
+      async () => service.pause(!pause.manual, demo),
+      pause.toggleSuccess,
     );
+  };
   const chooseImport = () =>
     void act(async () => {
       const text = await service.selectImport();
@@ -403,7 +410,10 @@ export default function App() {
                 onOpenTrafficImport: openTrafficImport,
                 onExportNetworkTraffic: exportNetworkTraffic,
               }}
-              privacy={{ onQuitRequest: () => setModal("quit") }}
+              privacy={{
+                status,
+                onQuitRequest: () => setModal("quit"),
+              }}
               config={configSettings}
               foreground={foreground}
               appIcons={appIcons}

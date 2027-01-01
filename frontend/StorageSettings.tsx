@@ -2,6 +2,7 @@ import { HardDrive } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import * as service from "./service";
 import { Panel } from "./components";
+import { pauseSummary } from "./pauseStatus";
 import type { Status } from "./types";
 
 export type StorageSettingsProps = {
@@ -17,6 +18,7 @@ export default function StorageSettings({
   busy,
   act,
 }: StorageSettingsProps) {
+  const pause = pauseSummary(status);
   return (
     <Panel title="采集与存储" eyebrow="LOCAL FIRST">
       <dl className="storage-info">
@@ -26,7 +28,7 @@ export default function StorageSettings({
             {!status
               ? "未连接"
               : status.paused
-                ? "已暂停"
+                ? pause.statusLabel
                 : demo
                   ? "演示模式"
                   : "正在采集"}
@@ -56,9 +58,7 @@ export default function StorageSettings({
           <dt>最近保存</dt>
           <dd>
             {status?.last_saved
-              ? new Date(status.last_saved).toLocaleTimeString(
-                  "zh-CN",
-                )
+              ? new Date(status.last_saved).toLocaleTimeString("zh-CN")
               : "暂无保存记录"}
           </dd>
         </div>
@@ -70,10 +70,7 @@ export default function StorageSettings({
         className="secondary-button"
         disabled={!service.desktop || busy}
         onClick={() =>
-          void act(
-            () => invoke("flush_data"),
-            "已保存到本地数据库",
-          )
+          void act(() => invoke("flush_data"), "已保存到本地数据库")
         }
       >
         <HardDrive size={15} />

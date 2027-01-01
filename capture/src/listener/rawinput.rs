@@ -8,6 +8,9 @@ use parking_lot::RwLock;
 use rdev::{Button, EventType};
 use tokio::sync::watch;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::System::RemoteDesktop::{
+    WTSRegisterSessionNotification, WTSUnRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
+};
 // FFI wildcard imports are conventional: the windows_sys surface area is
 // dozens of constants per module, and listing each by hand just adds noise
 // to the call sites.
@@ -18,8 +21,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{
     app_monitor::AppMonitor,
+    collection::CollectionGate,
     data::MonitorData,
-    listener::{common, keyboard},
+    listener::{common, keyboard, SessionEventCallback},
     terror, tinfo,
 };
 
@@ -130,6 +134,14 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg == WM_WTSSESSION_CHANGE {
+        if let Some(event) = super::session_event_from_wts(wparam as u32) {
+            if let Some(cb) = CB.get() {
+                cb.handle_session_event(event);
+            }
+        }
+        return 0;
+    }
     if msg == WM_POWERBROADCAST {
         let event = wparam as u32;
         // PBT_APMRESUMESUSPEND always follows PBT_APMRESUMEAUTOMATIC (remote
@@ -168,6 +180,8 @@ pub fn start(
     _client_count: Arc<AtomicUsize>,
     app_monitor: Arc<AppMonitor>,
     feedback: Option<Arc<super::InputFeedback>>,
+    gate: Arc<CollectionGate>,
+    on_session_event: Option<SessionEventCallback>,
 ) {
     thread::spawn(move || {
         CB.set(common::CallbackData {
@@ -175,6 +189,8 @@ pub fn start(
             change_tx,
             app_monitor,
             feedback,
+            gate,
+            on_session_event,
         })
         .ok();
 
@@ -189,6 +205,16 @@ pub fn start(
                     return;
                 }
             };
+
+            if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION as u32) == 0 {
+                terror!(
+                    "rawinput",
+                    "Failed to register session notifications: {}",
+                    std::io::Error::last_os_error()
+                );
+            } else {
+                tinfo!("rawinput", "Session notifications armed.");
+            }
 
             register_devices(hwnd);
 
@@ -220,6 +246,7 @@ pub fn start(
                     DispatchMessageA(&msg);
                 }
             }
+            WTSUnRegisterSessionNotification(hwnd);
         }
     });
 
@@ -238,6 +265,8 @@ mod tests {
             change_tx: watch::channel(()).0,
             app_monitor: Arc::new(AppMonitor::new()),
             feedback: Some(Arc::new(super::super::InputFeedback::default())),
+            gate: Arc::new(CollectionGate::default()),
+            on_session_event: None,
         };
         let mut feedback = cb.feedback.as_ref().unwrap().subscribe();
         for _ in 0..4 {

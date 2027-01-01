@@ -2,6 +2,7 @@
 use crate::{
     analytics::{self, ActivityStore},
     app_monitor::AppMonitor,
+    collection::{CollectionGate, PauseFlags, SessionEvent},
     config::{Config, FallbackSyncMode},
     data::MonitorData,
     database::{Database, ImportMode},
@@ -31,6 +32,7 @@ mod import_journal;
 mod import;
 mod foreground;
 mod network;
+mod privacy;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -54,12 +56,24 @@ use foreground::*;
 use network::*;
 
 pub use config::RuntimeMode;
+pub use privacy::PrivacySettings;
 pub use report::{ReportResponse, Totals};
 pub use report::classify;
 pub use import::MAX_IMPORT_BYTES;
 
+pub type PauseObserver = Arc<dyn Fn(PauseFlags) + Send + Sync>;
+
 pub struct Runtime {
     operation: Mutex<()>,
+    /// Unified pause/ignore gate shared with the input listener and samplers.
+    gate: Arc<CollectionGate>,
+    /// Serializes gate transitions with the mirrored `data.paused` flag and
+    /// the foreground sampler's pause/resume boundary.
+    pause_lock: Mutex<()>,
+    /// Tray/overlay observer invoked after pause state changes.
+    pause_observer: Mutex<Option<PauseObserver>>,
+    /// Serializes `privacy-settings.json` writes.
+    privacy_save: Mutex<()>,
     pub change_tx: watch::Sender<()>,
     pub input_feedback: Arc<listener::InputFeedback>,
     pub client_count: Arc<AtomicUsize>,

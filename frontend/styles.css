@@ -3484,6 +3484,82 @@ textarea { font-size: inherit; }
 }
 .privacy-footer p { flex: 1 1 220px; color: var(--muted); font-size: var(--font-caption); line-height: 1.7; }
 .privacy-footer .danger-button { flex: 0 0 auto; margin-left: auto; }
+.privacy-autopause {
+  position: relative; z-index: 2; display: flex; align-items: flex-start; gap: 11px;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.privacy-autopause > svg { flex: 0 0 auto; margin-top: 2px; color: var(--accent-blue-text); }
+.privacy-autopause > div { min-width: 0; }
+.privacy-autopause h3 { font-size: var(--font-small); font-weight: 500; }
+.privacy-autopause p { margin-top: 4px; color: var(--muted); font-size: var(--font-small); line-height: 1.7; }
+.privacy-autopause .privacy-current-state { color: var(--text); font-weight: 500; }
+.privacy-exclude-intro { position: relative; z-index: 2; display: flex; align-items: flex-start; gap: 12px; }
+.privacy-exclude-intro > div { min-width: 0; }
+.privacy-exclude-intro h3 { font-size: 15px; font-weight: 600; line-height: 1.5; }
+.privacy-exclude-intro p { margin-top: 4px; color: var(--muted); font-size: var(--font-small); line-height: 1.7; }
+.privacy-exclude-rules {
+  position: relative; z-index: 2; display: flex; flex-direction: column; gap: 6px;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.privacy-exclude-rules p { margin: 0; color: var(--muted); font-size: var(--font-caption); line-height: 1.7; }
+.privacy-exclude-rules b { color: var(--text); font-weight: 500; }
+.privacy-error, .privacy-notice {
+  position: relative; z-index: 2; margin: 0; font-size: var(--font-caption); line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.privacy-error { color: var(--accent-rose-text); }
+.privacy-notice { color: var(--accent-mint-text); }
+.privacy-exclude-grid {
+  position: relative; z-index: 2; display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px;
+}
+.privacy-exclude-card {
+  display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.privacy-exclude-card h3 { font-size: var(--font-small); font-weight: 500; }
+.privacy-empty { margin: 0; color: var(--faint); font-size: var(--font-caption); line-height: 1.7; }
+.privacy-ignored-list, .privacy-observed-list {
+  list-style: none; margin: 0; padding: 0;
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 220px; overflow: auto;
+}
+.privacy-ignored-list li, .privacy-observed-list li {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+  padding: 5px 7px 5px 9px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: rgb(var(--glass-rgb) / var(--glass-fill-soft));
+}
+.privacy-ignored-list code, .privacy-observed-list code {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--font-caption);
+}
+.privacy-ignored-list .icon-button { width: 26px; height: 26px; min-height: 26px; flex: 0 0 auto; }
+.privacy-observed-list .secondary-button { min-height: 26px; padding: 0 9px; flex: 0 0 auto; }
+.privacy-add-form { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.privacy-add-form label { color: var(--muted); font-size: var(--font-caption); }
+.privacy-add-row { display: flex; gap: 8px; min-width: 0; }
+.privacy-add-row input {
+  flex: 1 1 auto; min-width: 0; min-height: 34px; padding: 6px 10px;
+  font-size: var(--font-caption);
+}
+.privacy-add-row .primary-button { min-height: 34px; padding: 0 11px; }
+.privacy-app-search {
+  display: flex; align-items: center; gap: 6px; padding: 0 8px; min-height: 34px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--glass-soft); color: var(--faint);
+}
+.privacy-app-search:focus-within { border-color: rgb(var(--glass-rgb) / .4); color: var(--text); }
+.privacy-app-search input {
+  flex: 1; min-width: 0; min-height: 30px; padding: 0;
+  border: none; background: transparent; font-size: var(--font-caption);
+}
+.privacy-app-search input:focus { outline: none; }
+@media (max-width: 720px) {
+  .privacy-exclude-grid { grid-template-columns: 1fr; }
+}
 
 /* Backup tab: stacked cards give each export/import group a full-width action
    row; format is spelled out on every button so Markdown/JSON cannot be mixed. */

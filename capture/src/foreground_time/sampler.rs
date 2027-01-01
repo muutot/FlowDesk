@@ -100,6 +100,10 @@ pub struct Sampler {
     /// accrue usage; the runtime syncs the exact pause/resume instants via
     /// `sync_pause_at`.
     pub(super) paused: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// App-ignore predicate from the unified collection gate. Ignored apps are
+    /// treated like "no usable foreground": the open session is sealed and no
+    /// new one opens while they hold the foreground.
+    pub(super) ignored: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// The project's existing real-time foreground tracker. Focus changes are
     /// delivered as WinEvent callbacks, so we never poll `GetForegroundWindow`
     /// a second time — we only read this cached label.
@@ -124,6 +128,17 @@ impl Sampler {
         app_monitor: Arc<crate::app_monitor::AppMonitor>,
         paused: Arc<dyn Fn() -> bool + Send + Sync>,
     ) -> Result<Arc<Self>, String> {
+        Self::new_with_policy(path, app_monitor, paused, Arc::new(|_| false))
+    }
+
+    /// Construct a sampler bound to both the global pause predicate and the
+    /// per-app ignore predicate of the shared collection gate.
+    pub fn new_with_policy(
+        path: &Path,
+        app_monitor: Arc<crate::app_monitor::AppMonitor>,
+        paused: Arc<dyn Fn() -> bool + Send + Sync>,
+        ignored: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    ) -> Result<Arc<Self>, String> {
         Ok(Arc::new(Self {
             store: UsageStore::open(path)?,
             open: Mutex::new(OpenSession::default()),
@@ -132,6 +147,7 @@ impl Sampler {
             last_error: Mutex::new(None),
             running: Arc::new(AtomicBool::new(false)),
             paused,
+            ignored,
             app_monitor,
         }))
     }
@@ -186,6 +202,12 @@ pub(super)     fn usable(app: &str) -> Option<&str> {
         } else {
             Some(app)
         }
+    }
+
+    /// Apply both placeholder filtering and the shared app-ignore policy.
+    /// Returns `None` for ignored apps so they accrue no foreground time.
+    pub(super) fn sampled_app<'a>(&self, app: &'a str) -> Option<&'a str> {
+        Self::usable(app).filter(|name| !(self.ignored)(name))
     }
 
     /// Snapshot the segments that sealing `snapshot` at `seal_at` would add.
@@ -252,7 +274,7 @@ pub(super)     fn restore_after_failed_seal(&self, open: OpenSession, prev_tick:
             return;
         }
         let cached = self.app_monitor.current_app();
-        let new_app = Self::usable(&cached).map(|s| s.to_string());
+        let new_app = self.sampled_app(&cached).map(|s| s.to_string());
         let idle = idle_seconds();
         let session = Self::reopened_session(new_app.as_deref(), now, idle);
         if session.app.is_empty() {
@@ -279,11 +301,20 @@ pub(super)     fn restore_after_failed_seal(&self, open: OpenSession, prev_tick:
 pub(super)     fn sync_pause_at_inner(&self, now: i64) -> Result<(), String> {
         let _write = self.write_lock.lock();
         if (self.paused)() {
-            self.pause_locked(now)
-        } else {
-            self.resume_locked(now);
-            Ok(())
+            return self.pause_locked(now);
         }
+        // The ignore list may have changed while a session for the now-ignored
+        // app was open: seal it at the policy-change instant before resuming
+        // (resume_locked will not reopen an ignored current app).
+        let open_ignored = {
+            let open = self.open.lock();
+            !open.app.is_empty() && (self.ignored)(&open.app)
+        };
+        if open_ignored {
+            self.pause_locked(now)?;
+        }
+        self.resume_locked(now);
+        Ok(())
     }
 
 pub(super)     fn reopened_session(new_app: Option<&str>, open_at: i64, idle_secs: i64) -> OpenSession {
@@ -318,7 +349,7 @@ pub(super)     fn on_focus_change_inner(
             // at this event boundary rather than leaking paused time.
             return self.pause_locked(now);
         }
-        let new_app = Self::usable(&app).map(|s| s.to_string());
+        let new_app = self.sampled_app(&app).map(|s| s.to_string());
         let (previous_open, previous_prev_tick, pending) = {
             let mut open = self.open.lock();
             let mut prev_tick = self.prev_tick.lock();
@@ -398,9 +429,9 @@ pub(super)     fn tick_inner(&self, app: Option<&str>, idle_secs: i64, now: i64)
         if (self.paused)() {
             return self.pause_locked(now);
         }
-        // Filter placeholders once, up front, so the sleep path below can
-        // reopen the now-focused app immediately too.
-        let app = app.and_then(Self::usable);
+        // Filter placeholders and ignored apps once, up front, so the sleep
+        // path below can reopen the now-focused app immediately too.
+        let app = app.and_then(|name| self.sampled_app(name));
         let (previous_open, previous_prev_tick, pending) = {
             let mut open = self.open.lock();
             let mut prev_tick = self.prev_tick.lock();
@@ -544,9 +575,8 @@ pub(super)     fn finish_at_inner(&self, now: i64) -> Result<(), String> {
                     break;
                 }
                 let cached = sampler.app_monitor.current_app();
-                let app = Self::usable(&cached).map(|s| s.to_string());
                 let idle = idle_seconds();
-                if let Err(_error) = sampler.tick(app.as_deref(), idle, now_secs()) {
+                if let Err(_error) = sampler.tick(Some(cached.as_ref()), idle, now_secs()) {
                     // Keep sampling; a single DB hiccup must not kill the loop.
                     // The error is recorded in `last_error` and logged.
                 }
@@ -573,6 +603,11 @@ pub(super)     fn finish_at_inner(&self, now: i64) -> Result<(), String> {
     }
     pub fn snapshot(&self) -> Result<Vec<UsageBackupRow>, String> {
         self.store.snapshot()
+    }
+    /// Every process basename seen in stored foreground usage, used by the
+    /// privacy ignore-list picker. Ignoring an app never deletes its history.
+    pub fn observed_apps(&self) -> Result<Vec<String>, String> {
+        self.store.observed_apps()
     }
     /// Restore foreground usage with an import fence: seal the currently open
     /// session at the import boundary (so its pre-import seconds are kept for

@@ -1,3 +1,4 @@
+use super::privacy::load_privacy_settings;
 use super::*;
 
 impl Runtime {
@@ -21,7 +22,7 @@ impl Runtime {
         crate::security::current_integrity()?.require_desktop_access()?;
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let dir = data_dir.clone();
-        let (config, db, data, activity, foreground_store_path, network_store_path) =
+        let (config, db, data, activity, foreground_store_path, network_store_path, privacy) =
             tokio::task::spawn_blocking(move || {
                 let (config, db_dir, _log_dir) = prepare_runtime_config(&dir, mode)?;
                 // Only portable desktop installs copy the old per-user
@@ -70,7 +71,16 @@ impl Runtime {
                 let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
                 let foreground_path = db_dir.join("foreground.sqlite");
                 let network_path = db_dir.join("network.sqlite");
-                Ok::<_, String>((config, db, data, activity, foreground_path, network_path))
+                let privacy = load_privacy_settings(&dir);
+                Ok::<_, String>((
+                    config,
+                    db,
+                    data,
+                    activity,
+                    foreground_path,
+                    network_path,
+                    privacy,
+                ))
             })
             .await
             .map_err(|e| {
@@ -90,25 +100,31 @@ impl Runtime {
         if capture {
             app_monitor.start();
         }
+        let gate = Arc::new(CollectionGate::new());
+        gate.set_ignored_apps(privacy.ignored_apps);
         let data = Arc::new(RwLock::new(data));
-        let fg_data = Arc::clone(&data);
-        let foreground = crate::foreground_time::Sampler::new_with_pause(
+        let fg_pause_gate = Arc::clone(&gate);
+        let fg_ignore_gate = Arc::clone(&gate);
+        let foreground = crate::foreground_time::Sampler::new_with_policy(
             &foreground_store_path,
             Arc::clone(&app_monitor),
-            Arc::new(move || fg_data.read().paused),
+            Arc::new(move || fg_pause_gate.is_paused()),
+            Arc::new(move |app| fg_ignore_gate.is_app_ignored(app)),
         )?;
         let fg_stop = if capture {
             Some(foreground.spawn())
         } else {
             None
         };
-        let net_data = Arc::clone(&data);
+        // Network traffic has no per-app attribution: use only the global
+        // pause flags, never the app ignore list.
+        let net_gate = Arc::clone(&gate);
         let network_enabled = config.network.enabled;
         let network = crate::network_monitor::NetworkMonitor::new(
             &network_store_path,
             &data_dir.join("network-settings.json"),
             network_enabled,
-            Arc::new(move || net_data.read().paused),
+            Arc::new(move || net_gate.is_paused()),
         )?;
         let network_stop = if capture && network_enabled {
             Some(network.spawn())
@@ -118,9 +134,16 @@ impl Runtime {
         let (shutdown, stop) = watch::channel(false);
         let (changes, _) = watch::channel(());
         let client_count = Arc::new(AtomicUsize::new(0));
+        let listener_gate = Arc::clone(&gate);
+        let (session_tx, mut session_rx) =
+            tokio::sync::mpsc::unbounded_channel::<SessionEvent>();
         let runtime = Arc::new(Self {
             input_feedback: Arc::new(listener::InputFeedback::default()),
             operation: Mutex::new(()),
+            gate,
+            pause_lock: Mutex::new(()),
+            pause_observer: Mutex::new(None),
+            privacy_save: Mutex::new(()),
             change_tx: changes.clone(),
             client_count: client_count.clone(),
             data,
@@ -153,13 +176,35 @@ impl Runtime {
             journal_completion_failure: Mutex::new(None),
         });
         if capture {
-            listener::start_with_feedback(
+            // Lock/session transitions arrive on the input listener's message
+            // thread. The listener applies them to the gate immediately, and
+            // this worker mirrors the new state to `data.paused`, the
+            // foreground sampler and the tray/UI without blocking input.
+            let worker_rt = Arc::downgrade(&runtime);
+            std::thread::Builder::new()
+                .name("flowdesk-session-sync".into())
+                .spawn(move || {
+                    while session_rx.blocking_recv().is_some() {
+                        let Some(rt) = worker_rt.upgrade() else {
+                            break;
+                        };
+                        rt.sync_gate_state();
+                    }
+                })
+                .map_err(|error| format!("启动会话同步线程失败：{error}"))?;
+            let session_tx = session_tx.clone();
+            let on_session_event: listener::SessionEventCallback = Arc::new(move |event| {
+                let _ = session_tx.send(event);
+            });
+            listener::start_with_control(
                 listener::ListenerKind::from_str(&runtime.config.listener),
                 runtime.data.clone(),
                 changes,
                 client_count,
                 runtime.app_monitor.clone(),
                 Some(runtime.input_feedback.clone()),
+                listener_gate,
+                Some(on_session_event),
             );
         }
         let rt = runtime.clone();

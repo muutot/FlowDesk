@@ -26,6 +26,7 @@ import { useNetworkLive } from "./useNetworkLive";
 import WindowDragRegion from "./WindowDragRegion";
 import { compactCount, floatingKeyCapCount } from "./compactCount";
 import { AppIcon } from "./AppIcon";
+import { pauseSummary } from "./pauseStatus";
 
 type Props = {
   animateInput?: boolean;
@@ -88,15 +89,14 @@ export default function FloatingOverview({
   const networkRangeTotal = network
     ? network.range_down_bytes + network.range_up_bytes
     : 0;
+  const pause = pauseSummary(status);
   const stateLabel = demo
     ? "演示数据"
     : !status
       ? "正在连接"
       : status.capture_enabled === false
         ? "验证模式 · 不采集"
-        : status.paused
-          ? "采集已暂停"
-          : "正在采集";
+        : pause.floatingLabel;
   const metrics = current
     ? [
         {

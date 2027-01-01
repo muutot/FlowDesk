@@ -38,6 +38,36 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       trayToggled.double_click_main === !trayBefore.double_click_main &&
       trayRestored.single_click_overview === trayBefore.single_click_overview &&
       trayRestored.double_click_main === trayBefore.double_click_main;
+    // Privacy ignore list round trip over IPC: normalization, invalid-list
+    // rejection without mutating the saved list, and restoring the original.
+    const privacyBefore = await service.getPrivacySettings();
+    const privacySaved = await service.setIgnoredApps([
+      "  Smoke.EXE ",
+      "code.exe",
+    ]);
+    const privacySavedIds = privacySaved.ignored_apps;
+    let privacyInvalidRejected = false;
+    try {
+      await service.setIgnoredApps(["*.exe"]);
+    } catch {
+      privacyInvalidRejected = true;
+    }
+    const privacyAfterInvalid = await service.getPrivacySettings();
+    const observedApps = await service.listObservedApps();
+    const privacyRestored = await service.setIgnoredApps(
+      privacyBefore.ignored_apps,
+    );
+    const privacyOk =
+      privacySavedIds.includes("Smoke.EXE") &&
+      privacySavedIds.includes("code.exe") &&
+      privacySavedIds.every((app) => !app.includes("\\")) &&
+      privacyInvalidRejected &&
+      privacyAfterInvalid.ignored_apps.join("\n") ===
+        privacySavedIds.join("\n") &&
+      Array.isArray(observedApps) &&
+      observedApps.every((app) => typeof app === "string") &&
+      privacyRestored.ignored_apps.join("\n") ===
+        privacyBefore.ignored_apps.join("\n");
     // To-do round trip: the store is the only feature that writes its own
     // JSON file, so the smoke run proves create -> list -> toggle -> rename
     // -> delete -> clear against the real IPC surface, not just a unit
@@ -427,6 +457,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           networkSelection.mode === "auto" &&
           networkAfter.selection.mode === "auto" &&
           trayOk &&
+          privacyOk &&
           Array.isArray(archive.network) &&
           Array.isArray(networkAfter.interfaces) &&
           status.paused &&
@@ -449,6 +480,15 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           toggled: trayToggled,
           restored: trayRestored,
           ok: trayOk,
+        },
+        privacy: {
+          before: privacyBefore,
+          saved: privacySaved,
+          afterInvalid: privacyAfterInvalid,
+          restored: privacyRestored,
+          observedCount: observedApps.length,
+          invalidRejected: privacyInvalidRejected,
+          ok: privacyOk,
         },
         desktop: service.desktop,
         status,

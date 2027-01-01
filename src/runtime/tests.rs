@@ -3,18 +3,28 @@ pub(crate) fn runtime_with_db(db: Database) -> Runtime {
     let data = MonitorData::new(&db).unwrap();
     let (changes, _) = watch::channel(());
     let (shutdown, _) = watch::channel(false);
+    let gate = Arc::new(CollectionGate::new());
+    let fg_pause_gate = Arc::clone(&gate);
+    let fg_ignore_gate = Arc::clone(&gate);
+    let net_gate = Arc::clone(&gate);
     Runtime {
         input_feedback: Arc::new(listener::InputFeedback::default()),
         operation: Mutex::new(()),
+        gate,
+        pause_lock: Mutex::new(()),
+        pause_observer: Mutex::new(None),
+        privacy_save: Mutex::new(()),
         change_tx: changes,
         client_count: Arc::new(AtomicUsize::new(0)),
         data: Arc::new(RwLock::new(data)),
         db: Arc::new(Mutex::new(db)),
         activity: Mutex::new(ActivityStore::open(Path::new(":memory:")).unwrap()),
         app_monitor: Arc::new(AppMonitor::new()),
-        foreground: crate::foreground_time::Sampler::new(
+        foreground: crate::foreground_time::Sampler::new_with_policy(
             Path::new(":memory:"),
             Arc::new(AppMonitor::new()),
+            Arc::new(move || fg_pause_gate.is_paused()),
+            Arc::new(move |app| fg_ignore_gate.is_app_ignored(app)),
         )
         .unwrap(),
         fg_stop: Mutex::new(None),
@@ -22,7 +32,7 @@ pub(crate) fn runtime_with_db(db: Database) -> Runtime {
             Path::new(":memory:"),
             Path::new(""),
             Config::default().network.enabled,
-            Arc::new(|| false),
+            Arc::new(move || net_gate.is_paused()),
         )
         .unwrap(),
         network_stop: Mutex::new(None),

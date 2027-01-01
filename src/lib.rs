@@ -14,7 +14,7 @@ pub use flowdesk_activity::{analytics, data};
 #[cfg(test)]
 pub(crate) use flowdesk_activity::activity_archive;
 pub use flowdesk_capture::{
-    app_monitor, categories, foreground_time, listener, network_monitor,
+    app_monitor, categories, collection, foreground_time, listener, network_monitor,
 };
 pub use flowdesk_db as database;
 pub(crate) use flowdesk_db::storage;

@@ -99,3 +99,8 @@ export {
   deleteMeeting,
 } from "./service/meetings";
 export { getStoreHealth } from "./service/storeHealth";
+export {
+  getPrivacySettings,
+  setIgnoredApps,
+  listObservedApps,
+} from "./service/privacy";

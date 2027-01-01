@@ -159,10 +159,20 @@ export type TrafficMonitorImportSummary = {
   /** Dates already recorded by FlowDesk that the import replaces. */
   existing_days: number;
 };
+export type PrivacySettings = {
+  ignored_apps: string[];
+};
 export type Status = {
   integrity?: { rid: number; label: string; desktop_access: boolean };
   capture_enabled?: boolean;
+  /** Effective pause state (manual, lock/session or internal operation). */
   paused: boolean;
+  /** Optional on older desktop builds; absent means legacy manual-only pause. */
+  manual_paused?: boolean;
+  session_paused?: boolean;
+  session_locked?: boolean;
+  session_disconnected?: boolean;
+  pause_reason?: "both" | "manual" | "session" | null;
   backend: string;
   listener: string;
   data_dir: string;

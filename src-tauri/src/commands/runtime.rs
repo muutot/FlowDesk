@@ -106,6 +106,41 @@ pub(crate) async fn set_paused(state: tauri::State<'_, DesktopState>, paused: bo
     .map_err(|e| e.to_string())
 }
 #[tauri::command]
+pub(crate) async fn get_privacy_settings(
+    state: tauri::State<'_, DesktopState>,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        serde_json::to_value(rt.get_privacy_settings()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn set_ignored_apps(
+    state: tauri::State<'_, DesktopState>,
+    apps: Vec<String>,
+) -> Result<Value, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        rt.set_ignored_apps(apps)
+            .and_then(|settings| serde_json::to_value(settings).map_err(|e| e.to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn list_observed_apps(
+    state: tauri::State<'_, DesktopState>,
+) -> Result<Vec<String>, String> {
+    let rt = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || rt.list_observed_apps())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 pub(crate) async fn flush_data(state: tauri::State<'_, DesktopState>) -> Result<(), String> {
     let rt = state.0.clone();
     tauri::async_runtime::spawn_blocking(move || rt.flush())

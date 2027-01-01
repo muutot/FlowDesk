@@ -48,28 +48,23 @@ impl Runtime {
         // with imports and other exclusive operations.
         let _operation = self.operation.lock();
         let existing_days = self.network.existing_days(&rows)?;
-        let previous_paused = {
-            let mut d = self.data.write();
-            let previous = d.paused;
-            d.paused = true;
-            previous
-        };
-        self.sync_foreground_pause();
+        self.mutate_gate(|gate| {
+            gate.set_operation_paused(true);
+        });
         if let Err(error) = self.flush_locked() {
-            self.data.write().paused = previous_paused;
-            self.network.wake();
-            self.sync_foreground_pause();
-            self.change_tx.send_modify(|_| ());
+            self.mutate_gate(|gate| {
+                gate.set_operation_paused(false);
+            });
             return Err(error);
         }
         let result = self.network.import_backup(&rows, ImportMode::Overwrite);
-        self.data.write().paused = previous_paused;
         // Pick up the restored pause state and re-baseline counters after
-        // the store swap. Notify even when the store swap failed so the
-        // restored pause state and error are visible to subscribed UIs.
-        self.network.wake();
-        self.sync_foreground_pause();
-        self.change_tx.send_modify(|_| ());
+        // the store swap. Clear the operation source for both success and
+        // failure so manual/session pause sources survive and any failure is
+        // visible to subscribed UIs.
+        self.mutate_gate(|gate| {
+            gate.set_operation_paused(false);
+        });
         result?;
         let summary =
             crate::network_monitor::summarize_traffic_monitor_history(&rows, existing_days);

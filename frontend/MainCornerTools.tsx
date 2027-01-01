@@ -7,6 +7,7 @@ import {
   Maximize2,
   X,
 } from "lucide-react";
+import { pauseSummary } from "./pauseStatus";
 import type { Status } from "./types";
 
 export function MainCornerTools({
@@ -32,6 +33,7 @@ export function MainCornerTools({
   onToggleMaximize: () => void;
   onHide: () => void;
 }) {
+  const pause = pauseSummary(status);
   return (
     <div className="main-corner-tools" data-window-drag-blank>
       <button
@@ -53,12 +55,18 @@ export function MainCornerTools({
       </button>
       <button
         className="secondary-button"
-        aria-label={status?.paused ? "继续采集" : "暂停采集"}
-        disabled={!status || busy || status.capture_enabled === false}
+        aria-label={pause.buttonLabel}
+        data-tip={pause.canToggle ? undefined : pause.reasonText}
+        disabled={
+          !status ||
+          busy ||
+          status.capture_enabled === false ||
+          !pause.canToggle
+        }
         onClick={onTogglePause}
       >
-        {status?.paused ? <Play size={15} /> : <Pause size={15} />}
-        <span>{status?.paused ? "继续采集" : "暂停采集"}</span>
+        {pause.manual ? <Play size={15} /> : <Pause size={15} />}
+        <span>{pause.buttonLabel}</span>
       </button>
       <span
         className={
@@ -75,15 +83,9 @@ export function MainCornerTools({
             ? "未连接"
             : status.capture_enabled === false
               ? "验证模式 · 不采集"
-              : status.paused
-                ? "采集已暂停"
-                : "采集运行中"}
+              : pause.statusLabel}
       </span>
-      <div
-        className="main-window-controls"
-        role="group"
-        aria-label="窗口控制"
-      >
+      <div className="main-window-controls" role="group" aria-label="窗口控制">
         <button
           className="main-window-control"
           aria-label="最小化"

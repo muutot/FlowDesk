@@ -72,23 +72,20 @@ impl Runtime {
     #[cfg(not(test))]
     fn run_after_final_flush_hook(&self) {}
 
-    /// Remember the previous pause state so a failed save can restore it:
-    /// leaving the collector paused after a recoverable save error would
-    /// silently stop capture while the user believes it is still running.
-    fn restore_pause_after_failed_stop(&self, previous_paused: bool) {
-        self.data.write().paused = previous_paused;
-        self.network.wake();
-        self.sync_foreground_pause();
+    /// Clear the internal stop/import pause source while preserving any
+    /// manual or lock/session pause that is still active. The mirrored
+    /// `data.paused` flag, foreground sampler and network sampler are synced
+    /// back to the surviving sources.
+    fn restore_pause_after_failed_stop(&self) {
+        self.mutate_gate(|gate| {
+            gate.set_operation_paused(false);
+        });
     }
 
     /// Restore capture and the save loop after a failed finalization step so
     /// the app keeps saving while the user retries quitting.
-    fn recover_after_failed_finalize(
-        self: &Arc<Self>,
-        previous_paused: bool,
-        had_save_loop: bool,
-    ) {
-        self.restore_pause_after_failed_stop(previous_paused);
+    fn recover_after_failed_finalize(self: &Arc<Self>, had_save_loop: bool) {
+        self.restore_pause_after_failed_stop();
         if had_save_loop {
             self.shutdown.send_replace(false);
             let interval =
@@ -106,6 +103,91 @@ pub(super) fn sync_foreground_pause(&self) {
         let _ = self
             .foreground
             .sync_pause_at(crate::foreground_time::now_secs());
+    }
+
+    /// Recompute the mirrored `data.paused` flag and foreground boundary from
+    /// the authoritative gate while holding `pause_lock`. Returns the previous
+    /// mirrored pause value plus the new flags so callers can wake the network
+    /// sampler only when the effective pause state changed.
+    fn sync_gate_state_locked(&self) -> (bool, PauseFlags) {
+        let flags = self.gate.flags();
+        let effective = flags.paused();
+        let before = {
+            let mut data = self.data.write();
+            let before = data.paused;
+            if before != effective {
+                data.paused = effective;
+            }
+            before
+        };
+        self.sync_foreground_pause();
+        (before, flags)
+    }
+
+    fn after_gate_change(&self, before_paused: bool, flags: PauseFlags) {
+        if before_paused != flags.paused() {
+            self.network.wake();
+        }
+        self.change_tx.send_modify(|_| ());
+        self.notify_pause_observer(flags);
+    }
+
+    fn notify_pause_observer(&self, flags: PauseFlags) {
+        let observer = self.pause_observer.lock().clone();
+        if let Some(observer) = observer {
+            observer(flags);
+        }
+    }
+
+    /// Refresh mirrored runtime state from the gate without mutating it (for
+    /// example after the listener already applied a WTS transition on its own
+    /// thread).
+    pub(super) fn sync_gate_state(&self) {
+        let (before, flags) = {
+            let _pause = self.pause_lock.lock();
+            self.sync_gate_state_locked()
+        };
+        self.after_gate_change(before, flags);
+    }
+
+    /// Apply one gate mutation atomically with the mirrored pause flag and
+    /// foreground boundary, then wake observers.
+    pub(super) fn mutate_gate(&self, mutate: impl FnOnce(&CollectionGate)) {
+        let (before, flags) = {
+            let _pause = self.pause_lock.lock();
+            mutate(&self.gate);
+            self.sync_gate_state_locked()
+        };
+        self.after_gate_change(before, flags);
+    }
+
+    /// Enter the internal stop pause before the first flush. Foreground is
+    /// deliberately NOT synced here: a failed stop must leave the open
+    /// foreground session untouched so the next retry can seal it normally.
+    fn begin_stop_pause(&self) {
+        let _pause = self.pause_lock.lock();
+        self.gate.set_operation_paused(true);
+        let effective = self.gate.is_paused();
+        let mut data = self.data.write();
+        if data.paused != effective {
+            data.paused = effective;
+        }
+    }
+
+    pub fn pause_flags(&self) -> PauseFlags {
+        self.gate.flags()
+    }
+
+    pub fn set_pause_observer(&self, observer: PauseObserver) {
+        *self.pause_observer.lock() = Some(Arc::clone(&observer));
+        observer(self.gate.flags());
+    }
+
+    pub fn apply_session_event(&self, event: SessionEvent) -> Value {
+        self.mutate_gate(|gate| {
+            gate.apply_session_event(event);
+        });
+        self.status()
     }
     #[cfg(test)]
 pub(super)     fn invoke_day_base_load_hook(&self, date: &str) {
@@ -280,12 +362,7 @@ pub(super)     fn archive_after_save(&self) {
         }
     }
     pub async fn stop(self: &Arc<Self>) -> Result<(), String> {
-        let previous_paused = {
-            let mut d = self.data.write();
-            let previous = d.paused;
-            d.paused = true;
-            previous
-        };
+        self.begin_stop_pause();
 
         let rt = self.clone();
         let first = tokio::task::spawn_blocking(move || rt.flush())
@@ -296,7 +373,7 @@ pub(super)     fn archive_after_save(&self) {
             // The app keeps running after a failed save (the UI offers a
             // retry), so leave the save loop and foreground sampler alive and
             // retrying instead of silently going dead.
-            self.restore_pause_after_failed_stop(previous_paused);
+            self.restore_pause_after_failed_stop();
             return Err(e);
         }
         self.run_after_first_flush_hook();
@@ -305,7 +382,7 @@ pub(super)     fn archive_after_save(&self) {
         // here keeps the save loop, foreground sampler and open session alive
         // so the app remains recoverable and a later stop() retries the seal.
         if let Err(e) = self.foreground.finish() {
-            self.restore_pause_after_failed_stop(previous_paused);
+            self.restore_pause_after_failed_stop();
             return Err(format!("前台时长结算失败: {e}"));
         }
 
@@ -361,14 +438,14 @@ pub(super)     fn archive_after_save(&self) {
                     let flag = self.network.spawn();
                     *self.network_stop.lock() = Some(flag);
                 }
-                self.recover_after_failed_finalize(previous_paused, had_save_loop);
+                self.recover_after_failed_finalize(had_save_loop);
                 Err(errors.join("; "))
             }
             Err(e) => {
                 // Leave no half-torn-down state: restore capture and restart
                 // the save loop we stopped for the final flush so retries and
                 // normal autosave continue while the app stays open.
-                self.recover_after_failed_finalize(previous_paused, had_save_loop);
+                self.recover_after_failed_finalize(had_save_loop);
                 Err(e)
             }
         }
@@ -399,31 +476,49 @@ pub(super)     fn archive_after_save(&self) {
     /// stats refresh, for no consumer.
     pub fn status(&self) -> Value {
         let paused = self.data.read().paused;
-        json!({"paused":paused,"backend":self.config.database.backend,"listener":self.config.listener,"data_dir":self.data_dir.to_string_lossy(),"log_path":self.config.log.file,"last_saved":*self.last_saved.lock(),"save_error":*self.last_save_error.lock(),"save_interval_secs":self.config.save_interval_secs,"foreground_error":self.foreground.last_error(),
-            "activity_archive": {"enabled":self.config.activity_archive.enabled,"keep_days":self.config.activity_archive.keep_days,"status":*self.archive_status.lock()}})
+        let flags = self.gate.flags();
+        json!({
+            "paused": paused,
+            "manual_paused": flags.manual,
+            "session_paused": flags.session_paused(),
+            "session_locked": flags.session_locked,
+            "session_disconnected": flags.session_disconnected,
+            "pause_reason": flags.reason(),
+            "backend": self.config.database.backend,
+            "listener": self.config.listener,
+            "data_dir": self.data_dir.to_string_lossy(),
+            "log_path": self.config.log.file,
+            "last_saved": *self.last_saved.lock(),
+            "save_error": *self.last_save_error.lock(),
+            "save_interval_secs": self.config.save_interval_secs,
+            "foreground_error": self.foreground.last_error(),
+            "activity_archive": {
+                "enabled": self.config.activity_archive.enabled,
+                "keep_days": self.config.activity_archive.keep_days,
+                "status": *self.archive_status.lock()
+            }
+        })
     }
     pub fn change_receiver(&self) -> watch::Receiver<()> {
         self.change_tx.subscribe()
     }
     pub fn set_paused(&self, paused: bool) -> Value {
         let _operation = self.operation.lock();
-        self.data.write().paused = paused;
-        self.network.wake();
-        self.sync_foreground_pause();
-        self.change_tx.send_modify(|_| ());
+        self.mutate_gate(|gate| {
+            gate.set_manual_paused(paused);
+        });
         self.status()
     }
-    /// Flip the paused flag in a single critical section. The tray menu uses
-    /// this to avoid a check-then-act race with the main window's pause button.
+    /// Flip the manual pause source in a single critical section. The tray
+    /// menu uses this to avoid a check-then-act race with the main window's
+    /// pause button. Lock/session auto-pause is independent: clearing manual
+    /// pause while locked keeps collection paused until unlock.
     pub fn toggle_paused(&self) -> Value {
         let _operation = self.operation.lock();
-        {
-            let mut d = self.data.write();
-            d.paused = !d.paused;
-        }
-        self.network.wake();
-        self.sync_foreground_pause();
-        self.change_tx.send_modify(|_| ());
+        self.mutate_gate(|gate| {
+            let manual = gate.flags().manual;
+            gate.set_manual_paused(!manual);
+        });
         self.status()
     }
 }

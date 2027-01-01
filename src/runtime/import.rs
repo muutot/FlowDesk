@@ -142,18 +142,13 @@ impl Runtime {
         let _operation = self.operation.lock();
         let mut journal =
             self.prepare_import_journal(&Self::import_signature(text, mode), mode)?;
-        let paused = {
-            let mut d = self.data.write();
-            let previous = d.paused;
-            d.paused = true;
-            previous
-        };
-        self.sync_foreground_pause();
+        self.mutate_gate(|gate| {
+            gate.set_operation_paused(true);
+        });
         if let Err(error) = self.flush_locked() {
-            self.data.write().paused = paused;
-            self.network.wake();
-            self.sync_foreground_pause();
-            self.change_tx.send_modify(|_| ());
+            self.mutate_gate(|gate| {
+                gate.set_operation_paused(false);
+            });
             return Err(error);
         }
         let mut db = self.db.lock();
@@ -211,7 +206,7 @@ impl Runtime {
         if let Err(err) = result {
             match MonitorData::new(&db) {
                 Ok(mut loaded) => {
-                    loaded.paused = paused;
+                    loaded.paused = self.gate.is_paused();
                     {
                         let guard = self.data.read();
                         loaded.revision = Arc::clone(&guard.revision);
@@ -221,9 +216,9 @@ impl Runtime {
                     loaded.persist_revision.fetch_add(1, Ordering::Relaxed);
                     *self.data.write() = loaded;
                     self.clear_report_caches();
-                    self.change_tx.send_modify(|_| ());
-                    self.network.wake();
-                    self.sync_foreground_pause();
+                    self.mutate_gate(|gate| {
+                        gate.set_operation_paused(false);
+                    });
                     return Err(err);
                 }
                 Err(reload_err) => {
@@ -234,10 +229,14 @@ impl Runtime {
                         reload_err
                     );
                     // Keep the collector paused: the old snapshot must not be
-                    // flushed over the partially imported database.
+                    // flushed over the partially imported database. Promote the
+                    // internal operation pause to a manual pause so the user
+                    // can explicitly resume after fixing the database.
                     self.clear_report_caches();
-                    self.change_tx.send_modify(|_| ());
-                    self.network.wake();
+                    self.mutate_gate(|gate| {
+                        gate.set_operation_paused(false);
+                        gate.set_manual_paused(true);
+                    });
                     return Err(format!(
                         "{err}；且重新加载今日统计失败：{reload_err}"
                     ));
@@ -253,12 +252,14 @@ impl Runtime {
                 // the freshly imported day.
                 terror!("runtime", "Import committed but reload failed: {}", err);
                 self.clear_report_caches();
-                self.change_tx.send_modify(|_| ());
-                self.network.wake();
+                self.mutate_gate(|gate| {
+                    gate.set_operation_paused(false);
+                    gate.set_manual_paused(true);
+                });
                 return Err(format!("导入已写入数据库，但重新加载今日统计失败：{err}"));
             }
         };
-        loaded.paused = paused;
+        loaded.paused = self.gate.is_paused();
         // Carry the revision handle across the snapshot swap so the
         // cached report is always invalidated by the import.
         {
@@ -273,9 +274,9 @@ impl Runtime {
         let clear_result = self.clear_import_journal();
         // Pick up the restored pause state promptly (and re-baseline counters
         // after the import fence in `NetworkMonitor::import_backup`).
-        self.network.wake();
-        self.sync_foreground_pause();
-        self.change_tx.send_modify(|_| ());
+        self.mutate_gate(|gate| {
+            gate.set_operation_paused(false);
+        });
         clear_result
     }
 }
