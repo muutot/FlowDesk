@@ -14,6 +14,7 @@ use crate::collection::{normalize_ignored_apps, sanitize_ignored_apps};
 use crate::foreground_time::HourlyBackupRow;
 use crate::meeting::MEETING_SCHEMA_VERSION;
 use crate::network_monitor::{NetworkSelection, SelectionMode};
+use crate::sessions::{SessionStore, SessionsArchiveFile, SESSIONS_ARCHIVE_VERSION};
 use crate::todo::TODO_SCHEMA_VERSION;
 use crate::todo_reminder::ReminderSettings;
 use sha2::{Digest, Sha256};
@@ -46,6 +47,7 @@ const KNOWN_MODULES: &[(&str, u32)] = &[
     ("privacy_settings", 1),
     ("network_settings", 1),
     ("preferences", 1),
+    ("task_sessions", 1),
 ];
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -281,6 +283,7 @@ enum ArchivePayload {
     Preferences {
         prefs: ArchivePreferences,
     },
+    TaskSessions(SessionsArchiveFile),
 }
 
 enum ParsedModuleOutcome {
@@ -713,6 +716,17 @@ impl Runtime {
             bytes: serde_json::to_vec_pretty(&prefs).map_err(|error| error.to_string())?,
         });
 
+        let sessions_file = self.sessions.lock().export_archive()?;
+        let sessions_range = sessions_archive_range(&sessions_file);
+        overall_range = merge_ranges(overall_range, sessions_range);
+        modules.push(BuiltModule {
+            name: "task_sessions".into(),
+            schema_version: 1,
+            file: "modules/task-sessions.json".into(),
+            bytes: serde_json::to_vec_pretty(&sessions_file)
+                .map_err(|error| error.to_string())?,
+        });
+
         let content_modules: [(&str, &str, u32, fn(&str) -> Result<Vec<u8>, String>); 5] = [
             ("todos", "todos.json", TODO_SCHEMA_VERSION, |text| {
                 let (_, normalized) = crate::todo::normalize_import_text(text)
@@ -1035,6 +1049,9 @@ impl Runtime {
                         self.network.set_selection(selection).map(|_| false)
                     }
                 }
+                ArchivePayload::TaskSessions(file) => self
+                    .replace_task_sessions_from_archive(file)
+                    .map(|_| false),
                 ArchivePayload::Preferences { prefs } => {
                     if self.data_dir.as_os_str().is_empty() {
                         Err("未配置数据目录，无法恢复该模块".into())
@@ -1443,6 +1460,7 @@ fn parse_known_module(
         "privacy_settings" => parse_privacy_module(data, manifest_version),
         "network_settings" => parse_network_settings_module(data, manifest_version),
         "preferences" => parse_preferences_module(data, manifest_version),
+        "task_sessions" => parse_task_sessions_module(data, manifest_version),
         other => Err(format!("未知的内置模块 {other}")),
     }
 }
@@ -1752,6 +1770,68 @@ fn parse_preferences_module(
         schema_version: 1,
         count: Some(1),
         date_range: None,
+        detail: Some(detail),
+    })))
+}
+
+
+fn sessions_archive_range(file: &SessionsArchiveFile) -> Option<ArchiveDateRange> {
+    let mut start_ms: Option<i64> = None;
+    let mut end_ms: Option<i64> = None;
+    for record in &file.sessions {
+        start_ms = Some(start_ms.map_or(record.started_at_ms, |v| v.min(record.started_at_ms)));
+        let record_end = record
+            .segments
+            .iter()
+            .filter_map(|segment| segment.end_ms)
+            .chain(record.ended_at_ms)
+            .max()
+            .unwrap_or(record.started_at_ms);
+        end_ms = Some(end_ms.map_or(record_end, |v| v.max(record_end)));
+    }
+    let start = crate::sessions::local_date(start_ms?)?;
+    let end = crate::sessions::local_date(end_ms?)?;
+    Some(ArchiveDateRange { start, end })
+}
+
+fn parse_task_sessions_module(
+    data: &[u8],
+    manifest_version: u32,
+) -> Result<ParsedModuleOutcome, String> {
+    if manifest_version != 1 {
+        return Err(format!("任务会话模块版本不支持：v{manifest_version}"));
+    }
+    let file: SessionsArchiveFile = serde_json::from_slice(data)
+        .map_err(|error| format!("任务会话格式无效：{error}"))?;
+    if file.version > SESSIONS_ARCHIVE_VERSION {
+        return Ok(ParsedModuleOutcome::Newer {
+            version: file.version,
+            detail: format!(
+                "任务会话版本较新，当前程序仅支持 v{SESSIONS_ARCHIVE_VERSION}"
+            ),
+        });
+    }
+    if file.version != SESSIONS_ARCHIVE_VERSION {
+        return Err("任务会话版本无效".into());
+    }
+    SessionStore::validate_archive(&file)?;
+    let count = file.sessions.len() as u64;
+    let pending_idle: usize = file
+        .sessions
+        .iter()
+        .flat_map(|record| record.idle_segments.iter())
+        .filter(|idle| idle.status == "pending")
+        .count();
+    let detail = format!(
+        "会话 {count} 条 · 待确认空闲 {pending_idle} 段 · 空闲阈值 {} 秒",
+        file.settings.idle_threshold_seconds
+    );
+    let range = sessions_archive_range(&file);
+    Ok(ParsedModuleOutcome::Ok(Box::new(ParsedModuleData {
+        payload: ArchivePayload::TaskSessions(file),
+        schema_version: 1,
+        count: Some(count),
+        date_range: range,
         detail: Some(detail),
     })))
 }

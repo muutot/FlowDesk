@@ -36,6 +36,8 @@ import {
   type TodoParentCounts,
 } from "./todos";
 import { TodoDetailFieldsTab } from "./TodoDetailFieldsTab";
+import { TaskSessionPanel } from "./TaskSessionPanel";
+import type { TaskSessionsController } from "./useTaskSessions";
 import { TodoDetailSubsTab } from "./TodoDetailSubsTab";
 import { TodoDetailProgressTab } from "./TodoDetailProgressTab";
 import { TodoDetailMeetingsTab } from "./TodoDetailMeetingsTab";
@@ -84,6 +86,7 @@ export default function TodoDetail({
   initialTab = "detail",
   onOpenChild,
   onReparented,
+  taskSessions,
   ref,
 }: {
   item: TodoItem;
@@ -126,6 +129,8 @@ export default function TodoDetail({
   onReparented?: (parentId: string | null) => void;
   /** Lets the overlay shell route backdrop close through the leave guard. */
   ref?: Ref<TodoDetailHandle>;
+  /** Optional task timing controller; omitted in standalone detail tests. */
+  taskSessions?: TaskSessionsController;
 }) {
   const [draft, setDraft] = useState<TodoDetailDraft>(() => {
     const leadDraft = leadDraftFor(item.reminder_lead_seconds);
@@ -657,21 +662,28 @@ export default function TodoDetail({
         aria-labelledby={tabId(tabBaseId, tab)}
       >
         {tab === "detail" && (
-          <TodoDetailFieldsTab
-            item={item}
-            draft={draft}
-            setDraft={setDraft}
-            busy={busy}
-            parentEditable={parentEditable}
-            parentTree={parentTree}
-            selectedParentTitle={selectedParentTitle}
-            topDisabledReason={topDisabledReason}
-            parentLabel={parentLabel}
-            canSetManualComplete={canSetManualComplete}
-            onSave={save}
-            onToggleDone={toggleDone}
-            onDelete={onDelete}
-          />
+          <>
+            <TodoDetailFieldsTab
+              item={item}
+              draft={draft}
+              setDraft={setDraft}
+              busy={busy}
+              parentEditable={parentEditable}
+              parentTree={parentTree}
+              selectedParentTitle={selectedParentTitle}
+              topDisabledReason={topDisabledReason}
+              parentLabel={parentLabel}
+              canSetManualComplete={canSetManualComplete}
+              onSave={save}
+              onToggleDone={toggleDone}
+              onDelete={onDelete}
+            />
+            <TaskSessionPanel
+              todoId={item.id}
+              estimateMinutes={item.duration_minutes}
+              controller={taskSessions}
+            />
+          </>
         )}
 
         {tab === "subs" ? (

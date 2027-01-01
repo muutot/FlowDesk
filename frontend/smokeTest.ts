@@ -447,24 +447,84 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       restoredArchiveCount,
       archiveSnapshotOk,
     };
+    // Task timing sessions round trip over real IPC: settings, start/pause/
+    // resume/stop, manual backfill, update and delete. Sessions live in
+    // their own SQLite database and never alter todos.json.
+    const sessionSettingsBefore = await service.getTaskSessionSettings();
+    const sessionSettingsSaved = await service.setTaskSessionSettings(120);
+    const sessionStarted = await service.startTaskSession({
+      todoId: createdFirst.id,
+      note: "冒烟计时",
+    });
+    const sessionPaused = await service.pauseTaskSession(sessionStarted.id);
+    const sessionResumed = await service.resumeTaskSession(sessionStarted.id);
+    const sessionStopped = await service.stopTaskSession(sessionStarted.id);
+    const sessionManualStart = Date.now() - 600_000;
+    const sessionManualEnd = Date.now() - 300_000;
+    const sessionManual = await service.addManualTaskSession({
+      todoId: createdFirst.id,
+      startedAtMs: sessionManualStart,
+      endedAtMs: sessionManualEnd,
+      note: "冒烟补录",
+    });
+    const sessionManualUpdated = await service.updateTaskSession(
+      sessionManual.id,
+      { note: "冒烟补录已改" },
+    );
+    const sessionTemp = await service.addManualTaskSession({
+      todoId: createdFirst.id,
+      startedAtMs: sessionManualStart - 60_000,
+      endedAtMs: sessionManualStart,
+    });
+    await service.deleteTaskSession(sessionTemp.id);
+    const sessionSettingsRestored = await service.setTaskSessionSettings(
+      sessionSettingsBefore.idleThresholdSeconds,
+    );
+    const sessionsListed = await service.listTaskSessions(createdFirst.id);
+    const sessionSmokeOk =
+      sessionSettingsBefore.idleThresholdSeconds === 300 &&
+      sessionSettingsSaved.idleThresholdSeconds === 120 &&
+      sessionStarted.status === "running" &&
+      sessionStarted.idleThresholdSeconds === 120 &&
+      sessionPaused.status === "paused" &&
+      sessionPaused.rawSeconds >= 0 &&
+      sessionResumed.status === "running" &&
+      sessionStopped.status === "completed" &&
+      sessionManual.source === "manual" &&
+      sessionManual.rawSeconds === 300 &&
+      sessionManual.confirmedSeconds === 300 &&
+      sessionManual.inputActiveSeconds >= 0 &&
+      sessionManualUpdated.note === "冒烟补录已改" &&
+      sessionSettingsRestored.idleThresholdSeconds ===
+        sessionSettingsBefore.idleThresholdSeconds &&
+      sessionsListed.some((session) => session.id === sessionStarted.id) &&
+      sessionsListed.some(
+        (session) =>
+          session.id === sessionManual.id && session.note === "冒烟补录已改",
+      ) &&
+      !sessionsListed.some((session) => session.id === sessionTemp.id);
+
     // Complete archive round trip over real IPC: export a manifest-checked
     // zip, preview it, restore it (removing a later todo), then restore the
     // automatic pre-restore point to undo the archive restore.
     const archivePath =
       status.data_dir.replace(/[\\/]+$/, "") + "\\flowdesk-smoke-archive.zip";
     const todosBeforeArchive = await service.listAllTodos();
+    const sessionsBeforeArchive = await service.listTaskSessions();
     await service.exportArchiveTo(archivePath);
     const archivePreview = await service.previewArchiveFile(archivePath);
     const archiveProbe = await service.createTodo({ title: "归档恢复探测" });
     const todosWithArchiveProbe = await service.listAllTodos();
     const archiveRestore = await service.restoreArchiveFile(archivePath);
     const todosAfterArchiveRestore = await service.listAllTodos();
+    const sessionsAfterArchiveRestore = await service.listTaskSessions();
     const restorePoints = await service.listRestorePoints();
     const preRestorePoint = archiveRestore.restorePoint;
     const archiveUndo = preRestorePoint
       ? await service.restoreRestorePoint(preRestorePoint.id)
       : null;
     const todosAfterArchiveUndo = await service.listAllTodos();
+    const sessionsAfterArchiveUndo = await service.listTaskSessions();
     const archiveSmokeOk =
       archivePreview.compatible &&
       archivePreview.format === "flowdesk-archive" &&
@@ -475,12 +535,27 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       archivePreview.modules.some(
         (module) => module.name === "stats" && module.status === "ok",
       ) &&
+      archivePreview.modules.some(
+        (module) =>
+          module.name === "task_sessions" &&
+          module.status === "ok" &&
+          (module.count ?? 0) >= 2,
+      ) &&
       archivePreview.warnings.some((warning) => warning.includes("WebView")) &&
       archiveRestore.failedCount === 0 &&
       preRestorePoint !== null &&
       archiveRestore.modules.some(
         (module) => module.name === "todos" && module.status === "restored",
       ) &&
+      archiveRestore.modules.some(
+        (module) =>
+          module.name === "task_sessions" && module.status === "restored",
+      ) &&
+      sessionsAfterArchiveRestore.length === sessionsBeforeArchive.length &&
+      sessionsAfterArchiveRestore.some(
+        (session) => session.id === sessionManual.id,
+      ) &&
+      sessionsAfterArchiveUndo.length === sessionsBeforeArchive.length &&
       todosAfterArchiveRestore.length === todosBeforeArchive.length &&
       !todosAfterArchiveRestore.some((item) => item.id === archiveProbe.id) &&
       restorePoints.some(
@@ -502,6 +577,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           networkAfter.selection.mode === "auto" &&
           trayOk &&
           privacyOk &&
+          sessionSmokeOk &&
           archiveSmokeOk &&
           Array.isArray(archive.network) &&
           Array.isArray(networkAfter.interfaces) &&
@@ -534,6 +610,20 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           observedCount: observedApps.length,
           invalidRejected: privacyInvalidRejected,
           ok: privacyOk,
+        },
+        sessions: {
+          settingsBefore: sessionSettingsBefore,
+          settingsSaved: sessionSettingsSaved,
+          settingsRestored: sessionSettingsRestored,
+          started: sessionStarted,
+          paused: sessionPaused,
+          resumed: sessionResumed,
+          stopped: sessionStopped,
+          manual: sessionManual,
+          manualUpdated: sessionManualUpdated,
+          listed: sessionsListed.length,
+          archiveRestoreCount: sessionsAfterArchiveRestore.length,
+          ok: sessionSmokeOk,
         },
         archive: {
           preview: archivePreview,

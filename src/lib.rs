@@ -8,6 +8,7 @@
 pub mod api;
 pub mod config;
 pub mod runtime;
+pub mod sessions;
 pub mod security;
 
 pub use flowdesk_activity::{analytics, data};

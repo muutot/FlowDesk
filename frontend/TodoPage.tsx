@@ -23,6 +23,8 @@ import { useTodoChildView } from "./useTodoChildView";
 import { useTodoListDrag } from "./useTodoListDrag";
 import { useTodoRowActions } from "./useTodoRowActions";
 import { useTodoShortcuts } from "./useTodoShortcuts";
+import { useTaskSessions } from "./useTaskSessions";
+import { TaskSessionRecoveryNotice } from "./TaskSessionRecoveryNotice";
 import { TodoPageHeader } from "./TodoPageHeader";
 import { TodoListPanel } from "./TodoListPanel";
 import { TodoPageDialogs } from "./TodoPageDialogs";
@@ -138,6 +140,7 @@ export default function TodoPage({
   });
   const { now, todayKey, myDayView, myDayItems, myDaySelectedIds, storeMyDay } =
     useTodoMyDay({ plannedItems, plannedLoaded, plannedLoadTick, reload });
+  const taskSessions = useTaskSessions({ onError: onToast });
   const filters = useTodoFilters({ setDialog });
   const createDialog = useTodoCreateDialog({
     busy,
@@ -149,6 +152,7 @@ export default function TodoPage({
   const reviewDialog = useWeeklyReviewDialog({
     open: dialog?.kind === "review",
     items,
+    sessions: taskSessions.sessions,
   });
   const listModel = useTodoListModel({
     items,
@@ -258,6 +262,15 @@ export default function TodoPage({
         onDismissError={() => setError("")}
       />
 
+      <TaskSessionRecoveryNotice
+        controller={taskSessions}
+        todoTitle={
+          taskSessions.activeSession
+            ? byId.get(taskSessions.activeSession.todoId)?.title
+            : undefined
+        }
+      />
+
       <div
         id={tabPanelId(pageTabBaseId, tab)}
         role="tabpanel"
@@ -296,6 +309,7 @@ export default function TodoPage({
             onReorder={handleReorder}
             onPromote={(id) => planTodo(id, true)}
             onDismiss={(id) => planTodo(id, false)}
+            taskSessions={taskSessions}
           />
         ) : tab === "calendar" ? (
           <TodoCalendar
@@ -422,6 +436,7 @@ export default function TodoPage({
               onChanged={refreshCurrent}
               onBusyChange={setDetailBusy}
               onError={onToast}
+              taskSessions={taskSessions}
               onReparented={(parentId) => {
                 if (parentId) childView.expandParent(parentId);
               }}

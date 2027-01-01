@@ -40,7 +40,7 @@ describe("TodoPage 列表派生数据缓存与行渲染隔离", () => {
     const reviewBlock = page.slice(reviewStart, targetsStart);
     expect(page).toContain('open: dialog?.kind === "review"');
     expect(reviewBlock).toContain("open");
-    expect(reviewBlock).toContain("weeklyReview(items, new Date())");
+    expect(reviewBlock).toContain("weeklyReview(items, new Date(), sessions)");
     const targetsBlock = page.slice(
       targetsStart,
       page.indexOf("const reviewTargetButton", targetsStart),

@@ -163,6 +163,63 @@ export type PrivacySettings = {
   ignored_apps: string[];
 };
 /** Inclusive local-date range carried by an archive or restore point. */
+export type TaskSessionStatus =
+  "running" | "paused" | "interrupted" | "completed";
+export type TaskSessionSource = "timer" | "manual";
+export type TaskSessionIdleStatus = "pending" | "counted" | "rest" | "deducted";
+export type TaskSessionIdleResolution = Exclude<
+  TaskSessionIdleStatus,
+  "pending"
+>;
+/** One long no-input span inside a timer session, pending user confirmation. */
+export type TaskSessionIdleSegment = {
+  id: string;
+  startMs: number;
+  endMs: number;
+  seconds: number;
+  status: TaskSessionIdleStatus;
+  resolvedAtMs: number | null;
+};
+/** One task timing session. Mirrors Rust `sessions::TaskSession`. */
+export type TaskSession = {
+  id: string;
+  todoId: string;
+  status: TaskSessionStatus;
+  source: TaskSessionSource;
+  startedAtMs: number;
+  endedAtMs: number | null;
+  updatedAtMs: number;
+  note: string;
+  /** Wall time recorded by timer or manual entry, including pending idle. */
+  rawSeconds: number;
+  /** Raw time excluding unresolved/rest/deducted idle segments. */
+  confirmedSeconds: number;
+  pendingIdleSeconds: number;
+  /** Independent observation from existing minute activity; never added to task time. */
+  inputActiveSeconds: number;
+  idleThresholdSeconds: number;
+  segmentStartedAtMs: number | null;
+  computedAtMs: number;
+  idleSegments: TaskSessionIdleSegment[];
+};
+export type TaskSessionSettings = { idleThresholdSeconds: number };
+export type StartTaskSessionInput = {
+  todoId: string;
+  note?: string;
+  idleThresholdSeconds?: number;
+  replaceActive?: boolean;
+};
+export type ManualTaskSessionInput = {
+  todoId: string;
+  startedAtMs: number;
+  endedAtMs: number;
+  note?: string;
+};
+export type UpdateTaskSessionInput = {
+  startedAtMs?: number;
+  endedAtMs?: number;
+  note?: string;
+};
 export type ArchiveDateRange = { start: string; end: string };
 /** One module listed in a complete archive manifest preview. */
 export type ArchiveModulePreview = {

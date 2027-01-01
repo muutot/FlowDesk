@@ -34,6 +34,7 @@ mod foreground;
 mod network;
 mod privacy;
 mod archive;
+mod sessions_api;
 #[cfg(test)]
 pub(crate) mod tests;
 
@@ -57,6 +58,8 @@ use foreground::*;
 use network::*;
 #[allow(unused_imports)]
 use archive::*;
+#[allow(unused_imports)]
+use sessions_api::*;
 
 pub use config::RuntimeMode;
 pub use archive::{
@@ -88,6 +91,8 @@ pub struct Runtime {
     pub data: Arc<RwLock<MonitorData>>,
     pub db: Arc<Mutex<Database>>,
     activity: Mutex<ActivityStore>,
+    /// Task timing sessions (independent SQLite database, schema v1).
+    sessions: Mutex<crate::sessions::SessionStore>,
     pub app_monitor: Arc<AppMonitor>,
     /// Foreground app usage-time sampler (independent SQLite store).
     foreground: Arc<crate::foreground_time::Sampler>,

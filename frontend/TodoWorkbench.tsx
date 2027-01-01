@@ -13,6 +13,8 @@ import {
 } from "./reorderGesture";
 import { refreshTip } from "./tip";
 import type { TodoChildStat, TodoItem } from "./types";
+import { MyDaySessionBar } from "./MyDaySessionBar";
+import type { TaskSessionsController } from "./useTaskSessions";
 import { Panel, Note } from "./components";
 import {
   buildTodoTree,
@@ -48,6 +50,8 @@ type WorkbenchProps = {
   onReorder?: (id: string, targetIndex: number) => void;
   onPromote?: (id: string) => void;
   onDismiss?: (id: string) => void;
+  /** Optional task timing controller for inline My Day row controls. */
+  taskSessions?: TaskSessionsController;
 };
 
 /**
@@ -75,6 +79,7 @@ export default function TodoWorkbench({
   onReorder,
   onPromote,
   onDismiss,
+  taskSessions,
 }: WorkbenchProps) {
   // dueState has minute resolution, so a minute bucket keeps memoization
   // effective during drag crossings and other local state updates while still
@@ -504,6 +509,7 @@ export default function TodoWorkbench({
           </>
         )}
       </span>
+      <MyDaySessionBar item={item} controller={taskSessions} />
     </li>
   );
 

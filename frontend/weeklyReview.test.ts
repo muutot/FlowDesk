@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TodoItem } from "./types";
+import type { TaskSession, TodoItem } from "./types";
 import {
   completedInRange,
   weeklyLoad,
@@ -104,5 +104,119 @@ describe("本地周回顾", () => {
     ];
     expect(decisions[0].step).toBe("inbox");
     expect(JSON.parse(JSON.stringify(decisions))).toEqual(decisions);
+  });
+});
+
+describe("周回顾负荷：已确认实际优先、无会话回退估时", () => {
+  const session = (
+    patch: Partial<TaskSession> & { id: string; todoId: string },
+  ): TaskSession => ({
+    status: "completed",
+    source: "timer",
+    startedAtMs: new Date(2026, 11, 15, 10, 0).getTime(),
+    endedAtMs: new Date(2026, 11, 15, 10, 30).getTime(),
+    updatedAtMs: new Date(2026, 11, 15, 10, 30).getTime(),
+    note: "",
+    rawSeconds: 1800,
+    confirmedSeconds: 1800,
+    pendingIdleSeconds: 0,
+    inputActiveSeconds: 9999,
+    idleThresholdSeconds: 300,
+    segmentStartedAtMs: null,
+    computedAtMs: new Date(2026, 11, 15, 10, 30).getTime(),
+    idleSegments: [],
+    ...patch,
+  });
+
+  it("有会话任务用已确认实际，无会话任务回退估时，输入活跃不参与", () => {
+    const items = [
+      item({ id: "actual", due_date: "2026-12-15", duration_minutes: 120 }),
+      item({ id: "estimate", due_date: "2026-12-16", duration_minutes: 60 }),
+    ];
+    const sessions = [
+      session({
+        id: "s1",
+        todoId: "actual",
+        confirmedSeconds: 1800,
+        inputActiveSeconds: 86400,
+      }),
+      session({
+        id: "s2",
+        todoId: "extra",
+        confirmedSeconds: 5400,
+        startedAtMs: new Date(2026, 11, 16, 9, 0).getTime(),
+      }),
+    ];
+    const load = weeklyLoad(items, now("2026-12-14"), sessions);
+    expect(load.totalMinutes).toBe(180);
+    expect(load.taskCount).toBe(3);
+    expect(load.actualTodoIds).toEqual(["actual", "extra"]);
+    expect(load.byDay).toEqual([
+      {
+        date: "2026-12-14",
+        minutes: 0,
+        count: 0,
+        actualMinutes: 0,
+        estimateMinutes: 0,
+      },
+      {
+        date: "2026-12-15",
+        minutes: 30,
+        count: 1,
+        actualMinutes: 30,
+        estimateMinutes: 0,
+      },
+      {
+        date: "2026-12-16",
+        minutes: 150,
+        count: 2,
+        actualMinutes: 90,
+        estimateMinutes: 60,
+      },
+      {
+        date: "2026-12-17",
+        minutes: 0,
+        count: 0,
+        actualMinutes: 0,
+        estimateMinutes: 0,
+      },
+      {
+        date: "2026-12-18",
+        minutes: 0,
+        count: 0,
+        actualMinutes: 0,
+        estimateMinutes: 0,
+      },
+      {
+        date: "2026-12-19",
+        minutes: 0,
+        count: 0,
+        actualMinutes: 0,
+        estimateMinutes: 0,
+      },
+      {
+        date: "2026-12-20",
+        minutes: 0,
+        count: 0,
+        actualMinutes: 0,
+        estimateMinutes: 0,
+      },
+    ]);
+    const review = weeklyReview(items, now("2026-12-14"), sessions);
+    expect(review.load).toEqual(load);
+  });
+
+  it("未提供会话时保持纯估时口径和原有结构", () => {
+    const items = [
+      item({ id: "actual", due_date: "2026-12-15", duration_minutes: 120 }),
+    ];
+    const load = weeklyLoad(items, now("2026-12-14"), []);
+    expect(load.totalMinutes).toBe(120);
+    expect(load.actualTodoIds).toBeUndefined();
+    expect(load.byDay[1]).toEqual({
+      date: "2026-12-15",
+      minutes: 120,
+      count: 1,
+    });
   });
 });

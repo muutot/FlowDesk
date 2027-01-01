@@ -114,3 +114,18 @@ export {
   listRestorePoints,
   restoreRestorePoint,
 } from "./service/archive";
+export {
+  DEFAULT_IDLE_THRESHOLD_SECONDS,
+  listTaskSessions,
+  getTaskSessionSettings,
+  setTaskSessionSettings,
+  startTaskSession,
+  pauseTaskSession,
+  resumeTaskSession,
+  stopTaskSession,
+  resolveRecoveredTaskSession,
+  addManualTaskSession,
+  updateTaskSession,
+  resolveTaskSessionIdle,
+  deleteTaskSession,
+} from "./service/sessions";

@@ -19,6 +19,7 @@ pub(crate) fn runtime_with_db(db: Database) -> Runtime {
         data: Arc::new(RwLock::new(data)),
         db: Arc::new(Mutex::new(db)),
         activity: Mutex::new(ActivityStore::open(Path::new(":memory:")).unwrap()),
+        sessions: Mutex::new(crate::sessions::SessionStore::open_in_memory().unwrap()),
         app_monitor: Arc::new(AppMonitor::new()),
         foreground: crate::foreground_time::Sampler::new_with_policy(
             Path::new(":memory:"),

@@ -124,16 +124,34 @@ export function TodoReviewDialog({
         {reviewStep === "load" ? (
           <>
             <p>
-              本周估时{" "}
+              本周负荷（已确认实际优先，无会话任务回退估时）{" "}
               {Math.round((reviewData.load.totalMinutes / 60) * 10) / 10} 小时，
-              共 {reviewData.load.taskCount} 项带估时任务。
+              {reviewData.load.byDay.some(
+                (day) => day.actualMinutes !== undefined,
+              ) &&
+                (() => {
+                  const actual = reviewData.load.byDay.reduce(
+                    (total, day) => total + (day.actualMinutes ?? 0),
+                    0,
+                  );
+                  const estimate = reviewData.load.byDay.reduce(
+                    (total, day) => total + (day.estimateMinutes ?? 0),
+                    0,
+                  );
+                  return `其中已确认实际 ${Math.round((actual / 60) * 10) / 10} 小时、回退估时 ${Math.round((estimate / 60) * 10) / 10} 小时；`;
+                })()}{" "}
+              共 {reviewData.load.taskCount} 项带估时/计时任务。
             </p>
             <div className="todo-review-load">
               {reviewData.load.byDay.map((day) => (
                 <span
                   key={day.date}
                   aria-label={`${day.date} · ${day.minutes} 分钟`}
-                  data-tip={`${day.date} · ${day.minutes} 分钟`}
+                  data-tip={
+                    day.actualMinutes !== undefined
+                      ? `${day.date} · 合计 ${day.minutes} 分钟（已确认实际 ${day.actualMinutes} 分钟 / 回退估时 ${day.estimateMinutes ?? 0} 分钟）`
+                      : `${day.date} · ${day.minutes} 分钟`
+                  }
                 >
                   <i>{day.date.slice(5)}</i>
                   <b

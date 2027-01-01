@@ -4,6 +4,7 @@ use crate::foreground_time::UsageBackupRow;
 use crate::meeting::{MeetingInput, MeetingStore};
 use crate::network_monitor::{format_traffic_monitor_history, DailyTraffic};
 use crate::runtime::tests::{config_test_dir, runtime_with_db};
+use crate::sessions::ManualTaskSessionInput;
 use crate::todo::{TodoInput, TodoStore};
 use std::collections::HashSet;
 
@@ -15,6 +16,9 @@ fn runtime_at(data_dir: &Path) -> Runtime {
     rt.data_dir = data_dir.to_path_buf();
     rt.config = Config::default();
     rt.activity = Mutex::new(ActivityStore::open(&db_dir.join("activity.sqlite")).unwrap());
+    rt.sessions = Mutex::new(
+        crate::sessions::SessionStore::open(&db_dir.join("sessions.sqlite")).unwrap(),
+    );
     let fg_pause_gate = Arc::clone(&rt.gate);
     let fg_ignore_gate = Arc::clone(&rt.gate);
     rt.foreground = crate::foreground_time::Sampler::new_with_policy(
@@ -124,6 +128,20 @@ fn seed_fixture(dir: &Path) -> Runtime {
     cfg.activity_archive.keep_days = 90;
     cfg.network.enabled = false;
     rt.save_persisted_config_inner(&cfg).unwrap();
+    let now = Local::now().timestamp_millis();
+    rt.sessions
+        .lock()
+        .add_manual_session(
+            &ManualTaskSessionInput {
+                todo_id: "archive-todo".into(),
+                started_at_ms: now - 600_000,
+                ended_at_ms: now - 60_000,
+                note: Some("归档会话".into()),
+            },
+            now,
+            &BTreeMap::new(),
+        )
+        .unwrap();
     rt
 }
 
@@ -237,6 +255,14 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
         .find(|module| module.name == "preferences")
         .unwrap();
     assert_eq!(prefs_preview.schema_version, Some(1));
+    let sessions_preview = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "task_sessions")
+        .unwrap();
+    assert_eq!(sessions_preview.schema_version, Some(1));
+    assert_eq!(sessions_preview.count, Some(1));
+    assert!(sessions_preview.detail.as_deref().unwrap().contains("会话 1 条"));
 
     let dst = runtime_at(&dst_dir);
     let result = dst.restore_archive_bytes(&bytes).unwrap();
@@ -289,6 +315,10 @@ fn archive_roundtrip_preserves_modules_and_key_values() {
     assert!(!persisted.network.enabled);
     assert_eq!(dst.network.selection().mode, "specific");
     assert_eq!(dst.network.selection().adapter.as_deref(), Some("guid-1"));
+    assert_eq!(
+        serde_json::to_value(dst.sessions.lock().export_archive().unwrap()).unwrap(),
+        serde_json::to_value(src.sessions.lock().export_archive().unwrap()).unwrap()
+    );
 }
 
 #[test]
@@ -715,4 +745,92 @@ fn archive_snapshot_byte_scan_has_no_journal_or_device_files() {
     let archive_text = String::from_utf8_lossy(&bytes);
     assert!(!archive_text.contains("dev-123"));
     assert!(!archive_text.contains("sync_journal"));
+}
+
+
+#[test]
+fn old_archive_without_task_sessions_keeps_local_sessions() {
+    let src_dir = config_test_dir("archive-old-sessions-src");
+    let dst_dir = config_test_dir("archive-old-sessions-dst");
+    let src = seed_fixture(&src_dir);
+    let bytes = src.export_archive().unwrap();
+    let (mut manifest, mut files) = archive_parts(&bytes);
+    assert!(manifest.modules.remove("task_sessions").is_some());
+    files.remove("modules/task-sessions.json");
+    manifest
+        .files
+        .retain(|file| file.path != "modules/task-sessions.json");
+    let old_bytes = assemble_archive(&manifest, &files);
+
+    let preview = preview_archive(&old_bytes).unwrap();
+    assert!(preview.compatible, "{:?}", preview.blocked_reason);
+    assert!(preview.missing_modules.contains(&"task_sessions".to_string()));
+    let module = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "task_sessions")
+        .unwrap();
+    assert_eq!(module.status, "missing");
+
+    let dst = runtime_at(&dst_dir);
+    let now = Local::now().timestamp_millis();
+    let local = dst
+        .sessions
+        .lock()
+        .add_manual_session(
+            &ManualTaskSessionInput {
+                todo_id: "local-todo".into(),
+                started_at_ms: now - 300_000,
+                ended_at_ms: now - 120_000,
+                note: Some("本机会话".into()),
+            },
+            now,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+    let local_before =
+        serde_json::to_value(dst.sessions.lock().export_archive().unwrap()).unwrap();
+    let report = dst.restore_archive_bytes(&old_bytes).unwrap();
+    assert_eq!(report.failed_count, 0, "{:?}", report.modules);
+    assert_eq!(report.skipped_missing, vec!["task_sessions".to_string()]);
+    assert!(!report
+        .modules
+        .iter()
+        .any(|module| module.name == "task_sessions"));
+    let local_after =
+        serde_json::to_value(dst.sessions.lock().export_archive().unwrap()).unwrap();
+    assert_eq!(local_after, local_before);
+    let listed = dst.list_task_sessions(Some("local-todo")).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, local.id);
+    assert_eq!(listed[0].note, "本机会话");
+}
+
+#[test]
+fn newer_task_sessions_module_blocks_restore() {
+    let src_dir = config_test_dir("archive-newer-sessions-src");
+    let src = seed_fixture(&src_dir);
+    let bytes = src.export_archive().unwrap();
+    let (mut manifest, mut files) = archive_parts(&bytes);
+    let data = files.get_mut("modules/task-sessions.json").unwrap();
+    let mut value: Value = serde_json::from_slice(data).unwrap();
+    value["version"] = json!(crate::sessions::SESSIONS_ARCHIVE_VERSION + 1);
+    *data = serde_json::to_vec_pretty(&value).unwrap();
+    let manifest_file = manifest
+        .files
+        .iter_mut()
+        .find(|file| file.path == "modules/task-sessions.json")
+        .unwrap();
+    manifest_file.bytes = data.len() as u64;
+    manifest_file.sha256 = sha256_hex(data);
+    let newer = assemble_archive(&manifest, &files);
+    let preview = preview_archive(&newer).unwrap();
+    assert!(!preview.compatible);
+    let module = preview
+        .modules
+        .iter()
+        .find(|module| module.name == "task_sessions")
+        .unwrap();
+    assert_eq!(module.status, "newer");
+    assert!(src.restore_archive_bytes(&newer).is_err());
 }

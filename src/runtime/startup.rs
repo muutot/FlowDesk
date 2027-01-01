@@ -22,7 +22,16 @@ impl Runtime {
         crate::security::current_integrity()?.require_desktop_access()?;
         std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
         let dir = data_dir.clone();
-        let (config, db, data, activity, foreground_store_path, network_store_path, privacy) =
+        let (
+            config,
+            db,
+            data,
+            activity,
+            sessions,
+            foreground_store_path,
+            network_store_path,
+            privacy,
+        ) =
             tokio::task::spawn_blocking(move || {
                 let (config, db_dir, _log_dir) = prepare_runtime_config(&dir, mode)?;
                 // Only portable desktop installs copy the old per-user
@@ -69,6 +78,8 @@ impl Runtime {
                     format!("读取今日基础统计失败，拒绝启动以避免覆盖已保存记录：{e}")
                 })?;
                 let activity = ActivityStore::open(&db_dir.join("activity.sqlite"))?;
+                let sessions =
+                    crate::sessions::SessionStore::open(&db_dir.join("sessions.sqlite"))?;
                 let foreground_path = db_dir.join("foreground.sqlite");
                 let network_path = db_dir.join("network.sqlite");
                 let privacy = load_privacy_settings(&dir);
@@ -77,6 +88,7 @@ impl Runtime {
                     db,
                     data,
                     activity,
+                    sessions,
                     foreground_path,
                     network_path,
                     privacy,
@@ -149,6 +161,7 @@ impl Runtime {
             data,
             db: Arc::new(Mutex::new(db)),
             activity: Mutex::new(activity),
+            sessions: Mutex::new(sessions),
             app_monitor,
             foreground,
             fg_stop: Mutex::new(fg_stop),

@@ -16,6 +16,7 @@ const MODULE_LABELS: Record<string, string> = {
   privacy_settings: "采集排除",
   network_settings: "网络接口选择",
   preferences: "基础偏好",
+  task_sessions: "任务会话",
 };
 
 const MODULE_STATUS_LABELS: Record<string, string> = {
