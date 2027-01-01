@@ -132,6 +132,7 @@ const CONFIG_KEYS = [
   "log.max_total_bytes",
   "activity_archive.enabled",
   "activity_archive.keep_days",
+  "foreground_segments.keep_days",
   "network.enabled",
 ];
 
@@ -166,8 +167,8 @@ describe("高级配置编辑器", () => {
     expect(failed).not.toContain("正在读取 config.json…");
   });
 
-  it("覆盖 config.json 的全部 40 个叶子配置项且默认无误", () => {
-    expect(new Set(CONFIG_KEYS).size).toBe(40);
+  it("覆盖 config.json 的全部 41 个叶子配置项且默认无误", () => {
+    expect(new Set(CONFIG_KEYS).size).toBe(41);
     const html = renderToStaticMarkup(
       <ConfigSettings {...stateFromDraft(toDraft(fullConfig()))} />,
     );

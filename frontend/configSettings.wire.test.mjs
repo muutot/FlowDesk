@@ -115,10 +115,11 @@ describe("高级配置接线", () => {
       "log.max_total_bytes",
       "activity_archive.enabled",
       "activity_archive.keep_days",
+      "foreground_segments.keep_days",
       "network.enabled",
     ];
-    expect(keys).toHaveLength(40);
-    expect(new Set(keys).size).toBe(40);
+    expect(keys).toHaveLength(41);
+    expect(new Set(keys).size).toBe(41);
     for (const key of keys) {
       expect(configTsx, key).toContain(`configKey="${key}"`);
     }
@@ -245,6 +246,7 @@ describe("高级配置接线", () => {
       "log.retention_days 必须在 1–36500 天之间",
       "log.max_file_bytes 不能大于 log.max_total_bytes",
       "activity_archive.keep_days 必须在 1–36500 天之间",
+      "foreground_segments.keep_days 必须在 1–36500 天之间",
       "数据库路径不能为空",
       "数据库路径包含不允许的文件名字符",
       "validate_db_path_chars",

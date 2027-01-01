@@ -1,5 +1,6 @@
 import {
   LayoutDashboard,
+  CalendarDays,
   ChartNoAxesCombined,
   Keyboard,
   Layers,
@@ -12,6 +13,12 @@ import type { Page } from "./types";
 
 export const navigation = [
   { id: "overview", label: "总览", en: "Overview", icon: LayoutDashboard },
+  {
+    id: "timeline",
+    label: "一日时间线",
+    en: "Day timeline",
+    icon: CalendarDays,
+  },
   {
     id: "analytics",
     label: "趋势分析",

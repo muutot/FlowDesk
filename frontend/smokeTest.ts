@@ -541,6 +541,10 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           module.status === "ok" &&
           (module.count ?? 0) >= 2,
       ) &&
+      archivePreview.modules.some(
+        (module) =>
+          module.name === "foreground_segments" && module.status === "ok",
+      ) &&
       archivePreview.warnings.some((warning) => warning.includes("WebView")) &&
       archiveRestore.failedCount === 0 &&
       preRestorePoint !== null &&
@@ -566,6 +570,18 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
       archiveUndo.failedCount === 0 &&
       todosAfterArchiveUndo.length === todosWithArchiveProbe.length &&
       todosAfterArchiveUndo.some((item) => item.id === archiveProbe.id);
+    // Day timeline + deterministic daily report over real IPC: the command
+    // returns one day with seven comparison days and the three independent
+    // time metrics; the report payload carries no window titles or paths.
+    const dayOverview = await service.getDayOverview(today, false);
+    const timelineSmokeOk =
+      dayOverview.timeline.date === today &&
+      dayOverview.report.date === today &&
+      dayOverview.report.previousSevenDays.length === 7 &&
+      dayOverview.timeline.foregroundSeconds ===
+        dayOverview.report.summary.foregroundSeconds &&
+      dayOverview.timeline.inputActiveSeconds ===
+        dayOverview.report.summary.inputActiveSeconds;
     await invoke("smoke_complete", {
       result: {
         ok:
@@ -579,6 +595,7 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           privacyOk &&
           sessionSmokeOk &&
           archiveSmokeOk &&
+          timelineSmokeOk &&
           Array.isArray(archive.network) &&
           Array.isArray(networkAfter.interfaces) &&
           status.paused &&
@@ -631,6 +648,14 @@ export async function runDesktopSmokeTest(today: string): Promise<void> {
           undo: archiveUndo,
           restorePointCount: restorePoints.length,
           ok: archiveSmokeOk,
+        },
+        timeline: {
+          date: dayOverview.timeline.date,
+          granularity: dayOverview.timeline.granularity,
+          foregroundSeconds: dayOverview.timeline.foregroundSeconds,
+          previousSevenDays: dayOverview.report.previousSevenDays.length,
+          reportHasAnyData: dayOverview.report.hasAnyData,
+          ok: timelineSmokeOk,
         },
         desktop: service.desktop,
         status,

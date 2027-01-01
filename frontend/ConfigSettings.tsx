@@ -401,6 +401,16 @@ export default function ConfigSettings({
             inputMode="numeric"
             help="1–36500 天；仅在启用归档后生效，保存前会拒绝超出范围的数值。"
           />
+          <TextField
+            label="前台区段保留天数"
+            configKey="foreground_segments.keep_days"
+            value={draft.foregroundSegmentsKeepDays}
+            onChange={(v) => patch({ foregroundSegmentsKeepDays: v })}
+            error={errors.foregroundSegmentsKeepDays}
+            disabled={locked}
+            inputMode="numeric"
+            help="1–36500 天；超过天数的精确前台区段会被清理，小时聚合与日统计不受影响；仅新采集写入区段。"
+          />
         </div>
       </Panel>
       <Panel title="数据库与备份" eyebrow="DATABASE">

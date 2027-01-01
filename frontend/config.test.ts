@@ -74,6 +74,7 @@ function fullConfig(): AppConfig {
       max_total_bytes: 3 * MIB + 1,
     },
     activity_archive: { enabled: true, keep_days: 365 },
+    foreground_segments: { keep_days: 90 },
     network: { enabled: false },
   };
 }
@@ -122,6 +123,7 @@ describe("config 默认值与草稿转换", () => {
       max_total_bytes: 50 * MIB,
     });
     expect(config.activity_archive).toEqual({ enabled: false, keep_days: 180 });
+    expect(config.foreground_segments).toEqual({ keep_days: 180 });
     expect(config.network).toEqual({ enabled: true });
 
     expect(fromDraft(toDraft(config))).toEqual(config);
@@ -155,6 +157,7 @@ describe("config 默认值与草稿转换", () => {
     expect(draft.apiToken).toBe("token-123");
     expect(draft.logMaxFileMiB).toBe("2");
     expect(draft.logMaxTotalMiB).toBe("3.000001");
+    expect(draft.foregroundSegmentsKeepDays).toBe("90");
 
     const result = validateDraft(draft);
     expect(result.errors).toEqual({});
@@ -429,6 +432,7 @@ describe("validateDraft 逐项校验", () => {
           saveIntervalSecs: "300",
           logRetentionDays: "36500",
           archiveKeepDays: "1",
+          foregroundSegmentsKeepDays: "1",
           logMaxFileMiB: "0.000001",
           logMaxTotalMiB: "0.000001",
         }),
@@ -598,6 +602,7 @@ describe("validateDraft 逐项校验", () => {
       logMaxTotalMiB: "abc",
       archiveEnabled: true,
       archiveKeepDays: "36501",
+      foregroundSegmentsKeepDays: "0",
       networkEnabled: true,
     });
     expect(Object.keys(errors).sort()).toEqual(
@@ -605,6 +610,7 @@ describe("validateDraft 逐项校验", () => {
         "apiToken",
         "archiveKeepDays",
         "backend",
+        "foregroundSegmentsKeepDays",
         "backupTarget",
         "fallbackPath",
         "fallbackTable",
@@ -650,6 +656,14 @@ describe("validateDraft 逐项校验", () => {
     expect(
       validateDraft(validDraft({ archiveKeepDays: "36501" })).errors
         .archiveKeepDays,
+    ).toBeTruthy();
+    expect(
+      validateDraft(validDraft({ foregroundSegmentsKeepDays: "36501" })).errors
+        .foregroundSegmentsKeepDays,
+    ).toBeTruthy();
+    expect(
+      validateDraft(validDraft({ foregroundSegmentsKeepDays: "1.5" })).errors
+        .foregroundSegmentsKeepDays,
     ).toBeTruthy();
 
     const biggerFile = validateDraft(

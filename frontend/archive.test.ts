@@ -13,6 +13,7 @@ describe("完整归档辅助函数", () => {
   it("映射模块名、状态与恢复点来源，未知值原样回退", () => {
     expect(archiveModuleLabel("todos")).toBe("待办清单");
     expect(archiveModuleLabel("foreground_hourly")).toBe("前台小时时长");
+    expect(archiveModuleLabel("foreground_segments")).toBe("前台区段");
     expect(archiveModuleLabel("future_module")).toBe("future_module");
     expect(archiveModuleLabel("")).toBe("未知模块");
 

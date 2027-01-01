@@ -280,6 +280,138 @@ export type ArchiveRestoreResult = {
   warnings: string[];
   failedCount: number;
 };
+/** One hour of aggregate foreground usage for one app (old/imported days). */
+export type TimelineHourly = {
+  hour: number;
+  app: string;
+  seconds: number;
+};
+/** One precise foreground app segment, clipped to the local day (unix seconds). */
+export type TimelineSegment = {
+  startSecs: number;
+  endSecs: number;
+  app: string;
+};
+/** Per-app day metrics; the three time metrics are independent. */
+export type TimelineApp = {
+  app: string;
+  category: string;
+  categoryName: string;
+  color: string;
+  foregroundSeconds: number;
+  activeSeconds: number;
+  keys: number;
+  clicks: number;
+  scrolls: number;
+};
+/** One minute with aggregated input activity (minuteOfDay is 0–1439). */
+export type TimelineMinute = {
+  minuteOfDay: number;
+  keys: number;
+  clicks: number;
+  scrolls: number;
+  activeSeconds: number;
+};
+/** One meeting occurrence on the selected day. */
+export type DayMeeting = {
+  id: string;
+  title: string;
+  startTime: string;
+  durationMinutes: number;
+  startMinute: number;
+  endMinute: number;
+};
+/** One planned/due/completed todo mark; minuteOfDay is null for all-day marks. */
+export type TimelineTodoMarker = {
+  id: string;
+  title: string;
+  kind: string;
+  minuteOfDay: number | null;
+  done: boolean;
+};
+/** One user-declared task session clipped to the selected day. */
+export type DaySessionSpan = {
+  id: string;
+  todoId: string;
+  title: string | null;
+  status: string;
+  source: string;
+  startSecs: number;
+  endSecs: number;
+  startMinute: number;
+  endMinute: number;
+  seconds: number;
+};
+/** One day's timeline; granularity `segments` | `hourly` | `none`. */
+export type DayTimeline = {
+  date: string;
+  granularity: "segments" | "hourly" | "none";
+  aggregateOnly: boolean;
+  dayStartSecs: number;
+  dayEndSecs: number;
+  foregroundSeconds: number;
+  inputActiveSeconds: number;
+  hourly: TimelineHourly[];
+  segments: TimelineSegment[];
+  apps: TimelineApp[];
+  minutes: TimelineMinute[];
+  meetings: DayMeeting[];
+  todos: TimelineTodoMarker[];
+  sessions: DaySessionSpan[];
+  hasData: boolean;
+};
+export type ReportNetwork = {
+  date: string;
+  upBytes: number;
+  downBytes: number;
+  hasData: boolean;
+};
+export type ReportCategory = {
+  id: string;
+  name: string;
+  color: string;
+  seconds: number;
+};
+export type ReportTodo = {
+  id: string;
+  title: string;
+  done: boolean;
+  dueTime: string | null;
+  doneTime: string | null;
+};
+export type DayReportSummary = {
+  date: string;
+  keys: number;
+  clicks: number;
+  scrolls: number;
+  inputActiveSeconds: number;
+  foregroundSeconds: number;
+  sessionSeconds: number;
+  plannedTodoCount: number;
+  completedTodoCount: number;
+  meetingCount: number;
+  networkUpBytes: number;
+  networkDownBytes: number;
+  hasData: boolean;
+};
+export type DailyReportData = {
+  date: string;
+  summary: DayReportSummary;
+  previousSevenDays: DayReportSummary[];
+  lastWeekSameDay: DayReportSummary | null;
+  apps: TimelineApp[];
+  categories: ReportCategory[];
+  plannedTodos: ReportTodo[];
+  completedTodos: ReportTodo[];
+  meetings: DayMeeting[];
+  sessions: DaySessionSpan[];
+  network: ReportNetwork;
+  hasAnyData: boolean;
+};
+export type DayOverview = {
+  timeline: DayTimeline;
+  report: DailyReportData;
+};
 export type Status = {
   integrity?: { rid: number; label: string; desktop_access: boolean };
   capture_enabled?: boolean;
@@ -300,6 +432,7 @@ export type Status = {
 };
 export type Page =
   | "overview"
+  | "timeline"
   | "analytics"
   | "keyboard"
   | "apps"

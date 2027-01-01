@@ -7,6 +7,7 @@ import type {
 const MODULE_LABELS: Record<string, string> = {
   stats: "键鼠统计",
   foreground_hourly: "前台小时时长",
+  foreground_segments: "前台区段",
   foreground_categories: "应用分类",
   todos: "待办清单",
   meetings: "会议",

@@ -78,6 +78,10 @@ export interface NetworkConfig {
   enabled: boolean;
 }
 
+export interface ForegroundSegmentsConfig {
+  keep_days: number;
+}
+
 export interface AppConfig {
   database: DatabaseConfig;
   host: string;
@@ -87,6 +91,7 @@ export interface AppConfig {
   api_token: string | null;
   log: LogConfig;
   activity_archive: ActivityArchiveConfig;
+  foreground_segments: ForegroundSegmentsConfig;
   network: NetworkConfig;
 }
 
@@ -143,6 +148,7 @@ export interface ConfigDraft {
   logMaxTotalMiB: string;
   archiveEnabled: boolean;
   archiveKeepDays: string;
+  foregroundSegmentsKeepDays: string;
   networkEnabled: boolean;
 }
 
@@ -174,7 +180,8 @@ export type ConfigErrorKey =
   | "logRetentionDays"
   | "logMaxFileMiB"
   | "logMaxTotalMiB"
-  | "archiveKeepDays";
+  | "archiveKeepDays"
+  | "foregroundSegmentsKeepDays";
 
 export type ConfigErrors = Partial<Record<ConfigErrorKey, string>>;
 
@@ -222,6 +229,7 @@ export function defaultAppConfig(): AppConfig {
       max_total_bytes: 50 * MIB,
     },
     activity_archive: { enabled: false, keep_days: 180 },
+    foreground_segments: { keep_days: 180 },
     network: { enabled: true },
   };
 }
@@ -377,6 +385,7 @@ export function toDraft(config: AppConfig): ConfigDraft {
     logMaxTotalMiB: bytesToMiBText(config.log.max_total_bytes),
     archiveEnabled: config.activity_archive.enabled,
     archiveKeepDays: String(config.activity_archive.keep_days),
+    foregroundSegmentsKeepDays: String(config.foreground_segments.keep_days),
     networkEnabled: config.network.enabled,
   };
 }
@@ -450,6 +459,9 @@ export function fromDraft(draft: ConfigDraft): AppConfig {
     activity_archive: {
       enabled: draft.archiveEnabled,
       keep_days: parseNumber(draft.archiveKeepDays),
+    },
+    foreground_segments: {
+      keep_days: parseNumber(draft.foregroundSegmentsKeepDays),
     },
     network: { enabled: draft.networkEnabled },
   };
@@ -749,6 +761,8 @@ export function validateDraft(draft: ConfigDraft): DraftValidation {
     errors.logMaxFileMiB = "单个日志文件上限不能大于日志总量上限";
   if (!integerInRange(draft.archiveKeepDays, 1, 36500))
     errors.archiveKeepDays = "归档保留天数需为 1–36500 的整数";
+  if (!integerInRange(draft.foregroundSegmentsKeepDays, 1, 36500))
+    errors.foregroundSegmentsKeepDays = "前台区段保留天数需为 1–36500 的整数";
 
   return { config: fromDraft(draft), errors };
 }

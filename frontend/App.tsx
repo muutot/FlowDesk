@@ -14,6 +14,7 @@ import * as service from "./service";
 import ArchiveDialogs from "./ArchiveDialogs";
 import FloatingOverview from "./FloatingOverview";
 import TodoPage from "./TodoPage";
+import DayTimelinePage from "./DayTimelinePage";
 import NetworkPage from "./NetworkPage";
 import { useNetworkReport } from "./useNetworkReport";
 import WindowDragRegion from "./WindowDragRegion";
@@ -465,17 +466,26 @@ export default function App() {
               </button>
             </div>
           )}
-          {page !== "settings" && page !== "foreground" && page !== "todos" && (
-            <RangeBar
-              range={range}
-              onSelect={selectRange}
-              onCustom={() => {
-                setCustom({ start: range.start, end: range.end });
-                setModal("date");
-              }}
+          {page !== "settings" &&
+            page !== "foreground" &&
+            page !== "todos" &&
+            page !== "timeline" && (
+              <RangeBar
+                range={range}
+                onSelect={selectRange}
+                onCustom={() => {
+                  setCustom({ start: range.start, end: range.end });
+                  setModal("date");
+                }}
+              />
+            )}
+          {page === "timeline" ? (
+            <DayTimelinePage
+              today={today}
+              demo={demo}
+              onOpenApps={() => setPage("apps")}
             />
-          )}
-          {page === "settings" ? (
+          ) : page === "settings" ? (
             <SettingsPage
               tab={settingsTab}
               onTabChange={setSettingsTab}

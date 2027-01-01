@@ -11,6 +11,7 @@ export {
   getStatus,
   pause,
 } from "./service/dashboard";
+export { getDayOverview } from "./service/timeline";
 export {
   getNetworkReport,
   setNetworkSelection,
@@ -38,6 +39,9 @@ export {
 } from "./service/icons";
 export {
   exportFile,
+  exportReportPng,
+  copyText,
+  download,
   selectImport,
   selectTrafficMonitorHistory,
 } from "./service/files";

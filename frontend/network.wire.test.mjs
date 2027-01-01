@@ -273,8 +273,8 @@ describe("网络流量界面接线", () => {
     expect(pageBranchAt).toBeGreaterThan(-1);
     expect(loadingGateAt).toBeGreaterThan(pageBranchAt);
     // 网络流量页继续使用全局时段选择条。
-    expect(app).toContain(
-      'page !== "settings" && page !== "foreground" && page !== "todos"',
+    expect(app).toMatch(
+      /page !== "settings" &&\s*page !== "foreground" &&\s*page !== "todos" &&\s*page !== "timeline"/,
     );
   });
 
